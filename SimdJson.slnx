@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SimdJson/SimdJson.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SimdJson.Tests/SimdJson.Tests.csproj" />
+  </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/SimdJson.Benchmarks/SimdJson.Benchmarks.csproj" />
+  </Folder>
+</Solution>

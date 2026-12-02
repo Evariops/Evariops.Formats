@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <!--
+      Test and benchmark data (JSONTestSuite, simdjson's jsonexamples...) is not in the repository: it is read from
+      .data at its root, git-ignored, a directory or a link to one. Override with -p:SimdJsonDataDir=<dir> at build
+      time or the SIMDJSON_DATA_DIR environment variable at run time.
+    -->
+    <SimdJsonDataDir Condition="'$(SimdJsonDataDir)' == ''">$(MSBuildThisFileDirectory).data</SimdJsonDataDir>
+  </PropertyGroup>
+</Project>

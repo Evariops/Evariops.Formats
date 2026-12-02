@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <AssemblyName>SimdJson</AssemblyName>
+    <RootNamespace>SimdJson</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>SIMD JSON parser for .NET 10 and 11 (port of the simdjson algorithms): Span-based API, no allocation per parse.</Description>
+    <PackageTags>json;simd;simdjson;parser;avx512;avx2;neon;span;zero-allocation</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SimdJson.Tests" />
+    <InternalsVisibleTo Include="SimdJson.Benchmarks" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,11 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+BenchmarkDotNet.Artifacts/
+TestResults/
+*.nupkg
+
+# Test and benchmark data (SimdJsonDataDir): a directory, or a link to one
+/.data
