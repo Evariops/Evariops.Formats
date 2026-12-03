@@ -467,6 +467,15 @@ public readonly struct SimdJsonElement
         return new SimdJsonObjectEnumerator(doc, _index + 1, (int)(uint)word - 1, _generation);
     }
 
+    // ------------------------------------------------------------------ forward reader
+
+    /// <summary>A forward-only reader over this value: the fastest way to visit all of it (see <see cref="SimdJsonReader"/>).</summary>
+    public SimdJsonReader CreateReader()
+    {
+        SimdJsonDocument doc = CheckedDocument();
+        return new SimdJsonReader(doc, _index, NextIndex(doc.Tape, _index), _generation);
+    }
+
     // ------------------------------------------------------------------ JSON pointer
 
     /// <summary>Resolves an RFC 6901 JSON pointer relative to this value (e.g. <c>"/statuses/0/id"u8</c>).</summary>

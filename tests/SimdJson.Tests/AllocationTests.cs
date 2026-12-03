@@ -33,6 +33,21 @@ public class AllocationTests
         return sum;
     }
 
+    private static long ReadAll(SimdJsonReader reader)
+    {
+        long sum = 0;
+        while (reader.Read())
+        {
+            sum += reader.TokenType switch
+            {
+                SimdJsonTokenType.String or SimdJsonTokenType.PropertyName => reader.GetUtf8String().Length,
+                SimdJsonTokenType.Number => (long)reader.GetDouble(),
+                _ => 1,
+            };
+        }
+        return sum;
+    }
+
     [Fact]
     public void Parsing_and_reading_real_files_allocates_nothing_in_steady_state()
     {
@@ -55,6 +70,7 @@ public class AllocationTests
             long before = GC.GetAllocatedBytesForCurrentThread();
             SimdJsonDocument doc = parser.Parse(file);
             long checksum = Walk(doc.Root);
+            checksum += ReadAll(doc.CreateReader());
             _ = doc.Root.TryAtPointer("/0"u8, out _);
             _ = doc.Root.ValueKind == SimdJsonValueKind.Object && doc.Root.TryGetProperty("statuses", out _);
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;

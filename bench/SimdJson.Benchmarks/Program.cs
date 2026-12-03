@@ -153,11 +153,39 @@ public class ParseAndReadBenchmarks
     [Benchmark(Description = "SimdJson")]
     public double SimdJson() => Walk(_parser.Parse(_json).Root);
 
+    [Benchmark(Description = "SimdJson reader")]
+    public double SimdJsonReader() => ReadAll(_parser.Parse(_json).CreateReader());
+
     [Benchmark(Description = "STJ JsonDocument")]
     public double StjDocument()
     {
         using var doc = JsonDocument.Parse(_json);
         return Walk(doc.RootElement);
+    }
+
+    /// <summary>Same sum as <see cref="Walk(SimdJsonElement)"/>, with the forward reader.</summary>
+    internal static double ReadAll(SimdJson.SimdJsonReader reader)
+    {
+        double sum = 0;
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case SimdJsonTokenType.PropertyName:
+                case SimdJsonTokenType.String:
+                    sum += reader.GetUtf8String().Length;
+                    break;
+                case SimdJsonTokenType.Number:
+                    sum += reader.GetDouble();
+                    break;
+                case SimdJsonTokenType.True:
+                case SimdJsonTokenType.False:
+                case SimdJsonTokenType.Null:
+                    sum += 1;
+                    break;
+            }
+        }
+        return sum;
     }
 
     internal static double Walk(SimdJsonElement e)
@@ -303,7 +331,7 @@ internal static class QuickBench
         }
 
         Console.WriteLine($".NET {Environment.Version}, kernel: {SimdJsonParser.BestImplementation}");
-        Console.WriteLine($"{"file",-16}{"MB",8}{"parse GB/s",12}{"parse+walk GB/s",17}{"checksum",22}");
+        Console.WriteLine($"{"file",-16}{"MB",8}{"parse GB/s",12}{"parse+walk GB/s",17}{"parse+reader",14}{"checksum",22}");
         foreach (string name in files)
         {
             byte[] json = Data.Load(name);
@@ -311,7 +339,8 @@ internal static class QuickBench
             double parse = Measure(json, () => parser.Parse(json));
             double checksum = 0;
             double walk = Measure(json, () => checksum = ParseAndReadBenchmarks.Walk(parser.Parse(json).Root));
-            Console.WriteLine($"{name,-16}{json.Length / 1e6,8:F2}{parse,12:F2}{walk,17:F2}{checksum,22:R}");
+            double read = Measure(json, () => ParseAndReadBenchmarks.ReadAll(parser.Parse(json).CreateReader()));
+            Console.WriteLine($"{name,-16}{json.Length / 1e6,8:F2}{parse,12:F2}{walk,17:F2}{read,14:F2}{checksum,22:R}");
         }
         return 0;
     }

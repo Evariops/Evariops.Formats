@@ -38,6 +38,10 @@ public sealed class SimdJsonDocument
         }
     }
 
+    /// <summary>A forward-only reader over the root value (see <see cref="SimdJsonReader"/>).</summary>
+    /// <exception cref="InvalidOperationException">The last parse failed.</exception>
+    public SimdJsonReader CreateReader() => Root.CreateReader();
+
     /// <summary>Number of 64-bit words on the tape (diagnostics).</summary>
     public int TapeWordCount => TapeLength;
 

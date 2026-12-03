@@ -51,6 +51,8 @@ public class LongStringTests
     public void Root_string_of_32_MiB_and_more()
     {
         var parser = new SimdJsonParser();
-        AssertLong(parser.Parse(Document("\"", "\"")).Root.GetUtf8String());
+        SimdJsonReader reader = parser.Parse(Document("\"", "\"")).CreateReader();
+        Assert.True(reader.Read());
+        AssertLong(reader.GetUtf8String());
     }
 }
