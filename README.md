@@ -1,13 +1,14 @@
 # SimdJson for .NET 10 and 11
 
-A SIMD JSON parser for .NET 10 and .NET 11 that implements the algorithms of [simdjson](https://github.com/simdjson/simdjson) (Langdale & Lemire). The API is built entirely on `Span<T>`, and parsing allocates nothing once the buffers are sized.
+A SIMD JSON parser for .NET 10 and .NET 11 that implements the algorithms of [simdjson](https://github.com/simdjson/simdjson) (Langdale & Lemire). The API is built entirely on `Span<T>`, parsing allocates nothing once the buffers are sized, and the library is **100% verifiable code**: no `unsafe`, no pointers, no `Unsafe` or `MemoryMarshal`.
 
 This is an independent C# implementation of the published algorithms. It is not affiliated with or endorsed by the simdjson project.
 
-- **SIMD stage 1**: indexes structural characters and validates UTF-8 in a single pass, with four kernels: AVX-512, AVX2, 128-bit (NEON on ARM64, SSSE3 on x64) and scalar. The kernel is chosen at startup from the CPU's capabilities.
+- **SIMD stage 1**: indexes structural characters and validates UTF-8 in a single pass, with four kernels: AVX-512, AVX2, 128-bit (NEON on ARM64, SSSE3 on x64) and scalar. The kernel is chosen at startup from the CPU's capabilities. With AVX-512 VBMI2, the structural indices are extracted with `vpcompressb`.
 - **Stage 2**: builds a *tape* of 64-bit words (simdjson's DOM) with an iterative state machine, without recursion.
 - **Numbers**: Clinger's fast path, then Eisel-Lemire with an exactly generated 128-bit table. Digits are converted with branch-free SIMD, with an exact fallback for more than 19 significant digits.
-- **Zero allocation**: the parser owns all its buffers (pinned and reused). Tests check that parsing and a full walk of the reference files allocate nothing (`GC.GetAllocatedBytesForCurrentThread`).
+- **Zero allocation**: the parser owns its buffers and reuses them. Tests check that parsing, a full walk and a forward read of the reference files allocate nothing (`GC.GetAllocatedBytesForCurrentThread`).
+- **Memory safety**: every buffer access is bounds-checked. A bug or a misuse (such as reading a document while another thread parses with the same parser) can throw or return wrong data, but never touches memory outside the parser's buffers. See [Safety](#safety).
 
 ## Usage
 
@@ -37,6 +38,21 @@ foreach (SimdJsonProperty p in root.EnumerateObject())
 
 SimdJsonElement first = root.AtPointer("/statuses/0/id"u8);   // JSON Pointer (RFC 6901)
 
+// Forward-only reader: the fastest way to visit every value (no recursion, no allocation).
+SimdJsonReader reader = doc.CreateReader();        // or element.CreateReader() for one value
+while (reader.Read())
+{
+    switch (reader.TokenType)
+    {
+        case SimdJsonTokenType.PropertyName when reader.ValueEquals("skipme"u8):
+            reader.Skip();                         // skips the property value
+            break;
+        case SimdJsonTokenType.Number:
+            double n = reader.GetDouble();
+            break;
+    }
+}
+
 // Without exceptions:
 SimdJsonError error = parser.TryParse(utf8Bytes, out SimdJsonDocument d);
 if (error != SimdJsonError.None)
@@ -47,7 +63,7 @@ if (error != SimdJsonError.None)
 
 ### Lifetime rules
 
-- The `SimdJsonDocument` belongs to the parser and **is overwritten by the next parse**. A `SimdJsonElement` (16 bytes: document, index, generation) from an earlier parse throws `InvalidOperationException`. It never reads invalid memory.
+- The `SimdJsonDocument` belongs to the parser and **is overwritten by the next parse**. A `SimdJsonElement` (16 bytes: document, index, generation) or a `SimdJsonReader` from an earlier parse throws `InvalidOperationException`.
 - Returned `ReadOnlySpan<byte>` values (strings, property names) point into the document: copy them if you need them after the next parse.
 - A parser is not thread-safe: use one parser per thread.
 
@@ -56,17 +72,18 @@ if (error != SimdJsonError.None)
 | Type | Role |
 |---|---|
 | `SimdJsonParser` | `Parse` / `TryParse(ReadOnlySpan<byte>)`, `EnsureCapacity`, kernel choice (`SimdJsonImplementation`), `MaxDepth` (1024 by default). |
-| `SimdJsonDocument` | `Root`, `IsValid`. |
-| `SimdJsonElement` | `ValueKind`, `NumberType`, `Get/TryGet{Boolean, Int32, Int64, UInt64, Double}`, `GetUtf8String`, `TryCopyString(Span<char>)`, `ValueEquals(ReadOnlySpan<byte>/<char>)`, `[int]`, `[ReadOnlySpan<byte>]` and `[ReadOnlySpan<char>]` indexers, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `WriteTo(IBufferWriter<byte>)`, `ToJsonString`. |
+| `SimdJsonDocument` | `Root`, `IsValid`, `CreateReader`. |
+| `SimdJsonElement` | `ValueKind`, `NumberType`, `Get/TryGet{Boolean, Int32, Int64, UInt64, Double}`, `GetUtf8String`, `TryCopyString(Span<char>)`, `ValueEquals(ReadOnlySpan<byte>/<char>)`, `[int]`, `[ReadOnlySpan<byte>]` and `[ReadOnlySpan<char>]` indexers, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo(IBufferWriter<byte>)`, `ToJsonString`. |
 | `SimdJsonProperty` | `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator` / `SimdJsonObjectEnumerator` | Struct enumerators (`foreach` without allocation), LINQ-compatible through `IEnumerable<T>`. |
+| `SimdJsonReader` | Forward-only `ref struct` reader: `Read`, `TokenType` (`SimdJsonTokenType`), `Skip`, `GetUtf8String`, `ValueEquals`, `GetDouble`, `Get/TryGet{Int64, UInt64}`, `GetBoolean`, `NumberType`, `GetElement`. |
 
 Only the methods that return a `string` allocate (`GetString`, `Name`, `ToJsonString`, `ToString`).
 
 ### Semantics
 
 - Strict JSON (RFC 8259). UTF-8 is fully validated. A leading UTF-8 BOM is skipped.
-- Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, and anything beyond as `Double`. Out-of-range floats (`1e400`) are rejected (`NumberError`), as in simdjson.
+- Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, and anything beyond as `Double`. `-0` is the integer 0. Out-of-range floats (`1e400`) are rejected (`NumberError`), as in simdjson.
 - Lone surrogates such as `\uD800` are rejected (`StringError`).
 
 ## Architecture
@@ -75,22 +92,35 @@ Only the methods that return a `string` allocate (`GetString`, `Name`, `ToJsonSt
 src/SimdJson/
   SimdJsonParser.cs          entry point, buffers, kernel selection
   SimdJsonDocument.cs        tape + string buffer, generation
-  SimdJsonElement.cs         tape reader (16 bytes, no allocation)
+  SimdJsonElement.cs         random-access reads of the tape (16 bytes, no allocation)
   SimdJsonEnumerators.cs     struct enumerators, SimdJsonProperty
+  SimdJsonReader.cs          forward-only reader over the tape
+  BannedSymbols.txt          APIs the library must not use (checked at build time)
   Internal/
     Stage1.cs                generic 64-byte block loop + bit scanner (escapes, prefix XOR via
-                             PCLMULQDQ / PMULL, scalar starts) + index flattening
+                             PCLMULQDQ / PMULL, scalar starts) + index flattening (vpcompressb)
     Avx512Classifier.cs      AVX-512 kernel (k-masks, 512-bit vpshufb, Keiser-Lemire UTF-8)
     Avx2Classifier.cs        AVX2 kernel
     Vector128Classifier.cs   128-bit kernel (NEON / SSSE3), nibble-based classification
     ScalarClassifier.cs      scalar kernel (reference for the tests)
-    TapeBuilder.cs           stage 2: goto state machine, current container frame kept in a register
+    TapeBuilder.cs           stage 2: goto state machine, container frames stored in the tape
     StringParser.cs          unescaping in 32-byte blocks, \uXXXX and surrogate pairs
     NumberParser.cs          integers, Clinger, Eisel-Lemire, SIMD digit parsing
+    CharTables.cs            tape layout, constant character tables
     PowersOfFive.g.cs        128-bit 5^q table (generated by tools/GeneratePowersOfFive.cs)
 ```
 
-Stage 1 is generic over `IBlockClassifier` (a struct), so the JIT specializes the loop for each kernel and inlines everything. The input is never copied: only the last partial block is copied to the stack and padded with spaces. Stage 2 first checks that the document ends with the expected closing bracket, which guarantees that no read goes past the input. The buffer bounds are proven in the comments of `SimdJsonParser.Grow`: tape ≤ length + 3 words, strings ≤ 4/3 of the length.
+Stage 1 is generic over `IBlockClassifier<T>` (a struct), so the JIT specializes the loop for each kernel and inlines everything. The input is never copied: only the last partial block is copied to the stack and padded with spaces.
+
+Stage 2 first checks that the document ends with the expected closing bracket, which guarantees that every value is followed by another structural. While a container is open, its opening tape word holds the frame of the enclosing container, so no separate stack is needed. Property names have their own tape type (`k`), which makes every tape word self-describing: the forward reader needs no stack either. String lengths are stored in the tape words.
+
+Buffer sizes (see `SimdJsonParser.Grow`): structural indices, one `uint` per input byte; tape, `min(len + 3, 2n + 2)` words where `n` is the number of structurals, sized after stage 1; strings, one byte per input byte.
+
+## Safety
+
+The library compiles without `AllowUnsafeBlocks` and uses only verifiable constructs: spans, array indexers, `Vector*.Create(span)`, `CopyTo(span)`, `BinaryPrimitives` and constant `ReadOnlySpan<byte>` tables. `Microsoft.CodeAnalysis.BannedApiAnalyzers` rejects `Unsafe`, `MemoryMarshal`, `CollectionsMarshal`, `NativeMemory`, `Marshal` and the unchecked `Vector*.LoadUnsafe` / `StoreUnsafe` at build time (`src/SimdJson/BannedSymbols.txt`).
+
+Bounds checks never fail in valid use: the buffer bounds are proven in comments, and the tests run 20,000 mutated documents through every kernel. If an invariant were ever wrong, the result would be an exception, not a memory corruption.
 
 ## Test and benchmark data
 
@@ -111,61 +141,89 @@ dotnet test --project tests/SimdJson.Tests -c Release -f net10.0
 dotnet test --project tests/SimdJson.Tests -c Release -f net11.0
 ```
 
-436 tests per runtime, each run against **every kernel** the machine supports:
+446 tests per runtime, each run against **every kernel** the machine supports:
 
 - JSONTestSuite: every `y_` case is accepted (and matches System.Text.Json), every `n_` case is rejected.
-- Real-world files: the tree matches System.Text.Json (doubles compared bit for bit).
+- Real-world files: the tree matches System.Text.Json (doubles compared bit for bit), and the forward reader returns the same tokens as `Utf8JsonReader`.
 - 3,000 random documents (escapes, Unicode, numbers of every shape) and 20,000 mutated documents: same results across kernels and with System.Text.Json.
-- Stage 1: structural indices match the scalar kernel, on inputs dense in `\` and `"` and at every block boundary.
+- Stage 1: structural indices match the scalar kernel, on inputs dense in `\` and `"`, on operator-only inputs (64 structurals per block) and at every block boundary.
 - UTF-8: 20,000 sequences compared with `Utf8.IsValid`.
 - Numbers: 600,000 random values and edge cases (subnormals, round-half-to-even, 2^53+1, more than 19 digits) compared bit for bit with `double.Parse`.
-- Zero allocation: parsing and a full walk of every reference file, and failed parses.
+- Strings of 32 MiB and more (length stored outside the tape word).
+- Zero allocation: parsing, a full walk and a forward read of every reference file, and failed parses.
 
 ## Benchmarks
 
 ```
 dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- quick          # quick throughput (Stopwatch)
+dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- walk           # parse, parse + walk, parse + reader
 dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- stage1         # stage 1 only, per kernel
 dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- --filter "*ParseBenchmarks*"   # BenchmarkDotNet
 ```
 
-Measured with BenchmarkDotNet 0.15.8 (`--job short`) on an AMD Ryzen 9 7950X (Zen 4, AVX-512 kernel), Windows 11 and .NET 10.0.15. Throughput in GB/s (10⁹ bytes per second: file size divided by mean time):
+The Stopwatch modes pin the process to one logical processor, `SIMDJSON_BENCH_CORE` (default 4): pick one whose SMT sibling is idle.
 
-| File | Size | SimdJson | STJ `JsonDocument` | STJ `Utf8JsonReader` | Speedup vs `JsonDocument` |
-|---|---:|---:|---:|---:|---:|
-| gsoc-2018 | 3.35 MB | **7.12** | 2.09 | 2.17 | 3.4× |
-| citm_catalog | 1.78 MB | **5.51** | 1.00 | 1.22 | 5.5× |
-| github_events | 67 KB | **5.48** | 1.74 | 2.11 | 3.2× |
-| twitter | 647 KB | **4.70** | 1.40 | 1.78 | 3.4× |
-| update-center | 533 KB | **3.85** | 1.35 | 2.22 | 2.9× |
-| twitterescaped | 562 KB | **2.08** | 1.17 | 1.66 | 1.8× |
-| numbers | 150 KB | **1.35** | 0.70 | 0.86 | 1.9× |
-| canada | 2.25 MB | **1.21** | 0.41 | 0.79 | 3.0× |
-| mesh | 724 KB | **1.11** | 0.53 | 0.64 | 2.1× |
+### Results
 
-- **Allocation: 0 bytes** for SimdJson on every file. `JsonDocument` allocates 82 B to 57 KB per parse, not counting the buffers it rents from `ArrayPool`.
-- `Utf8JsonReader` only reads tokens and builds no document, so it is a lower bound for any parser built on it. SimdJson builds a complete, navigable DOM and is still faster.
-- **Parse, then read every value** (`ParseAndReadBenchmarks`): twitter 3.25 GB/s vs 0.71 for `JsonDocument` (4.6×), citm_catalog 3.70 vs 0.68 (5.5×), canada 0.89 vs 0.22 (4.0×). Still 0 bytes allocated, vs 115 KB to 1.1 MB for `JsonDocument`, which materializes strings.
-- Float-heavy files (canada, mesh, numbers) are bound by decimal-to-double conversion. It is exact and goes through Eisel-Lemire, at about 10 ns per number.
-- Stage 1 alone (`-- stage1`) reaches 10 to 14 GB/s with the AVX-512 kernel.
+AMD Ryzen 9 7950X (Zen 4, AVX-512 kernel with VBMI2), Windows 11. Throughput in GB/s (10⁹ bytes per second).
 
-**.NET 11** (`quick` mode, same machine): throughput matches .NET 10 within noise, for example twitter 4.69, citm_catalog 5.39, gsoc-2018 6.89 and canada 1.15 GB/s.
+**Against System.Text.Json** (BenchmarkDotNet 0.15.8, `--job short`, .NET 10.0.15, quiet machine, measured on the
+first version of the library; the current version is within the deltas of the next table):
 
-**Per kernel** (`quick` mode, .NET 11, GB/s):
-
-| File | Scalar | 128-bit | AVX2 | AVX-512 |
+| File | Size | SimdJson | STJ `JsonDocument` | STJ `Utf8JsonReader` |
 |---|---:|---:|---:|---:|
-| twitter | 0.60 | 3.54 | 4.25 | 4.69 |
-| citm_catalog | 0.63 | 3.92 | 4.86 | 5.39 |
-| gsoc-2018 | 0.64 | 4.56 | 5.94 | 6.89 |
-| canada | 0.44 | 1.06 | 1.12 | 1.15 |
+| gsoc-2018 | 3.35 MB | **7.12** | 2.09 | 2.17 |
+| citm_catalog | 1.78 MB | **5.51** | 1.00 | 1.22 |
+| github_events | 67 KB | **5.48** | 1.74 | 2.11 |
+| twitter | 647 KB | **4.70** | 1.40 | 1.78 |
+| update-center | 533 KB | **3.85** | 1.35 | 2.22 |
+| twitterescaped | 562 KB | **2.08** | 1.17 | 1.66 |
+| numbers | 150 KB | **1.35** | 0.70 | 0.86 |
+| canada | 2.25 MB | **1.21** | 0.41 | 0.79 |
+| mesh | 724 KB | **1.11** | 0.53 | 0.64 |
 
-The scalar kernel is the reference for the tests, not meant for production.
+**Verifiable version against the first (unsafe) version**: both builds loaded in one process and timed in alternating
+10 ms slices (best of 150, one pinned core), so that both see the same machine conditions; one process per file,
+because the JIT profile of the first document parsed shapes the code of stage 2 for all the others (up to 25% apart),
+and BenchmarkDotNet also runs each case in its own process. Parse only:
+
+| File | First version (pointers) | Current (verifiable) | Change, .NET 10 | Change, .NET 11 |
+|---|---:|---:|---:|---:|
+| twitterescaped | 2.01 | 2.45 | +22% | +23% |
+| canada | 1.18 | 1.38 | +17% | +15% |
+| numbers | 1.30 | 1.43 | +10% | +10% |
+| github_events | 5.30 | 5.77 | +9% | +5% |
+| twitter | 4.52 | 4.64 | +3% | +3% |
+| citm_catalog | 5.46 | 5.55 | +2% | +3% |
+| mesh | 1.09 | 1.10 | +1% | +1% |
+| gsoc-2018 | 6.83 | 6.78 | -1% | -1% |
+| marine_ik | 1.17 | 1.07 | -8% | -8% |
+| update-center | 3.93 | 3.71 | -6% to -12% | -10% |
+
+(GB/s columns: .NET 10. Run-to-run spread about 3%, more on update-center.)
+
+- Stage 1 is 20% to 95% faster (VBMI2 `vpcompressb` index extraction). Stage 2 reads two structural indices per
+  range check, decodes runs of escapes without reloading a block, and keeps the number parser's slow paths from
+  holding registers; it still pays for the bounds checks and for having fewer free registers on documents that mix
+  many small objects, strings and numbers (update-center, marine_ik).
+- **Parse, then read every value**, same method: the element API is within -6% to +15% of the first version,
+  and the forward reader is 3% to 35% faster than the first version's element walk (twitter 3.36 GB/s,
+  citm_catalog 3.99, canada 1.15, gsoc-2018 6.02, mesh 0.93, update-center 2.55).
+- **Allocation: 0 bytes** for parsing, walking and reading, on every file.
+- Float-heavy files (canada, mesh, numbers) are bound by decimal-to-double conversion. It is exact and goes through
+  Eisel-Lemire, at about 10 ns per number on 17-digit floats.
+
+To reproduce the BenchmarkDotNet table on a quiet machine:
+
+```
+dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- --filter "*ParseBenchmarks*" "*ParseAndReadBenchmarks*" --job short
+```
 
 ## Known limitations
 
 - **ARM64 not tested on hardware**: the AdvSimd paths (table lookup, movemask through pairwise additions, PMULL, `ExtractVector128`) are written but have only run on x64. On x64, the 128-bit kernel is tested through SSSE3. SIMD digit parsing is x86-only (SWAR fallback elsewhere).
-- No *On-Demand* API yet (lazy reading in the style of `ondemand::parser`): only the DOM/tape API exists.
+- `vpcompressb` index extraction needs AVX-512 VBMI2 (Zen 4 and later, Ice Lake and later). Other CPUs use the scalar extraction.
+- No lazy *On-Demand* parsing (in the style of `ondemand::parser`): documents are always fully parsed to the tape, then read through elements or the forward reader.
 - Maximum input size: `int.MaxValue / 2` bytes (~1 GiB).
 - The parser is not thread-safe (like `simdjson::dom::parser`).
 
