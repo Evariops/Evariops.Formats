@@ -1,10 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Text.Unicode;
 using SimdJson.Internal;
-
-[module: SkipLocalsInit]
 
 namespace SimdJson;
 
@@ -22,7 +18,7 @@ namespace SimdJson;
 /// A parser is not thread-safe: use one parser per thread.
 /// </para>
 /// </remarks>
-public sealed unsafe class SimdJsonParser
+public sealed class SimdJsonParser
 {
     /// <summary>Default maximum nesting depth.</summary>
     public const int DefaultMaxDepth = 1024;
@@ -30,14 +26,13 @@ public sealed unsafe class SimdJsonParser
     /// <summary>Largest input accepted, in bytes.</summary>
     public const int MaxInputLength = int.MaxValue / 2;
 
-    private const int StructuralSlack = 80;  // speculative writes of the flattening loop
-    private const int StringSlack = 128;     // vector stores past the end of the last string
+    private const int StringSlack = 128;  // vector stores past the end of the last string
+    private const int TapeSlack = 8;      // one speculative word after a literal, plus margin
 
     private static readonly SimdJsonImplementation s_best = DetectBest();
 
     private readonly SimdJsonImplementation _implementation;
     private readonly int _maxDepth;
-    private readonly ulong[] _open;
     private readonly SimdJsonDocument _document;
 
     private uint[] _structurals = [];
@@ -69,7 +64,6 @@ public sealed unsafe class SimdJsonParser
 
         _implementation = implementation;
         _maxDepth = maxDepth;
-        _open = GC.AllocateUninitializedArray<ulong>(maxDepth, pinned: true);
         _document = new SimdJsonDocument();
     }
 
@@ -106,6 +100,8 @@ public sealed unsafe class SimdJsonParser
         {
             Grow(maxLength, exact: true);
         }
+        // Worst case for the tape: every byte a structural (see TryParse).
+        _document.EnsureTape(maxLength + 3 + TapeSlack, exact: true);
     }
 
     /// <summary>Parses a UTF-8 JSON document.</summary>
@@ -132,7 +128,7 @@ public sealed unsafe class SimdJsonParser
 
         if (utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF)
         {
-            utf8Json = utf8Json[3..];
+            utf8Json = utf8Json.Slice(3);
         }
 
         int len = utf8Json.Length;
@@ -149,51 +145,48 @@ public sealed unsafe class SimdJsonParser
             Grow(len, exact: false);
         }
 
-        fixed (byte* buf = utf8Json)
+        int n;
+        SimdJsonError error = _implementation switch
         {
-            uint* structurals = (uint*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(_structurals));
-            int n;
-            SimdJsonError error = _implementation switch
-            {
-                SimdJsonImplementation.Avx512 => Stage1.Run(new Avx512Classifier(), buf, len, structurals, out n),
-                SimdJsonImplementation.Avx2 => Stage1.Run(new Avx2Classifier(), buf, len, structurals, out n),
-                SimdJsonImplementation.Vector128 => Stage1.Run(new Vector128Classifier(), buf, len, structurals, out n),
-                _ => Stage1.Run(new ScalarClassifier(Utf8.IsValid(utf8Json)), buf, len, structurals, out n),
-            };
-            if (error != SimdJsonError.None)
-            {
-                return error;
-            }
-
-            byte first = buf[structurals[0]];
-            if (first != (byte)'{' && first != (byte)'[')
-            {
-                // Root scalar: stage 2 parses it from a copy padded with spaces.
-                int needed = len - (int)structurals[0] + 64;
-                if (_scratch.Length < needed)
-                {
-                    _scratch = GC.AllocateUninitializedArray<byte>(Math.Max(needed, 256), pinned: true);
-                }
-            }
-
-            Stage2Buffers buffers;
-            buffers.Structurals = structurals;
-            buffers.Tape = (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(_document.Tape));
-            buffers.Strings = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(_document.Strings));
-            buffers.Open = (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(_open));
-            buffers.MaxDepth = _maxDepth;
-            buffers.Scratch = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(_scratch));
-            buffers.ScratchLength = _scratch.Length;
-
-            error = TapeBuilder.Build(buf, len, n, in buffers, out int tapeLength);
-            if (error != SimdJsonError.None)
-            {
-                return error;
-            }
-
-            _document.SetParsed(tapeLength);
-            return SimdJsonError.None;
+            SimdJsonImplementation.Avx512 => Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n),
+            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n),
+            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier>(utf8Json, _structurals, out n),
+            _ => Stage1.Run<ScalarClassifier>(utf8Json, _structurals, out n),
+        };
+        if (error != SimdJsonError.None)
+        {
+            return error;
         }
+
+        // Tape: each structural produces at most 2 words (numbers), plus the 2 root words; a document never
+        // needs more than len + 3 words either (see Grow). Sizing it after stage 1 keeps it small for documents
+        // made mostly of strings.
+        _document.EnsureTape((int)Math.Min((long)len + 3, 2L * n + 2) + TapeSlack, exact: false);
+
+        uint[] idx = _structurals;
+        int tapeLength;
+        byte first = utf8Json[(int)idx[0]];
+        if (first == (byte)'{' || first == (byte)'[')
+        {
+            error = TapeBuilder.Build(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
+        }
+        else
+        {
+            // Root scalar: parsed from a copy padded with spaces.
+            int needed = len - (int)idx[0] + 64;
+            if (_scratch.Length < needed)
+            {
+                _scratch = new byte[Math.Max(needed, 256)];
+            }
+            error = TapeBuilder.BuildScalarDocument(utf8Json, idx.AsSpan(0, n), _document.Tape, _document.Strings, _scratch, out tapeLength);
+        }
+        if (error != SimdJsonError.None)
+        {
+            return error;
+        }
+
+        _document.SetParsed(tapeLength);
+        return SimdJsonError.None;
     }
 
     private void Grow(int len, bool exact)
@@ -202,22 +195,17 @@ public sealed unsafe class SimdJsonParser
         long target = exact ? len : Math.Max(len, Math.Min((long)_capacity * 3 / 2, MaxInputLength));
         int capacity = (int)target;
 
-        // Structurals: at most one per input byte, plus slack.
-        _structurals = GC.AllocateUninitializedArray<uint>(capacity + StructuralSlack, pinned: true);
+        // Structurals: at most one per input byte, plus the slack of the flattening step.
+        _structurals = GC.AllocateUninitializedArray<uint>(capacity + Stage1.IndexSlack);
 
-        // Tape: count (words - bytes) per token: brackets 0, ',' and ':' -1, strings <= -1, literals <= -3,
-        // numbers <= +1. In an array of k elements the k-1 commas offset the elements, so a container (closed or
-        // interrupted by an error) adds at most +1; with the 2 root words, a document needs at most len + 3 words
-        // (the bound simdjson uses).
-        // Strings: a string of k input bytes (quotes included) followed by a separator produces at most k + 2 bytes
-        // (4-byte length + content): bounded by 4/3 of the input, plus vector-store slack.
-        long tapeLength = (long)capacity + 64;
-        long stringsLength = (long)capacity + capacity / 3 + StringSlack;
-        if (tapeLength > Array.MaxLength || stringsLength > Array.MaxLength)
-        {
-            throw new SimdJsonException(SimdJsonError.Capacity);
-        }
-        _document.Resize((int)tapeLength, (int)stringsLength);
+        // Tape (sized after stage 1): count (words - bytes) per token: brackets 0, ',' and ':' -1, strings <= -1,
+        // literals <= -3, numbers <= +1. In an array of k elements the k-1 commas offset the elements, so a
+        // container (closed or interrupted by an error) adds at most +1; with the 2 root words, a document needs
+        // at most len + 3 words (the bound simdjson uses).
+        // Strings: the unescaped content of a string is never longer than its input (escapes only shrink), and the
+        // lengths live in the tape words: the input length is enough, plus vector-store slack (which also covers the
+        // 4-byte length prefix of strings of 32 MiB or more: at most 32 of them in an input of up to 1 GiB).
+        _document.EnsureStrings(capacity + StringSlack);
         _capacity = capacity;
     }
 

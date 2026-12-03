@@ -8,11 +8,19 @@ namespace SimdJson.Internal;
 
 /// <summary>
 /// Classifies one 64-byte block into bitmasks (bit i = byte i) and validates UTF-8 incrementally.
-/// Implemented by one struct per SIMD width; the JIT specializes <see cref="Stage1.Run{T}"/> for each.
+/// Implemented by one struct per SIMD width; the JIT specializes <see cref="Stage1.Run{T}(ReadOnlySpan{byte}, Span{uint}, out int)"/> for each.
 /// </summary>
-internal unsafe interface IBlockClassifier
+internal interface IBlockClassifier<TSelf>
+    where TSelf : struct, IBlockClassifier<TSelf>
 {
-    void Classify(byte* block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
+    /// <summary>Creates the kernel state for one input (the scalar kernel validates UTF-8 up front).</summary>
+    static abstract TSelf Create(ReadOnlySpan<byte> input);
+
+    /// <summary>Whether the structural indices of this kernel are extracted with AVX-512 VBMI2 compress.</summary>
+    static abstract bool UsesCompressFlatten { get; }
+
+    /// <summary>Classifies <paramref name="block"/> (exactly 64 bytes): one bit per byte in each output mask.</summary>
+    void Classify(ReadOnlySpan<byte> block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
 
     /// <summary>Call once after the last block. Returns true if the input was not valid UTF-8.</summary>
     bool HasUtf8Error();
@@ -94,39 +102,57 @@ internal struct StructuralScanner
     }
 }
 
-internal static unsafe class Stage1
+internal static class Stage1
 {
     /// <summary>
-    /// Finds the structural characters of <paramref name="buf"/> and writes their offsets to <paramref name="indices"/>
-    /// (capacity: len + 80 entries). Validates UTF-8, unescaped control characters and string termination.
+    /// Entries needed in the index buffer past the last structural: the flattening step writes whole
+    /// groups of 16 (scalar) or 64 (compress) entries starting at the current tail.
     /// </summary>
-    public static SimdJsonError Run<T>(T classifier, byte* buf, int len, uint* indices, out int count)
-        where T : struct, IBlockClassifier
+    public const int IndexSlack = 80;
+
+    /// <summary>
+    /// Finds the structural characters of <paramref name="input"/> and writes their offsets to <paramref name="indices"/>
+    /// (length at least <c>input.Length + IndexSlack</c>). Validates UTF-8, unescaped control characters and string termination.
+    /// </summary>
+    /// <remarks>The kernel state is created here rather than by the caller: the caller then has no large struct
+    /// local to zero on every parse (the AVX-512 state alone is 192 bytes).</remarks>
+    public static SimdJsonError Run<T>(ReadOnlySpan<byte> input, Span<uint> indices, out int count)
+        where T : struct, IBlockClassifier<T>
+        => Run(T.Create(input), input, indices, out count);
+
+    /// <summary>Same as <see cref="Run{T}(ReadOnlySpan{byte}, Span{uint}, out int)"/> with a given kernel state (tests).</summary>
+    public static SimdJsonError Run<T>(T classifier, ReadOnlySpan<byte> input, Span<uint> indices, out int count)
+        where T : struct, IBlockClassifier<T>
     {
         StructuralScanner scanner = default;
-        uint* tail = indices;
-        int fullEnd = len & ~63;
+        int tail = 0;
+        int len = input.Length;
         int idx = 0;
 
-        for (; idx < fullEnd; idx += 64)
+        for (; idx <= len - 64; idx += 64)
         {
-            classifier.Classify(buf + idx, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
+            classifier.Classify(input.Slice(idx, 64), out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
             ulong structurals = scanner.Next(backslash, quote, whitespace, op, control);
-            tail = Flatten(tail, (uint)idx, structurals);
+            tail = T.UsesCompressFlatten
+                ? FlattenCompress(indices, tail, (uint)idx, structurals)
+                : Flatten(indices, tail, (uint)idx, structurals);
         }
 
         if (idx < len)
         {
-            // Last partial block: copy it to a buffer padded with spaces so we never read past the input.
-            byte* block = stackalloc byte[64];
-            Unsafe.InitBlockUnaligned(block, (byte)' ', 64);
-            Unsafe.CopyBlockUnaligned(block, buf + idx, (uint)(len - idx));
+            // Last partial block: copied to a buffer padded with spaces so that the kernels always see 64 bytes.
+            // (This stackalloc also keeps the method out of on-stack replacement: it is fully optimized at once.)
+            Span<byte> block = stackalloc byte[64];
+            block.Fill((byte)' ');
+            input.Slice(idx).CopyTo(block);
             classifier.Classify(block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
             ulong structurals = scanner.Next(backslash, quote, whitespace, op, control);
-            tail = Flatten(tail, (uint)idx, structurals);
+            tail = T.UsesCompressFlatten
+                ? FlattenCompress(indices, tail, (uint)idx, structurals)
+                : Flatten(indices, tail, (uint)idx, structurals);
         }
 
-        count = (int)(tail - indices);
+        count = tail;
 
         if (classifier.HasUtf8Error())
         {
@@ -144,11 +170,60 @@ internal static unsafe class Stage1
     }
 
     /// <summary>
-    /// Writes <c>idx + position</c> for every set bit. Writes speculatively in groups of 8
-    /// (up to 16 entries past the real end), which is why the index buffer has slack.
+    /// Writes <c>idx + position</c> for every set bit. Writes speculatively in groups of 8 (up to 16 entries
+    /// past the real end, within <see cref="IndexSlack"/>), which keeps the common case free of data-dependent branches.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint* Flatten(uint* tail, uint idx, ulong bits)
+    private static int Flatten(Span<uint> indices, int tail, uint idx, ulong bits)
+    {
+        if (bits == 0)
+        {
+            return tail;
+        }
+
+        int cnt = BitOperations.PopCount(bits);
+        Span<uint> dst = indices.Slice(tail, 16);
+
+        dst[0] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+        dst[1] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+        dst[2] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+        dst[3] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+        dst[4] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+        dst[5] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+        dst[6] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+        dst[7] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+
+        if (cnt > 8)
+        {
+            dst[8] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+            dst[9] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+            dst[10] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+            dst[11] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+            dst[12] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+            dst[13] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+            dst[14] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+            dst[15] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+
+            if (cnt > 16)
+            {
+                Span<uint> rest = indices.Slice(tail + 16, cnt - 16);
+                for (int i = 0; i < rest.Length; i++)
+                {
+                    rest[i] = idx + (uint)BitOperations.TrailingZeroCount(bits);
+                    bits &= bits - 1;
+                }
+            }
+        }
+
+        return tail + cnt;
+    }
+
+    /// <summary>
+    /// AVX-512 VBMI2 version: packs the positions of the set bits with <c>vpcompressb</c>, widens them to 32 bits
+    /// and stores 16 entries at a time. Blocks with up to 16 structurals take a single branch-free path.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FlattenCompress(Span<uint> indices, int tail, uint idx, ulong bits)
     {
         if (bits == 0)
         {
@@ -157,36 +232,27 @@ internal static unsafe class Stage1
 
         int cnt = BitOperations.PopCount(bits);
 
-        tail[0] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-        tail[1] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-        tail[2] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-        tail[3] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-        tail[4] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-        tail[5] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-        tail[6] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-        tail[7] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
+        // There is no public API to turn an integer into a vector mask: spread byte k of the mask over lanes
+        // 8k..8k+7, then keep the lanes whose own bit is set.
+        Vector512<byte> spread = Avx512BW.Shuffle(Vector512.Create(bits).AsByte(), Vector512.Create(
+            (byte)0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+            2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
+            4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5,
+            6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7));
+        Vector512<byte> select = Vector512.Create(0x8040201008040201UL).AsByte();
+        Vector512<byte> mask = Vector512.Equals(spread & select, select);
+        Vector512<byte> positions = Avx512Vbmi2.Compress(Vector512<byte>.Zero, mask, Vector512<byte>.Indices);
 
-        if (cnt > 8)
+        Span<uint> dst = indices.Slice(tail, 64);
+        Vector512<uint> start = Vector512.Create(idx);
+        (Avx512F.ConvertToVector512UInt32(positions.GetLower().GetLower()) + start).CopyTo(dst);
+        if (cnt > 16)
         {
-            tail[8] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-            tail[9] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-            tail[10] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-            tail[11] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-            tail[12] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-            tail[13] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-            tail[14] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-            tail[15] = idx + (uint)BitOperations.TrailingZeroCount(bits); bits &= bits - 1;
-
-            if (cnt > 16)
+            (Avx512F.ConvertToVector512UInt32(positions.GetLower().GetUpper()) + start).CopyTo(dst.Slice(16));
+            if (cnt > 32)
             {
-                int i = 16;
-                do
-                {
-                    tail[i] = idx + (uint)BitOperations.TrailingZeroCount(bits);
-                    bits &= bits - 1;
-                    i++;
-                }
-                while (i < cnt);
+                (Avx512F.ConvertToVector512UInt32(positions.GetUpper().GetLower()) + start).CopyTo(dst.Slice(32));
+                (Avx512F.ConvertToVector512UInt32(positions.GetUpper().GetUpper()) + start).CopyTo(dst.Slice(48));
             }
         }
 

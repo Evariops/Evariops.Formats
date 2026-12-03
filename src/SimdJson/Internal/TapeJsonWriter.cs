@@ -11,112 +11,79 @@ internal static class TapeJsonWriter
 
     public static void Write(SimdJsonDocument doc, int index, IBufferWriter<byte> writer)
     {
-        int end = SimdJsonElement.NextIndex(doc, index);
-        // A value that comes right after '{' or ',' in an object is a key: track whether the next string is a key.
-        // inObject[depth] stores the container kind; afterKey tells whether a ':' was just written.
-        Span<bool> inObjectStack = stackalloc bool[64];
-        bool[]? rented = null;
-        int depth = 0;
+        ulong[] tape = doc.Tape;
+        byte[] strings = doc.Strings;
+        int end = SimdJsonElement.NextIndex(tape, index);
+
+        // Property names have their own tape type, so the tape alone says where commas and colons go:
+        // a comma precedes every value or name except the first of a container and a value after its name.
         bool needComma = false;
-        bool expectKey = false;
-
-        try
+        int i = index;
+        while (i < end)
         {
-            int i = index;
-            while (i < end)
+            ulong word = tape[i];
+            byte type = SimdJsonElement.TypeOf(word);
+
+            if (type == TapeType.EndObject || type == TapeType.EndArray)
             {
-                ulong word = SimdJsonElement.Word(doc, i);
-                byte type = SimdJsonElement.TypeOf(word);
+                WriteByte(writer, type);
+                needComma = true;
+                i++;
+                continue;
+            }
 
-                if (type == TapeType.EndObject || type == TapeType.EndArray)
-                {
+            if (needComma)
+            {
+                WriteByte(writer, (byte)',');
+            }
+
+            switch (type)
+            {
+                case TapeType.StartObject:
+                case TapeType.StartArray:
                     WriteByte(writer, type);
-                    depth--;
-                    needComma = true;
-                    expectKey = depth > 0 && inObjectStack[depth - 1];
-                    i++;
-                    continue;
-                }
-
-                if (needComma)
-                {
-                    WriteByte(writer, (byte)',');
-                }
-
-                if (expectKey)
-                {
-                    WriteString(writer, SimdJsonElement.StringAt(doc, word));
-                    WriteByte(writer, (byte)':');
-                    expectKey = false;
                     needComma = false;
                     i++;
                     continue;
-                }
-
-                switch (type)
-                {
-                    case TapeType.StartObject:
-                    case TapeType.StartArray:
-                        if (depth == inObjectStack.Length)
-                        {
-                            bool[] bigger = ArrayPool<bool>.Shared.Rent(depth * 2);
-                            inObjectStack.CopyTo(bigger);
-                            if (rented is not null)
-                            {
-                                ArrayPool<bool>.Shared.Return(rented);
-                            }
-                            rented = bigger;
-                            inObjectStack = bigger;
-                        }
-                        bool isObject = type == TapeType.StartObject;
-                        inObjectStack[depth++] = isObject;
-                        WriteByte(writer, type);
-                        needComma = false;
-                        expectKey = isObject;
-                        i++;
-                        continue;
-                    case TapeType.String:
-                        WriteString(writer, SimdJsonElement.StringAt(doc, word));
-                        i++;
-                        break;
-                    case TapeType.Int64:
-                        WriteFormattable(writer, (long)SimdJsonElement.Word(doc, i + 1));
-                        i += 2;
-                        break;
-                    case TapeType.UInt64:
-                        WriteFormattable(writer, SimdJsonElement.Word(doc, i + 1));
-                        i += 2;
-                        break;
-                    case TapeType.Double:
-                        WriteFormattable(writer, BitConverter.UInt64BitsToDouble(SimdJsonElement.Word(doc, i + 1)));
-                        i += 2;
-                        break;
-                    case TapeType.True:
-                        WriteBytes(writer, "true"u8);
-                        i++;
-                        break;
-                    case TapeType.False:
-                        WriteBytes(writer, "false"u8);
-                        i++;
-                        break;
-                    case TapeType.Null:
-                        WriteBytes(writer, "null"u8);
-                        i++;
-                        break;
-                    default:
-                        throw new InvalidOperationException("Corrupted tape.");
-                }
-
-                needComma = true;
-                expectKey = depth > 0 && inObjectStack[depth - 1];
+                case TapeType.Key:
+                    WriteString(writer, SimdJsonElement.StringAt(strings, word));
+                    WriteByte(writer, (byte)':');
+                    needComma = false;
+                    i++;
+                    continue;
+                case TapeType.String:
+                    WriteString(writer, SimdJsonElement.StringAt(strings, word));
+                    i++;
+                    break;
+                case TapeType.Int64:
+                    WriteFormattable(writer, (long)tape[i + 1]);
+                    i += 2;
+                    break;
+                case TapeType.UInt64:
+                    WriteFormattable(writer, tape[i + 1]);
+                    i += 2;
+                    break;
+                case TapeType.Double:
+                    WriteFormattable(writer, BitConverter.UInt64BitsToDouble(tape[i + 1]));
+                    i += 2;
+                    break;
+                case TapeType.True:
+                    WriteBytes(writer, "true"u8);
+                    i++;
+                    break;
+                case TapeType.False:
+                    WriteBytes(writer, "false"u8);
+                    i++;
+                    break;
+                case TapeType.Null:
+                    WriteBytes(writer, "null"u8);
+                    i++;
+                    break;
+                default:
+                    throw new InvalidOperationException("Corrupted tape.");
             }
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<bool>.Shared.Return(rented);
-            }
+
+            needComma = true;
         }
     }
 

@@ -5,19 +5,23 @@ using System.Runtime.Intrinsics.X86;
 namespace SimdJson.Internal;
 
 /// <summary>AVX2 kernel: two 256-bit vectors per 64-byte block.</summary>
-internal unsafe struct Avx2Classifier : IBlockClassifier
+internal struct Avx2Classifier : IBlockClassifier<Avx2Classifier>
 {
     private Vector256<byte> _error;
     private Vector256<byte> _prevBlock;
     private Vector256<byte> _prevIncomplete;
 
+    public static Avx2Classifier Create(ReadOnlySpan<byte> input) => default;
+
+    public static bool UsesCompressFlatten => false;
+
     public static bool IsSupported => Avx2.IsSupported;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Classify(byte* block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
+    public void Classify(ReadOnlySpan<byte> block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
     {
-        Vector256<byte> lo = Vector256.Load(block);
-        Vector256<byte> hi = Vector256.Load(block + 32);
+        Vector256<byte> lo = Vector256.Create(block);
+        Vector256<byte> hi = Vector256.Create(block.Slice(32));
 
         Vector256<byte> wsTable = Vector256.Create(
             (byte)' ', 100, 100, 100, 17, 100, 113, 2, 100, (byte)'\t', (byte)'\n', 112, 100, (byte)'\r', 100, 100,

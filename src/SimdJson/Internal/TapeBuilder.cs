@@ -3,93 +3,92 @@ using System.Runtime.CompilerServices;
 
 namespace SimdJson.Internal;
 
-/// <summary>Pointers to the buffers used by stage 2. All buffers are pinned and owned by the parser.</summary>
-internal unsafe struct Stage2Buffers
-{
-    public uint* Structurals;
-    public ulong* Tape;
-    public byte* Strings;
-    public ulong* Open;     // frames of the enclosing containers (see TapeBuilder)
-    public int MaxDepth;
-    public byte* Scratch;   // padded copy of a root scalar
-    public int ScratchLength;
-}
-
 /// <summary>
 /// Stage 2: walks the structural indices and builds the tape (iterative state machine, simdjson's tape_builder).
 /// </summary>
 /// <remarks>
+/// <para>
 /// The open container is described by a 64-bit frame kept in a register:
 /// bits 0-30 = tape index of the opening word, bit 31 = is array, bits 32-63 = element count.
-/// Enclosing frames are pushed to <see cref="Stage2Buffers.Open"/>.
+/// While a container is open, its opening word holds the frame of the enclosing container; the final
+/// opening word is written when the container closes. No separate stack is needed.
+/// </para>
+/// <para>
+/// Every buffer access is bounds-checked. The checks never fail for inputs accepted by stage 1: the document
+/// ends with the closing bracket of its root (checked first), so every value is followed by another structural,
+/// and the buffers are sized from the bounds documented in <see cref="SimdJsonParser"/>. Structural indices are
+/// read two at a time where the grammar allows it (one range check for both); the second may be the first entry
+/// past the last structural, which the slack of the index buffer covers (<see cref="Stage1.IndexSlack"/>).
+/// </para>
 /// </remarks>
-internal static unsafe class TapeBuilder
+internal static class TapeBuilder
 {
     private const ulong ArrayBit = 1UL << 31;
     private const ulong CountOne = 1UL << 32;
 
-    public static SimdJsonError Build(byte* buf, int len, int n, in Stage2Buffers b, out int tapeLength)
+    /// <summary>Builds the tape of a document whose root is an object or an array.</summary>
+    /// <param name="buf">The input.</param>
+    /// <param name="idx">The structural indices (the first <paramref name="n"/> entries are valid).</param>
+    /// <param name="n">The number of structurals found by stage 1.</param>
+    /// <param name="tape">The tape; at least <c>min(buf.Length + 3, 2 * n + 2)</c> words plus 8.</param>
+    /// <param name="strings">The string buffer; at least <c>buf.Length + 128</c> bytes.</param>
+    /// <param name="maxDepth">Maximum nesting depth.</param>
+    /// <param name="tapeLength">Number of tape words written.</param>
+    /// <remarks>
+    /// <para>
+    /// Layout, chosen by measurement (the JIT has 15 general-purpose registers for a dozen loop-carried values):
+    /// string values of objects have their own site, which continues in the object directly; every other value
+    /// (array values, numbers, literals, nested containers) goes through one shared site followed by
+    /// <c>Continue</c>, which dispatches on the array bit of the frame. The string parser is thus inlined three
+    /// times and the number parser once (number-heavy documents lose 5% to 25% when it is a call).
+    /// </para>
+    /// <para>
+    /// The buffers are arrays rather than spans: a bounds check then reads the length from the array header, so each
+    /// buffer needs one register instead of two.
+    /// </para>
+    /// </remarks>
+    public static SimdJsonError Build(ReadOnlySpan<byte> buf, uint[] idx, int n, ulong[] tape, byte[] strings, int maxDepth, out int tapeLength)
     {
-        uint* idx = b.Structurals;
-        ulong* tape = b.Tape;
-        byte* strings = b.Strings;
-        byte* sp = strings;
-        ulong* open = b.Open;
-        int maxDepth = b.MaxDepth;
-        byte* end = buf + len;
-
         int tp = 1; // tape[0] is the root word, written last
+        int sp = 0;
         int depth = 0;
         ulong frame = 0;
-        int pos = 0;
+        int pos = 1; // next structural
+        int at; // input offset of the current structural
         byte c;
+        ReadOnlySpan<uint> pair;
 
         tapeLength = 0;
 
-        c = buf[idx[pos++]];
+        c = buf[(int)idx[0]];
+        byte last = buf[(int)idx[n - 1]];
         if (c == (byte)'{')
         {
             // Every value below is followed by another structural as long as the document ends with
-            // a closing bracket: this is what makes reading the next structural always safe.
-            if (buf[idx[n - 1]] != (byte)'}')
+            // a closing bracket: this is what keeps the reads of the next structural in range.
+            if (last != (byte)'}')
             {
                 return SimdJsonError.IncompleteArrayOrObject;
             }
             goto ObjectBegin;
         }
-        if (c == (byte)'[')
+        if (c != (byte)'[' || last != (byte)']')
         {
-            if (buf[idx[n - 1]] != (byte)']')
-            {
-                return SimdJsonError.IncompleteArrayOrObject;
-            }
-            goto ArrayBegin;
+            return c == (byte)'[' ? SimdJsonError.IncompleteArrayOrObject : SimdJsonError.TapeError;
         }
-
-        // Root scalar.
-        if (n != 1)
-        {
-            return SimdJsonError.TrailingContent;
-        }
-        {
-            long r = ParseRootScalar(buf, len, idx[0], tape + tp, sp, strings, b.Scratch, b.ScratchLength);
-            if (r < 0)
-            {
-                return (SimdJsonError)(-r);
-            }
-            tp += (int)r;
-        }
-        goto DocumentEnd;
+        goto ArrayBegin;
 
     ObjectBegin:
         if (depth >= maxDepth)
         {
             return SimdJsonError.DepthError;
         }
-        open[depth++] = frame;
+        depth++;
+        tape[tp] = frame; // parent frame, restored when this object closes
         frame = (uint)tp;
-        tape[tp++] = TapeType.Make(TapeType.StartObject, 0);
-        c = buf[idx[pos++]];
+        tp++;
+        at = (int)idx[pos++];
+        c = buf[at];
         if (c == (byte)'"')
         {
             goto ObjectKey;
@@ -102,32 +101,99 @@ internal static unsafe class TapeBuilder
 
     ObjectKey:
         {
-            byte* dst = sp + 4;
-            byte* keyEnd = StringParser.Parse(buf + idx[pos - 1] + 1, end, dst);
-            if (keyEnd == null)
+            int end = StringParser.Parse(buf, at + 1, strings, sp);
+            if (end < 0)
             {
                 return SimdJsonError.StringError;
             }
-            Unsafe.WriteUnaligned(sp, (int)(keyEnd - dst));
-            tape[tp++] = TapeType.Make(TapeType.String, (ulong)(sp - strings));
-            sp = keyEnd;
+            int length = end - sp;
+            if ((uint)length < TapeType.LongString)
+            {
+                tape[tp++] = TapeType.Make(TapeType.Key, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                sp = end;
+            }
+            else
+            {
+                tape[tp++] = LongStringWord(TapeType.Key, strings, sp, length);
+                sp = end + 4;
+            }
         }
-        if (buf[idx[pos++]] != (byte)':')
+        // The colon and the value: one range check for both indices.
+        pair = new ReadOnlySpan<uint>(idx, pos, 2);
+        if (buf[(int)pair[0]] != (byte)':')
         {
             return SimdJsonError.TapeError;
         }
-        c = buf[idx[pos++]];
-        if (c == (byte)'"')
+        at = (int)pair[1];
+        pos += 2;
+        c = buf[at];
+        if (c != (byte)'"')
         {
-            byte* dst = sp + 4;
-            byte* strEnd = StringParser.Parse(buf + idx[pos - 1] + 1, end, dst);
-            if (strEnd == null)
+            goto Value;
+        }
+
+        // String values of objects have their own site, which continues in the object without testing the frame.
+        {
+            int end = StringParser.Parse(buf, at + 1, strings, sp);
+            if (end < 0)
             {
                 return SimdJsonError.StringError;
             }
-            Unsafe.WriteUnaligned(sp, (int)(strEnd - dst));
-            tape[tp++] = TapeType.Make(TapeType.String, (ulong)(sp - strings));
-            sp = strEnd;
+            int length = end - sp;
+            if ((uint)length < TapeType.LongString)
+            {
+                tape[tp++] = TapeType.Make(TapeType.String, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                sp = end;
+            }
+            else
+            {
+                tape[tp++] = LongStringWord(TapeType.String, strings, sp, length);
+                sp = end + 4;
+            }
+        }
+
+    ObjectContinue:
+        // The next structural is never the last one here, so the one after it exists (the index buffer has slack
+        // past the last structural in any case): read both indices with one range check.
+        frame += CountOne;
+        pair = new ReadOnlySpan<uint>(idx, pos, 2);
+        c = buf[(int)pair[0]];
+        if (c == (byte)',')
+        {
+            at = (int)pair[1];
+            pos += 2;
+            if (buf[at] != (byte)'"')
+            {
+                return SimdJsonError.TapeError;
+            }
+            goto ObjectKey;
+        }
+        pos++;
+        if (c != (byte)'}')
+        {
+            return SimdJsonError.TapeError;
+        }
+        goto ObjectEnd;
+
+    Value:
+        if (c == (byte)'"')
+        {
+            int end = StringParser.Parse(buf, at + 1, strings, sp);
+            if (end < 0)
+            {
+                return SimdJsonError.StringError;
+            }
+            int length = end - sp;
+            if ((uint)length < TapeType.LongString)
+            {
+                tape[tp++] = TapeType.Make(TapeType.String, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                sp = end;
+            }
+            else
+            {
+                tape[tp++] = LongStringWord(TapeType.String, strings, sp, length);
+                sp = end + 4;
+            }
         }
         else if (c == (byte)'{')
         {
@@ -137,38 +203,59 @@ internal static unsafe class TapeBuilder
         {
             goto ArrayBegin;
         }
+        else if ((uint)(c - '0') <= 9 || c == (byte)'-')
+        {
+            // Inlined at this single site: number-heavy documents gain up to 25% over a call.
+            SimdJsonError error = NumberParser.Parse(buf, at, out ulong typeWord, out ulong value);
+            if (error != SimdJsonError.None)
+            {
+                return error;
+            }
+            Span<ulong> two = tape.AsSpan(tp, 2);
+            two[0] = typeWord;
+            two[1] = value;
+            tp += 2;
+        }
         else
         {
-            int words = ParsePrimitive(c, buf + idx[pos - 1], end, tape + tp);
-            if (words <= 0)
+            SimdJsonError error = ParseLiteral(c, buf, at, out ulong word);
+            if (error != SimdJsonError.None)
             {
-                return (SimdJsonError)(-words);
+                return error;
             }
-            tp += words;
+            tape[tp++] = word;
         }
 
-    ObjectContinue:
+    Continue:
+        if ((frame & ArrayBit) == 0)
+        {
+            goto ObjectContinue;
+        }
         frame += CountOne;
-        c = buf[idx[pos++]];
+        pair = new ReadOnlySpan<uint>(idx, pos, 2);
+        c = buf[(int)pair[0]];
         if (c == (byte)',')
         {
-            if (buf[idx[pos++]] != (byte)'"')
-            {
-                return SimdJsonError.TapeError;
-            }
-            goto ObjectKey;
+            at = (int)pair[1];
+            pos += 2;
+            c = buf[at];
+            goto Value;
         }
-        if (c != (byte)'}')
+        pos++;
+        if (c != (byte)']')
         {
             return SimdJsonError.TapeError;
         }
+        goto ArrayEnd;
 
     ObjectEnd:
         {
             int start = (int)(uint)frame;
             ulong count = Math.Min(frame >> 32, TapeType.MaxCount);
+            ulong parent = tape[start];
             tape[start] = TapeType.Make(TapeType.StartObject, (count << 32) | (uint)(tp + 1));
             tape[tp++] = TapeType.Make(TapeType.EndObject, (uint)start);
+            frame = parent;
         }
         goto ScopeEnd;
 
@@ -177,69 +264,29 @@ internal static unsafe class TapeBuilder
         {
             return SimdJsonError.DepthError;
         }
-        open[depth++] = frame;
+        depth++;
+        tape[tp] = frame; // parent frame, restored when this array closes
         frame = (uint)tp | ArrayBit;
-        tape[tp++] = TapeType.Make(TapeType.StartArray, 0);
-        c = buf[idx[pos++]];
-        if (c == (byte)']')
-        {
-            goto ArrayEnd;
-        }
-
-    ArrayValue:
-        if (c == (byte)'"')
-        {
-            byte* dst = sp + 4;
-            byte* strEnd = StringParser.Parse(buf + idx[pos - 1] + 1, end, dst);
-            if (strEnd == null)
-            {
-                return SimdJsonError.StringError;
-            }
-            Unsafe.WriteUnaligned(sp, (int)(strEnd - dst));
-            tape[tp++] = TapeType.Make(TapeType.String, (ulong)(sp - strings));
-            sp = strEnd;
-        }
-        else if (c == (byte)'{')
-        {
-            goto ObjectBegin;
-        }
-        else if (c == (byte)'[')
-        {
-            goto ArrayBegin;
-        }
-        else
-        {
-            int words = ParsePrimitive(c, buf + idx[pos - 1], end, tape + tp);
-            if (words <= 0)
-            {
-                return (SimdJsonError)(-words);
-            }
-            tp += words;
-        }
-
-    ArrayContinue:
-        frame += CountOne;
-        c = buf[idx[pos++]];
-        if (c == (byte)',')
-        {
-            c = buf[idx[pos++]];
-            goto ArrayValue;
-        }
+        tp++;
+        at = (int)idx[pos++];
+        c = buf[at];
         if (c != (byte)']')
         {
-            return SimdJsonError.TapeError;
+            goto Value;
         }
 
     ArrayEnd:
         {
             int start = (int)(frame & (ArrayBit - 1));
             ulong count = Math.Min(frame >> 32, TapeType.MaxCount);
+            ulong parent = tape[start];
             tape[start] = TapeType.Make(TapeType.StartArray, (count << 32) | (uint)(tp + 1));
             tape[tp++] = TapeType.Make(TapeType.EndArray, (uint)start);
+            frame = parent;
         }
 
     ScopeEnd:
-        frame = open[--depth];
+        depth--;
         if (depth == 0)
         {
             goto DocumentEnd;
@@ -248,11 +295,7 @@ internal static unsafe class TapeBuilder
         {
             return SimdJsonError.IncompleteArrayOrObject;
         }
-        if ((frame & ArrayBit) != 0)
-        {
-            goto ArrayContinue;
-        }
-        goto ObjectContinue;
+        goto Continue;
 
     DocumentEnd:
         if (pos != n)
@@ -265,94 +308,116 @@ internal static unsafe class TapeBuilder
         return SimdJsonError.None;
     }
 
+    /// <summary>
+    /// Builds the tape of a document whose root is a scalar. The scalar is the last structural, so it is parsed
+    /// from <paramref name="scratch"/>, a copy padded with spaces: number and literal parsing can then look past it.
+    /// </summary>
+    public static SimdJsonError BuildScalarDocument(ReadOnlySpan<byte> buf, ReadOnlySpan<uint> idx, Span<ulong> tape, byte[] strings, Span<byte> scratch, out int tapeLength)
+    {
+        tapeLength = 0;
+        if (idx.Length != 1)
+        {
+            return SimdJsonError.TrailingContent;
+        }
+
+        ReadOnlySpan<byte> value = buf.Slice((int)idx[0]);
+        scratch = scratch.Slice(0, value.Length + 64);
+        value.CopyTo(scratch);
+        scratch.Slice(value.Length).Fill((byte)' ');
+
+        int words;
+        if (scratch[0] == (byte)'"')
+        {
+            int end = StringParser.ParseGeneral(scratch, 1, strings, 0);
+            if (end < 0)
+            {
+                return SimdJsonError.StringError;
+            }
+            tape[1] = (uint)end < TapeType.LongString
+                ? TapeType.Make(TapeType.String, (ulong)(uint)end << TapeType.StringLengthShift)
+                : LongStringWord(TapeType.String, strings, 0, end);
+            words = 1;
+        }
+        else
+        {
+            SimdJsonError error = ParsePrimitive(scratch[0], scratch, 0, out ulong word0, out ulong word1, out words);
+            if (error != SimdJsonError.None)
+            {
+                return error;
+            }
+            tape[1] = word0;
+            tape[2] = word1;
+        }
+
+        int tp = 1 + words;
+        tape[0] = TapeType.Make(TapeType.Root, (uint)(tp + 1));
+        tape[tp++] = TapeType.Make(TapeType.Root, 0);
+        tapeLength = tp;
+        return SimdJsonError.None;
+    }
+
+    /// <summary>
+    /// Tape word of a string of 32 MiB or more (<paramref name="length"/> bytes at <paramref name="offset"/>): moves the
+    /// content 4 bytes up and stores the length before it. The string buffer has room for it: such a string takes at
+    /// least 32 MiB of input, and the buffer slack covers the 4 extra bytes of every one of them.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong LongStringWord(byte type, byte[] strings, int offset, int length)
+    {
+        strings.AsSpan(offset, length).CopyTo(strings.AsSpan(offset + 4));
+        BinaryPrimitives.WriteInt32LittleEndian(strings.AsSpan(offset, 4), length);
+        return TapeType.Make(type, ((ulong)TapeType.LongString << TapeType.StringLengthShift) | (uint)(offset + 4));
+    }
+
     // "true", "alse" (of "false") and "null" read as little-endian 32-bit integers.
     private const uint TrueLiteral = 0x65757274u;
     private const uint AlseLiteral = 0x65736c61u;
     private const uint NullLiteral = 0x6c6c756eu;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ReadLiteral(byte* p)
-    {
-        uint value = Unsafe.ReadUnaligned<uint>(p);
-        return BitConverter.IsLittleEndian ? value : BinaryPrimitives.ReverseEndianness(value);
-    }
-
     /// <summary>
-    /// Parses a number or literal (not a string). Returns the number of tape words written, or -error.
-    /// The value is never the last structural, so a terminating byte exists before <paramref name="end"/>.
+    /// Parses a number or a literal (not a string) into one or two tape words.
+    /// The value is never the last byte of <paramref name="buf"/>: a terminating byte exists after it.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int ParsePrimitive(byte c, byte* p, byte* end, ulong* tape)
+    private static SimdJsonError ParsePrimitive(byte c, ReadOnlySpan<byte> buf, int p, out ulong word0, out ulong word1, out int words)
     {
         if ((uint)(c - '0') <= 9 || c == (byte)'-')
         {
-            SimdJsonError error = NumberParser.Parse(p, end, tape);
-            return error == SimdJsonError.None ? 2 : -(int)error;
+            words = 2;
+            return NumberParser.Parse(buf, p, out word0, out word1);
         }
-        return ParseLiteral(c, p, end, tape);
+        words = 1;
+        word1 = 0;
+        return ParseLiteral(c, buf, p, out word0);
     }
 
     /// <summary>true / false / null. If the literal matches, the byte after it is before the next structural.</summary>
-    private static int ParseLiteral(byte c, byte* p, byte* end, ulong* tape)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static SimdJsonError ParseLiteral(byte c, ReadOnlySpan<byte> buf, int p, out ulong word)
     {
         switch (c)
         {
             case (byte)'t':
-                if (end - p < 4 || ReadLiteral(p) != TrueLiteral || !CharTables.IsStructuralOrWhitespace(p[4]))
-                {
-                    return -(int)SimdJsonError.TrueAtomError;
-                }
-                *tape = TapeType.Make(TapeType.True, 0);
-                return 1;
+                word = TapeType.Make(TapeType.True, 0);
+                return buf.Length - p >= 5
+                    && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p, 4)) == TrueLiteral
+                    && CharTables.IsStructuralOrWhitespace(buf[p + 4])
+                    ? SimdJsonError.None : SimdJsonError.TrueAtomError;
             case (byte)'f':
-                if (end - p < 5 || ReadLiteral(p + 1) != AlseLiteral || !CharTables.IsStructuralOrWhitespace(p[5]))
-                {
-                    return -(int)SimdJsonError.FalseAtomError;
-                }
-                *tape = TapeType.Make(TapeType.False, 0);
-                return 1;
+                word = TapeType.Make(TapeType.False, 0);
+                return buf.Length - p >= 6
+                    && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p + 1, 4)) == AlseLiteral
+                    && CharTables.IsStructuralOrWhitespace(buf[p + 5])
+                    ? SimdJsonError.None : SimdJsonError.FalseAtomError;
             case (byte)'n':
-                if (end - p < 4 || ReadLiteral(p) != NullLiteral || !CharTables.IsStructuralOrWhitespace(p[4]))
-                {
-                    return -(int)SimdJsonError.NullAtomError;
-                }
-                *tape = TapeType.Make(TapeType.Null, 0);
-                return 1;
+                word = TapeType.Make(TapeType.Null, 0);
+                return buf.Length - p >= 5
+                    && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p, 4)) == NullLiteral
+                    && CharTables.IsStructuralOrWhitespace(buf[p + 4])
+                    ? SimdJsonError.None : SimdJsonError.NullAtomError;
             default:
-                return -(int)SimdJsonError.TapeError;
+                word = 0;
+                return SimdJsonError.TapeError;
         }
-    }
-
-    /// <summary>
-    /// A root scalar is the last structural, so it is parsed from a copy padded with spaces:
-    /// number and literal parsing can then look past the value. Returns the tape words written, or -error.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long ParseRootScalar(byte* buf, int len, uint start, ulong* tape, byte* sp, byte* strings, byte* scratch, int scratchLength)
-    {
-        int remaining = len - (int)start;
-        if (remaining + 64 > scratchLength)
-        {
-            return -(int)SimdJsonError.Capacity; // the parser sizes the scratch buffer; never happens
-        }
-        Unsafe.CopyBlockUnaligned(scratch, buf + start, (uint)remaining);
-        Unsafe.InitBlockUnaligned(scratch + remaining, (byte)' ', 64);
-        byte* scratchEnd = scratch + remaining + 64;
-
-        if (scratch[0] == (byte)'"')
-        {
-            byte* dst = sp + 4;
-            byte* strEnd = StringParser.Parse(scratch + 1, scratchEnd, dst);
-            if (strEnd == null)
-            {
-                return -(int)SimdJsonError.StringError;
-            }
-            Unsafe.WriteUnaligned(sp, (int)(strEnd - dst));
-            *tape = TapeType.Make(TapeType.String, (ulong)(sp - strings));
-            return 1;
-        }
-
-        int r = ParsePrimitive(scratch[0], scratch, scratchEnd, tape);
-        return r;
     }
 }

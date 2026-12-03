@@ -5,19 +5,23 @@ using System.Runtime.Intrinsics.X86;
 namespace SimdJson.Internal;
 
 /// <summary>AVX-512 (F + BW) kernel: one 512-bit vector per 64-byte block.</summary>
-internal unsafe struct Avx512Classifier : IBlockClassifier
+internal struct Avx512Classifier : IBlockClassifier<Avx512Classifier>
 {
     private Vector512<byte> _error;
     private Vector512<byte> _prevBlock;
     private Vector512<byte> _prevIncomplete;
 
+    public static Avx512Classifier Create(ReadOnlySpan<byte> input) => default;
+
+    public static bool UsesCompressFlatten => Avx512Vbmi2.IsSupported;
+
     public static bool IsSupported =>
         Avx512F.IsSupported && Avx512BW.IsSupported && Vector512.IsHardwareAccelerated;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Classify(byte* block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
+    public void Classify(ReadOnlySpan<byte> block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
     {
-        Vector512<byte> input = Vector512.Load(block);
+        Vector512<byte> input = Vector512.Create(block);
 
         // Whitespace: pshufb on the low nibble, then compare with the input (bytes >= 0x80 give 0 and never match).
         Vector512<byte> wsTable = Vector512.Create(

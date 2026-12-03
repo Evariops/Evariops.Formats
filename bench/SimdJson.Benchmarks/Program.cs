@@ -14,20 +14,26 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        if (args.Length > 0 && args[0] is "quick" or "stage1" or "numbers" or "strings")
+        if (args.Length > 0 && args[0] is "quick" or "walk" or "stage1" or "numbers" or "strings")
         {
             // Less noise for the Stopwatch modes: one core, high priority.
             using var process = Process.GetCurrentProcess();
             process.PriorityClass = ProcessPriorityClass.High;
             if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
             {
-                process.ProcessorAffinity = 1 << 4;
+                // SIMDJSON_BENCH_CORE picks the logical processor (default 4); choose one whose SMT sibling is idle.
+                int core = int.TryParse(Environment.GetEnvironmentVariable("SIMDJSON_BENCH_CORE"), out int c) ? c : 4;
+                process.ProcessorAffinity = (nint)(1L << core);
             }
         }
 
         if (args.Length > 0 && args[0] == "quick")
         {
             return QuickBench.Run(args.Skip(1).ToArray());
+        }
+        if (args.Length > 0 && args[0] == "walk")
+        {
+            return QuickBench.ParseAndWalk(args.Skip(1).ToArray());
         }
         if (args.Length > 0 && args[0] == "strings")
         {
@@ -154,7 +160,7 @@ public class ParseAndReadBenchmarks
         return Walk(doc.RootElement);
     }
 
-    private static double Walk(SimdJsonElement e)
+    internal static double Walk(SimdJsonElement e)
     {
         switch (e.ValueKind)
         {
@@ -285,8 +291,33 @@ internal static class QuickBench
         return 0;
     }
 
+    /// <summary>
+    /// Parse only vs parse then read every value, with the best kernel. Same walk and methodology as the
+    /// C++ simdjson harness used for comparisons, so the numbers can be put side by side.
+    /// </summary>
+    public static int ParseAndWalk(string[] files)
+    {
+        if (files.Length == 0)
+        {
+            files = ["twitter", "citm_catalog", "canada", "gsoc-2018", "github_events", "mesh", "numbers", "update-center", "twitterescaped", "marine_ik"];
+        }
+
+        Console.WriteLine($".NET {Environment.Version}, kernel: {SimdJsonParser.BestImplementation}");
+        Console.WriteLine($"{"file",-16}{"MB",8}{"parse GB/s",12}{"parse+walk GB/s",17}{"checksum",22}");
+        foreach (string name in files)
+        {
+            byte[] json = Data.Load(name);
+            var parser = new SimdJsonParser();
+            double parse = Measure(json, () => parser.Parse(json));
+            double checksum = 0;
+            double walk = Measure(json, () => checksum = ParseAndReadBenchmarks.Walk(parser.Parse(json).Root));
+            Console.WriteLine($"{name,-16}{json.Length / 1e6,8:F2}{parse,12:F2}{walk,17:F2}{checksum,22:R}");
+        }
+        return 0;
+    }
+
     /// <summary>Stage 1 alone (structural indexing + UTF-8 validation) per kernel.</summary>
-    public static unsafe int Stage1Only(string[] files)
+    public static int Stage1Only(string[] files)
     {
         if (files.Length == 0)
         {
@@ -296,7 +327,7 @@ internal static class QuickBench
         foreach (string name in files)
         {
             byte[] json = Data.Load(name);
-            uint[] indices = GC.AllocateUninitializedArray<uint>(json.Length + 128, pinned: true);
+            uint[] indices = new uint[json.Length + Internal.Stage1.IndexSlack];
             foreach (SimdJsonImplementation kernel in new[] { SimdJsonImplementation.Vector128, SimdJsonImplementation.Avx2, SimdJsonImplementation.Avx512 })
             {
                 if (!SimdJsonParser.IsSupported(kernel))
@@ -304,18 +335,11 @@ internal static class QuickBench
                     continue;
                 }
                 int count = 0;
-                double s1 = Measure(json, () =>
+                double s1 = Measure(json, () => _ = kernel switch
                 {
-                    fixed (byte* p = json)
-                    fixed (uint* idx = indices)
-                    {
-                        _ = kernel switch
-                        {
-                            SimdJsonImplementation.Avx512 => Internal.Stage1.Run(new Internal.Avx512Classifier(), p, json.Length, idx, out count),
-                            SimdJsonImplementation.Avx2 => Internal.Stage1.Run(new Internal.Avx2Classifier(), p, json.Length, idx, out count),
-                            _ => Internal.Stage1.Run(new Internal.Vector128Classifier(), p, json.Length, idx, out count),
-                        };
-                    }
+                    SimdJsonImplementation.Avx512 => Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out count),
+                    SimdJsonImplementation.Avx2 => Internal.Stage1.Run(new Internal.Avx2Classifier(), json, indices, out count),
+                    _ => Internal.Stage1.Run(new Internal.Vector128Classifier(), json, indices, out count),
                 });
                 var parser = new SimdJsonParser(kernel);
                 double full = Measure(json, () => parser.Parse(json));
@@ -325,8 +349,15 @@ internal static class QuickBench
         return 0;
     }
 
+    private static uint[] StructuralsWhere(byte[] json, Func<byte, bool> first)
+    {
+        uint[] indices = new uint[json.Length + Internal.Stage1.IndexSlack];
+        Internal.Stage1.Run(new Internal.Avx2Classifier(), json, indices, out int count);
+        return indices.Take(count).Where(i => first(json[i])).ToArray();
+    }
+
     /// <summary>Cost of number parsing alone: parses every number token of a file with NumberParser.</summary>
-    public static unsafe int NumbersOnly(string[] files)
+    public static int NumbersOnly(string[] files)
     {
         if (files.Length == 0)
         {
@@ -334,32 +365,21 @@ internal static class QuickBench
         }
         foreach (string name in files)
         {
-            byte[] json = GC.AllocateUninitializedArray<byte>(Data.Load(name).Length, pinned: true);
-            Data.Load(name).CopyTo(json, 0);
-            uint[] indices = GC.AllocateUninitializedArray<uint>(json.Length + 128, pinned: true);
-            ulong[] tape = new ulong[2];
-            int count;
-            fixed (byte* p = json)
-            fixed (uint* idx = indices)
-            {
-                Internal.Stage1.Run(new Internal.Avx512Classifier(), p, json.Length, idx, out count);
-            }
-            uint[] numbers = indices.Take(count).Where(i => json[i] == '-' || (uint)(json[i] - '0') <= 9).ToArray();
-
-            double perNumberNs = 0;
+            byte[] json = Data.Load(name);
+            uint[] numbers = StructuralsWhere(json, c => c == '-' || (uint)(c - '0') <= 9);
+            ulong sink = 0;
             double gbps = Measure(json, () =>
             {
-                fixed (byte* p = json)
-                fixed (ulong* t = tape)
+                ulong s = 0;
+                foreach (uint i in numbers)
                 {
-                    byte* end = p + json.Length;
-                    foreach (uint i in numbers)
-                    {
-                        Internal.NumberParser.Parse(p + i, end, t);
-                    }
+                    Internal.NumberParser.Parse(json, (int)i, out ulong type, out ulong value);
+                    s ^= type ^ value;
                 }
+                sink = s;
             });
-            perNumberNs = json.Length / gbps / numbers.Length;
+            GC.KeepAlive(sink);
+            double perNumberNs = json.Length / gbps / numbers.Length;
             var parser = new SimdJsonParser();
             double full = Measure(json, () => parser.Parse(json));
             double fullNs = json.Length / full;
@@ -368,8 +388,8 @@ internal static class QuickBench
         return 0;
     }
 
-    /// <summary>String unescaping alone, 128 vs 256 vs 512-bit chunks, on every string token of a file.</summary>
-    public static unsafe int StringsOnly(string[] files)
+    /// <summary>String unescaping alone, on every string token of a file: inlined fast path vs the general loops.</summary>
+    public static int StringsOnly(string[] files)
     {
         if (files.Length == 0)
         {
@@ -377,45 +397,23 @@ internal static class QuickBench
         }
         foreach (string name in files)
         {
-            byte[] raw = Data.Load(name);
-            byte[] json = GC.AllocateUninitializedArray<byte>(raw.Length, pinned: true);
-            raw.CopyTo(json, 0);
-            uint[] indices = GC.AllocateUninitializedArray<uint>(json.Length + 128, pinned: true);
-            byte[] output = GC.AllocateUninitializedArray<byte>(json.Length * 2 + 256, pinned: true);
-            int count;
-            fixed (byte* p = json)
-            fixed (uint* idx = indices)
-            {
-                Internal.Stage1.Run(new Internal.Avx512Classifier(), p, json.Length, idx, out count);
-            }
-            uint[] strings = indices.Take(count).Where(i => json[i] == '"').ToArray();
+            byte[] json = Data.Load(name);
+            uint[] strings = StructuralsWhere(json, c => c == '"');
+            byte[] output = new byte[json.Length * 2 + 256];
 
             var line = new System.Text.StringBuilder($"{name,-16}{strings.Length,8} strings ");
-            for (int round = 0; round < 2; round++)
+            foreach (string variant in new[] { "fast", "128", "256", "512" })
             {
-                foreach (int width in new[] { 128, 256, 512 })
+                Action run = variant switch
                 {
-                    double gbps = Measure(json, () =>
-                    {
-                        fixed (byte* p = json)
-                        fixed (byte* o = output)
-                        {
-                            byte* end = p + json.Length;
-                            byte* dst = o;
-                            foreach (uint i in strings)
-                            {
-                                dst = width switch
-                                {
-                                    128 => Internal.StringParser.Parse128(p + i + 1, end, dst),
-                                    256 => Internal.StringParser.Parse256(p + i + 1, end, dst),
-                                    _ => Internal.StringParser.Parse512(p + i + 1, end, dst),
-                                };
-                            }
-                        }
-                    });
-                    double nsPerString = json.Length / gbps / strings.Length;
-                    line.Append($"  {width}: {nsPerString:F2} ns");
-                }
+                    "fast" => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.Parse(json, (int)i + 1, output, d); } },
+                    "128" => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.ParseGeneral128(json, (int)i + 1, output, d); } },
+                    "256" => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.ParseGeneral256(json, (int)i + 1, output, d); } },
+                    _ => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.ParseGeneral512(json, (int)i + 1, output, d); } },
+                };
+                double gbps = Measure(json, run);
+                double nsPerString = json.Length / gbps / strings.Length;
+                line.Append($"  {variant}: {nsPerString:F2} ns");
             }
             Console.WriteLine(line);
         }

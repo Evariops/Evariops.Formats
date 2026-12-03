@@ -4,21 +4,26 @@ using SimdJson.Internal;
 
 namespace SimdJson.Tests;
 
-public unsafe class StringParserTests
+public class StringParserTests
 {
-    private delegate byte* ParseFn(byte* src, byte* end, byte* dst);
+    private delegate int ParseFn(ReadOnlySpan<byte> buf, int src, Span<byte> dst, int d);
 
     [Fact]
     public void All_vector_widths_unescape_like_System_Text_Json()
     {
-        var variants = new List<(string Name, ParseFn Fn)> { ("128", StringParser.Parse128) };
+        var variants = new List<(string Name, ParseFn Fn)>
+        {
+            ("inlined", (buf, src, dst, d) => { byte[] array = new byte[dst.Length]; int end = StringParser.Parse(buf, src, array, d); array.CopyTo(dst); return end; }),
+            ("general", StringParser.ParseGeneral),
+            ("128", StringParser.ParseGeneral128),
+        };
         if (Vector256.IsHardwareAccelerated)
         {
-            variants.Add(("256", StringParser.Parse256));
+            variants.Add(("256", StringParser.ParseGeneral256));
         }
         if (Vector512.IsHardwareAccelerated)
         {
-            variants.Add(("512", StringParser.Parse512));
+            variants.Add(("512", StringParser.ParseGeneral512));
         }
 
         var random = new RandomJson(31);
@@ -35,14 +40,10 @@ public unsafe class StringParserTests
 
             foreach ((string name, ParseFn fn) in variants)
             {
-                fixed (byte* src = input)
-                fixed (byte* dst = output)
-                {
-                    byte* end = fn(src + 1, src + input.Length, dst);
-                    Assert.True(end != null, $"{name}: rejected {sb}");
-                    string actual = Encoding.UTF8.GetString(dst, (int)(end - dst));
-                    Assert.True(expected == actual, $"{name}: {sb}");
-                }
+                int end = fn(input, 1, output, 0);
+                Assert.True(end >= 0, $"{name}: rejected {sb}");
+                string actual = Encoding.UTF8.GetString(output, 0, end);
+                Assert.True(expected == actual, $"{name}: {sb}");
             }
         }
     }

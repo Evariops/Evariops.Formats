@@ -49,15 +49,21 @@ public sealed class SimdJsonDocument
 
     internal void SetParsed(int tapeLength) => TapeLength = tapeLength;
 
-    internal void Resize(int tapeLength, int stringsLength)
+    /// <summary>Grows the tape to at least <paramref name="words"/> (by 1.5x at least unless <paramref name="exact"/>).</summary>
+    internal void EnsureTape(int words, bool exact)
     {
-        if (Tape.Length < tapeLength)
+        if (Tape.Length < words)
         {
-            Tape = GC.AllocateUninitializedArray<ulong>(tapeLength, pinned: true);
+            int length = exact ? words : (int)Math.Min(Math.Max(words, (long)Tape.Length * 3 / 2), Array.MaxLength);
+            Tape = GC.AllocateUninitializedArray<ulong>(length);
         }
-        if (Strings.Length < stringsLength)
+    }
+
+    internal void EnsureStrings(int bytes)
+    {
+        if (Strings.Length < bytes)
         {
-            Strings = GC.AllocateUninitializedArray<byte>(stringsLength, pinned: true);
+            Strings = GC.AllocateUninitializedArray<byte>(bytes);
         }
     }
 

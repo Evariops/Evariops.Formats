@@ -10,21 +10,25 @@ namespace SimdJson.Internal;
 /// Characters are classified with two nibble lookups (the simdjson ARM64 approach), which works with any
 /// 16-entry table lookup semantics.
 /// </summary>
-internal unsafe struct Vector128Classifier : IBlockClassifier
+internal struct Vector128Classifier : IBlockClassifier<Vector128Classifier>
 {
     private Vector128<byte> _error;
     private Vector128<byte> _prevBlock;
     private Vector128<byte> _prevIncomplete;
 
+    public static Vector128Classifier Create(ReadOnlySpan<byte> input) => default;
+
+    public static bool UsesCompressFlatten => false;
+
     public static bool IsSupported => AdvSimd.Arm64.IsSupported || Ssse3.IsSupported;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Classify(byte* block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
+    public void Classify(ReadOnlySpan<byte> block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
     {
-        Vector128<byte> v0 = Vector128.Load(block);
-        Vector128<byte> v1 = Vector128.Load(block + 16);
-        Vector128<byte> v2 = Vector128.Load(block + 32);
-        Vector128<byte> v3 = Vector128.Load(block + 48);
+        Vector128<byte> v0 = Vector128.Create(block);
+        Vector128<byte> v1 = Vector128.Create(block.Slice(16));
+        Vector128<byte> v2 = Vector128.Create(block.Slice(32));
+        Vector128<byte> v3 = Vector128.Create(block.Slice(48));
 
         // table1[low nibble] & table2[high nibble]: bits 0-2 = operator, bits 3-4 = whitespace.
         Vector128<byte> t1 = Vector128.Create((byte)16, 0, 0, 0, 0, 0, 0, 0, 0, 8, 12, 1, 2, 9, 0, 0);

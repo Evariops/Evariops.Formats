@@ -22,6 +22,7 @@ public readonly struct SimdJsonProperty
     /// <summary>The unescaped UTF-8 name (points into the document, overwritten by the next parse).</summary>
     public ReadOnlySpan<byte> Utf8Name
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
             CheckGeneration();
@@ -40,7 +41,11 @@ public readonly struct SimdJsonProperty
     }
 
     /// <summary>The value of the property.</summary>
-    public SimdJsonElement Value => new(_doc, _keyIndex + 1, _generation);
+    public SimdJsonElement Value
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => new(_doc, _keyIndex + 1, _generation);
+    }
 
     /// <summary>Whether the name equals <paramref name="utf8Text"/>.</summary>
     public bool NameEquals(ReadOnlySpan<byte> utf8Text) => Utf8Name.SequenceEqual(utf8Text);
@@ -93,11 +98,16 @@ public struct SimdJsonArrayEnumerator : IEnumerable<SimdJsonElement>, IEnumerato
     }
 
     /// <summary>The current element.</summary>
-    public readonly SimdJsonElement Current => new(_doc, _current, _generation);
+    public readonly SimdJsonElement Current
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => new(_doc, _current, _generation);
+    }
 
     readonly object IEnumerator.Current => Current;
 
     /// <summary>Advances to the next element.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MoveNext()
     {
         if (_doc.Generation != _generation)
@@ -159,11 +169,16 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
     }
 
     /// <summary>The current property.</summary>
-    public readonly SimdJsonProperty Current => new(_doc, _current, _generation);
+    public readonly SimdJsonProperty Current
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => new(_doc, _current, _generation);
+    }
 
     readonly object IEnumerator.Current => Current;
 
     /// <summary>Advances to the next property.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MoveNext()
     {
         if (_doc.Generation != _generation)

@@ -164,48 +164,46 @@ public class ConformanceTests
 
     /// <summary>Stage 1 of every SIMD kernel produces exactly the structural indices of the scalar kernel.</summary>
     [Fact]
-    public unsafe void Structural_indices_match_scalar_kernel()
+    public void Structural_indices_match_scalar_kernel()
     {
         var rng = new Random(77);
         // Characters that stress escapes, quotes, whitespace and operators; 0x0C/0x1A are excluded because
         // the x86 kernels treat them as operators (they are rejected in stage 2 either way).
         byte[] alphabet = "\\\\\\\\\"\"\"\"   \t\n\r{}[]:,abc123-.eé"u8.ToArray();
+        // Operator-dense inputs reach 64 structurals per block (every flattening branch, compress included).
+        byte[] operators = "{}[]:,"u8.ToArray();
         var lengths = new[] { 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 191, 192, 193, 500, 1000 };
-        uint[] expected = new uint[2000];
-        uint[] actual = new uint[2000];
+        uint[] expected = new uint[1000 + Stage1.IndexSlack];
+        uint[] actual = new uint[1000 + Stage1.IndexSlack];
 
-        for (int iteration = 0; iteration < 4000; iteration++)
+        for (int iteration = 0; iteration < 6000; iteration++)
         {
             int len = lengths[iteration % lengths.Length];
+            byte[] source = iteration % 3 == 2 ? operators : alphabet;
             byte[] input = new byte[len];
             for (int i = 0; i < len; i++)
             {
-                input[i] = alphabet[rng.Next(alphabet.Length)];
+                input[i] = source[rng.Next(source.Length)];
             }
 
-            fixed (byte* buf = input)
-            fixed (uint* e = expected)
-            fixed (uint* a = actual)
+            SimdJsonError expectedError = Stage1.Run(new ScalarClassifier(true), input, expected, out int expectedCount);
+            foreach (SimdJsonImplementation kernel in Kernels.Supported)
             {
-                SimdJsonError expectedError = Stage1.Run(new ScalarClassifier(true), buf, len, e, out int expectedCount);
-                foreach (SimdJsonImplementation kernel in Kernels.Supported)
+                int count;
+                SimdJsonError error = kernel switch
                 {
-                    int count;
-                    SimdJsonError error = kernel switch
-                    {
-                        SimdJsonImplementation.Avx512 => Stage1.Run(new Avx512Classifier(), buf, len, a, out count),
-                        SimdJsonImplementation.Avx2 => Stage1.Run(new Avx2Classifier(), buf, len, a, out count),
-                        SimdJsonImplementation.Vector128 => Stage1.Run(new Vector128Classifier(), buf, len, a, out count),
-                        _ => Stage1.Run(new ScalarClassifier(true), buf, len, a, out count),
-                    };
-                    // The alphabet contains "é" split arbitrarily, so UTF-8 errors are expected; compare the rest.
-                    if (error != SimdJsonError.Utf8Error)
-                    {
-                        Assert.True(expectedError == error, $"{kernel}: {error} vs {expectedError}");
-                    }
-                    Assert.Equal(expectedCount, count);
-                    Assert.True(expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count)), $"{kernel}: indices differ for {Encoding.UTF8.GetString(input)}");
+                    SimdJsonImplementation.Avx512 => Stage1.Run(new Avx512Classifier(), input, actual, out count),
+                    SimdJsonImplementation.Avx2 => Stage1.Run(new Avx2Classifier(), input, actual, out count),
+                    SimdJsonImplementation.Vector128 => Stage1.Run(new Vector128Classifier(), input, actual, out count),
+                    _ => Stage1.Run(new ScalarClassifier(true), input, actual, out count),
+                };
+                // The alphabet contains "é" split arbitrarily, so UTF-8 errors are expected; compare the rest.
+                if (error != SimdJsonError.Utf8Error)
+                {
+                    Assert.True(expectedError == error, $"{kernel}: {error} vs {expectedError}");
                 }
+                Assert.Equal(expectedCount, count);
+                Assert.True(expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count)), $"{kernel}: indices differ for {Encoding.UTF8.GetString(input)}");
             }
         }
     }

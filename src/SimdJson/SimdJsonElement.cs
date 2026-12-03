@@ -1,8 +1,8 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Unicode;
 using SimdJson.Internal;
@@ -34,13 +34,19 @@ public readonly struct SimdJsonElement
     /// <summary>The kind of this value.</summary>
     public SimdJsonValueKind ValueKind
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
-            if (_doc is null)
+            SimdJsonDocument? doc = _doc;
+            if (doc is null)
             {
                 return SimdJsonValueKind.Undefined;
             }
-            return KindOf(TypeOf(Word(CheckedDocument(), _index)));
+            if (doc.Generation != _generation)
+            {
+                ThrowStale(doc);
+            }
+            return KindOf(TypeOf(doc.Tape[_index]));
         }
     }
 
@@ -84,23 +90,25 @@ public readonly struct SimdJsonElement
 
     /// <summary>Gets an integer that fits in an <see cref="long"/>.</summary>
     /// <exception cref="InvalidOperationException">The value is not an integer or is out of range.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long GetInt64()
     {
-        if (!TryGetInt64(out long value))
+        ulong[] tape = CheckedDocument().Tape;
+        if (TypeOf(tape[_index]) != TapeType.Int64)
         {
             ThrowNumber("Int64");
         }
-        return value;
+        return (long)tape[_index + 1];
     }
 
     /// <summary>Gets an integer that fits in an <see cref="long"/> without throwing.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetInt64(out long value)
     {
-        SimdJsonDocument doc = CheckedDocument();
-        ulong word = Word(doc, _index);
-        if (TypeOf(word) == TapeType.Int64)
+        ulong[] tape = CheckedDocument().Tape;
+        if (TypeOf(tape[_index]) == TapeType.Int64)
         {
-            value = (long)Word(doc, _index + 1);
+            value = (long)tape[_index + 1];
             return true;
         }
         value = 0;
@@ -156,21 +164,34 @@ public readonly struct SimdJsonElement
 
     /// <summary>Gets any number as a <see cref="double"/>.</summary>
     /// <exception cref="InvalidOperationException">The value is not a number.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double GetDouble()
     {
-        if (!TryGetDouble(out double value))
+        ulong[] tape = CheckedDocument().Tape;
+        byte type = TypeOf(tape[_index]);
+        ulong raw = tape[_index + 1]; // in range: the final root word follows every value
+        if (type == TapeType.Double)
+        {
+            return BitConverter.UInt64BitsToDouble(raw);
+        }
+        if (type == TapeType.Int64)
+        {
+            return (long)raw;
+        }
+        if (type != TapeType.UInt64)
         {
             ThrowNumber("Double");
         }
-        return value;
+        return raw;
     }
 
     /// <summary>Gets any number as a <see cref="double"/> without throwing.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetDouble(out double value)
     {
-        SimdJsonDocument doc = CheckedDocument();
-        byte type = TypeOf(Word(doc, _index));
-        ulong raw = Word(doc, _index + 1);
+        ulong[] tape = CheckedDocument().Tape;
+        byte type = TypeOf(tape[_index]);
+        ulong raw = tape[_index + 1];
         switch (type)
         {
             case TapeType.Double:
@@ -193,6 +214,7 @@ public readonly struct SimdJsonElement
     /// <summary>Gets the unescaped UTF-8 bytes of a string, without copying.</summary>
     /// <remarks>The span points into the document and is overwritten by the next parse.</remarks>
     /// <exception cref="InvalidOperationException">The value is not a string.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<byte> GetUtf8String()
     {
         SimdJsonDocument doc = CheckedDocument();
@@ -205,6 +227,7 @@ public readonly struct SimdJsonElement
     }
 
     /// <summary>Gets the unescaped UTF-8 bytes of a string without throwing.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetUtf8String(out ReadOnlySpan<byte> value)
     {
         SimdJsonDocument doc = CheckedDocument();
@@ -310,6 +333,7 @@ public readonly struct SimdJsonElement
 
     /// <summary>Enumerates the elements of an array.</summary>
     /// <exception cref="InvalidOperationException">The value is not an array.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public SimdJsonArrayEnumerator EnumerateArray()
     {
         SimdJsonDocument doc = CheckedDocument();
@@ -379,18 +403,16 @@ public readonly struct SimdJsonElement
 
         int end = (int)(uint)word - 1;
         int i = _index + 1;
-        ref byte strings = ref MemoryMarshal.GetArrayDataReference(doc.Strings);
+        ulong[] tape = doc.Tape;
+        byte[] strings = doc.Strings;
         while (i < end)
         {
-            int offset = (int)(Word(doc, i) & TapeType.PayloadMask);
-            int length = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref strings, offset));
-            if (length == utf8PropertyName.Length
-                && MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref strings, offset + 4), length).SequenceEqual(utf8PropertyName))
+            if (StringAt(strings, tape[i]).SequenceEqual(utf8PropertyName))
             {
                 value = new SimdJsonElement(doc, i + 1, _generation);
                 return true;
             }
-            i = NextIndex(doc, i + 1);
+            i = NextIndex(tape, i + 1);
         }
         value = default;
         return false;
@@ -433,6 +455,7 @@ public readonly struct SimdJsonElement
 
     /// <summary>Enumerates the properties of an object.</summary>
     /// <exception cref="InvalidOperationException">The value is not an object.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public SimdJsonObjectEnumerator EnumerateObject()
     {
         SimdJsonDocument doc = CheckedDocument();
@@ -606,18 +629,24 @@ public readonly struct SimdJsonElement
         return doc;
     }
 
+    // Every read below is bounds-checked: even an element used concurrently with a parse (a misuse, but possible)
+    // or kept across 2^32 parses (generation wrap) reads wrong data or throws, never outside the buffers.
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static ulong Word(SimdJsonDocument doc, int index)
-        => Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(doc.Tape), index);
+    internal static ulong Word(SimdJsonDocument doc, int index) => doc.Tape[index];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static byte TypeOf(ulong word) => (byte)(word >> 56);
 
     /// <summary>Tape index of the value that follows the value at <paramref name="index"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static int NextIndex(SimdJsonDocument doc, int index)
+    internal static int NextIndex(SimdJsonDocument doc, int index) => NextIndex(doc.Tape, index);
+
+    /// <summary>Tape index of the value that follows the value at <paramref name="index"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int NextIndex(ulong[] tape, int index)
     {
-        ulong word = Word(doc, index);
+        ulong word = tape[index];
         byte type = TypeOf(word);
         if (type == TapeType.StartObject || type == TapeType.StartArray)
         {
@@ -627,12 +656,19 @@ public readonly struct SimdJsonElement
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static ReadOnlySpan<byte> StringAt(SimdJsonDocument doc, ulong word)
+    internal static ReadOnlySpan<byte> StringAt(SimdJsonDocument doc, ulong word) => StringAt(doc.Strings, word);
+
+    /// <summary>The unescaped bytes of the string whose tape word is <paramref name="word"/> (see <see cref="TapeType"/>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ReadOnlySpan<byte> StringAt(byte[] strings, ulong word)
     {
-        int offset = (int)(word & TapeType.PayloadMask);
-        ref byte strings = ref MemoryMarshal.GetArrayDataReference(doc.Strings);
-        int length = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref strings, offset));
-        return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref strings, offset + 4), length);
+        int offset = (int)(word & 0x7FFFFFFF);
+        int length = (int)((word >> TapeType.StringLengthShift) & TapeType.LongString);
+        if (length == (int)TapeType.LongString)
+        {
+            length = BinaryPrimitives.ReadInt32LittleEndian(strings.AsSpan(offset - 4, 4));
+        }
+        return new ReadOnlySpan<byte>(strings, offset, length);
     }
 
     private static int ContainerCount(SimdJsonDocument doc, int index, ulong word)
@@ -654,17 +690,21 @@ public readonly struct SimdJsonElement
         return count;
     }
 
-    internal static SimdJsonValueKind KindOf(byte type) => type switch
-    {
-        TapeType.StartObject => SimdJsonValueKind.Object,
-        TapeType.StartArray => SimdJsonValueKind.Array,
-        TapeType.String => SimdJsonValueKind.String,
-        TapeType.Int64 or TapeType.UInt64 or TapeType.Double => SimdJsonValueKind.Number,
-        TapeType.True => SimdJsonValueKind.True,
-        TapeType.False => SimdJsonValueKind.False,
-        TapeType.Null => SimdJsonValueKind.Null,
-        _ => SimdJsonValueKind.Undefined,
-    };
+    /// <summary>Tape type character to <see cref="SimdJsonValueKind"/> (property names, 'k', map to String).</summary>
+    private static ReadOnlySpan<byte> KindTable =>
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0,
+        0, 0, 0, 0, 4, 0, 6, 0, 0, 0, 0, 3, 4, 0, 7, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static SimdJsonValueKind KindOf(byte type) => (SimdJsonValueKind)KindTable[type];
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
