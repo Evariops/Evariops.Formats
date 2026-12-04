@@ -75,6 +75,9 @@ if (error != SimdJsonError.None)
 | `SimdJsonProperty` | `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator` / `SimdJsonObjectEnumerator` | Struct enumerators (`foreach` without allocation), LINQ-compatible through `IEnumerable<T>`. |
 | `SimdJsonReader` | Forward-only `ref struct` reader: `Read`, `TokenType` (`SimdJsonTokenType`), `Skip`, `GetUtf8String`, `ValueEquals`, `GetDouble`, `Get/TryGet{Int64, UInt64}`, `GetBoolean`, `NumberType`, `GetElement`. |
+| `SimdJsonError` / `SimdJsonException` | Error code returned by `TryParse`; exception thrown by `Parse`, which carries the code in `Error`. |
+
+Everything else is internal. The public API is listed in `src/SimdJson/PublicAPI.*.txt`, and the build fails when it changes without them.
 
 Only the methods that return a `string` allocate (`GetString`, `Name`, `ToJsonString`, `ToString`).
 
@@ -94,6 +97,7 @@ src/SimdJson/
   SimdJsonEnumerators.cs     struct enumerators, SimdJsonProperty
   SimdJsonReader.cs          forward-only reader over the tape
   BannedSymbols.txt          APIs the library must not use (checked at build time)
+  PublicAPI.*.txt            the public API (PublicApiAnalyzers: any change fails the build until listed)
   Internal/
     Stage1.cs                generic 64-byte block loop + bit scanner (escapes, prefix XOR via
                              PCLMULQDQ / PMULL, scalar starts) + index flattening (vpcompressb)
