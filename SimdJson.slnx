@@ -7,6 +7,7 @@
   </Folder>
   <Folder Name="/bench/">
     <Project Path="bench/SimdJson.Benchmarks/SimdJson.Benchmarks.csproj" />
+    <Project Path="bench/SimdJson.CompressedNdjson/SimdJson.CompressedNdjson.csproj" />
     <Project Path="bench/SimdJson.JsonBench/SimdJson.JsonBench.csproj" />
   </Folder>
 </Solution>
