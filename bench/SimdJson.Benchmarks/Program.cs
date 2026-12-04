@@ -14,7 +14,7 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        if (args.Length > 0 && args[0] is "quick" or "walk" or "stage1" or "numbers" or "strings" or "phases")
+        if (args.Length > 0 && args[0] is "quick" or "walk" or "stage1" or "numbers" or "strings" or "phases" or "ndjson")
         {
             // Less noise for the Stopwatch modes: one core, high priority.
             using var process = Process.GetCurrentProcess();
@@ -46,6 +46,10 @@ internal static class Program
         if (args.Length > 0 && args[0] == "stage1")
         {
             return QuickBench.Stage1Only(args.Skip(1).ToArray());
+        }
+        if (args.Length > 0 && args[0] == "ndjson")
+        {
+            return QuickBench.Ndjson(args.Skip(1).ToArray());
         }
         if (args.Length > 0 && args[0] == "phases")
         {
@@ -288,6 +292,89 @@ internal sealed class ThroughputColumn : IColumn
 /// <summary>Fast Stopwatch-based throughput check used while tuning: dotnet run -c Release -- quick [files...]</summary>
 internal static class QuickBench
 {
+    /// <summary>
+    /// Newline-delimited JSON made of small documents (JSONBench Bluesky, ~480 bytes each): per-document cost of
+    /// stage 1, stage 1 + tape, the full parse, and stage 1 over the whole buffer at once. Uses the first 8 MB of lines
+    /// of the first file (the loader parses the lines of each decompressed chunk while they are in the cache).
+    /// </summary>
+    public static int Ndjson(string[] args)
+    {
+        string path = args.Length > 0 ? args[0] : Path.Combine(Data.Directory, "bluesky", "file_0001.json.gz");
+        byte[] all;
+        using (var file = File.OpenRead(path))
+        using (var memory = new MemoryStream())
+        {
+            if (path.EndsWith(".gz", StringComparison.Ordinal))
+            {
+                using var gzip = new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionMode.Decompress);
+                gzip.CopyTo(memory);
+            }
+            else
+            {
+                file.CopyTo(memory);
+            }
+            all = memory.ToArray();
+        }
+        int size = all.AsSpan(0, Math.Min(all.Length, 8_000_000)).LastIndexOf((byte)'\n') + 1;
+        byte[] json = all.AsSpan(0, size).ToArray();
+        var lines = new List<(int Start, int Length)>();
+        int maxLine = 0;
+        for (int start = 0; start < json.Length;)
+        {
+            int length = json.AsSpan(start).IndexOf((byte)'\n');
+            lines.Add((start, length));
+            maxLine = Math.Max(maxLine, length);
+            start += length + 1;
+        }
+
+        uint[] indices = new uint[json.Length + Internal.Stage1.IndexSlack];
+        ulong[] tape = new ulong[maxLine + 4096];
+        byte[] strings = new byte[maxLine + 4096];
+        var parser = new SimdJsonParser();
+        double Ns(double gbps) => json.Length / gbps / lines.Count;
+
+        double s = Ns(Measure(json, () =>
+        {
+            foreach ((int start, int length) in lines)
+            {
+                Internal.Stage1.Run<Internal.Avx512Classifier>(json.AsSpan(start, length), indices, out _);
+            }
+        }));
+        double i = Ns(Measure(json, () =>
+        {
+            foreach ((int start, int length) in lines)
+            {
+                ReadOnlySpan<byte> line = json.AsSpan(start, length);
+                Internal.Stage1.Run<Internal.Avx512Classifier>(line, indices, out int n);
+                Internal.TapeBuilder.Build(line, indices, n, tape, strings, 1024, out _);
+            }
+        }));
+        double f = Ns(Measure(json, () =>
+        {
+            foreach ((int start, int length) in lines)
+            {
+                parser.TryParse(json.AsSpan(start, length), out _);
+            }
+        }));
+        double b = Ns(Measure(json, () => Internal.Stage1.Run<Internal.Avx512Classifier>(json, indices, out _)));
+
+        var structurals = new List<int>(lines.Count);
+        foreach ((int start, int length) in lines)
+        {
+            Internal.Stage1.Run<Internal.Avx512Classifier>(json.AsSpan(start, length), indices, out int n);
+            structurals.Add(n);
+        }
+        structurals.Sort();
+        Console.WriteLine($"structurals per document: average {structurals.Average():F0}, " +
+            string.Join(", ", new[] { 10, 25, 50, 75, 90, 99 }.Select(p => $"p{p} {structurals[structurals.Count * p / 100]}")));
+        Console.WriteLine($"{lines.Count:N0} documents, {json.Length / (double)lines.Count:F0} bytes on average, ns per document:");
+        Console.WriteLine($"  stage 1 per document   {s,6:F1}");
+        Console.WriteLine($"  + tape                 {i - s,6:F1}   (stage 1 + tape {i:F1})");
+        Console.WriteLine($"  full TryParse          {f,6:F1}   ({json.Length / f / lines.Count:F2} GB/s)");
+        Console.WriteLine($"  stage 1, whole buffer  {b,6:F1}");
+        return 0;
+    }
+
     public static int Run(string[] files)
     {
         if (files.Length == 0)

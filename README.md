@@ -138,6 +138,7 @@ The data files are not in the repository: the tests and the benchmarks read them
 .data/
   jsonexamples/     twitter, citm_catalog, canada, gsoc-2018, mesh, ... (simdjson-data repository)
   JSONTestSuite/    test_parsing/ (318 y_/n_/i_ cases, MIT license, Nicolas Seriot)
+  bluesky/          file_0001.json.gz ... file_1000.json.gz (JSONBench, 134 GB; tools/download-bluesky.sh)
 ```
 
 The path comes from the `SimdJsonDataDir` MSBuild property (set in `Directory.Build.props`). Override it with `-p:SimdJsonDataDir=...` at build time or with the `SIMDJSON_DATA_DIR` environment variable at run time.
@@ -167,6 +168,7 @@ dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- quick   
 dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- walk           # parse, parse + walk, parse + reader
 dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- stage1         # stage 1 only, per kernel
 dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- phases         # stage 1, tape, number batches
+dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- ndjson         # small documents (JSONBench lines)
 dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- --filter "*ParseBenchmarks*"   # BenchmarkDotNet
 ```
 
