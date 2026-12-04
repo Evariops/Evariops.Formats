@@ -148,6 +148,7 @@ The data files are not in the repository: the tests and the benchmarks read them
   jsonexamples/     twitter, citm_catalog, canada, gsoc-2018, mesh, ... (simdjson-data repository)
   JSONTestSuite/    test_parsing/ (318 y_/n_/i_ cases, MIT license, Nicolas Seriot)
   bluesky/          file_0001.json.gz ... file_1000.json.gz (JSONBench, 134 GB; tools/download-bluesky.sh)
+  lemire/           data.ndjson, .gz, .zst, .lz4 (D. Lemire's compressed-JSON demo: SimdJson.CompressedNdjson make-data)
 ```
 
 The path comes from the `SimdJsonDataDir` MSBuild property (set in `Directory.Build.props`). Override it with `-p:SimdJsonDataDir=...` at build time or with the `SIMDJSON_DATA_DIR` environment variable at run time.
@@ -159,7 +160,7 @@ dotnet test --project tests/SimdJson.Tests -c Release -f net10.0
 dotnet test --project tests/SimdJson.Tests -c Release -f net11.0
 ```
 
-469 tests per runtime, each run against **every kernel** the machine supports:
+516 tests per runtime, each run against **every kernel** the machine supports:
 
 - JSONTestSuite: every `y_` case is accepted (and matches System.Text.Json), every `n_` case is rejected.
 - Real-world files: the tree matches System.Text.Json (doubles compared bit for bit), and the forward reader returns the same tokens as `Utf8JsonReader`.
@@ -311,6 +312,105 @@ loader there, 2026-11-25):
   nesting deeper than 1,024 levels, invalid UTF-8). The systems disagree on a few of them: ClickHouse loads 999,999,258
   documents, DataFusion 999,999,245. `--crosscheck` validates every line with System.Text.Json as well
   (`Utf8JsonReader`, same maximum depth): it accepts and rejects the same lines, all one billion of them.
+
+### Compressed NDJSON: D. Lemire's demo
+
+[Parsing compressed JSON at 40 GB/s](https://lemire.me/blog/2026/10/01/parsing-compressed-json-at-40-gb-s/)
+(D. Lemire, October 2026) decompresses and parses 5 million small records (812 MB of NDJSON, 160 bytes each, with
+four escapes in one string), then answers a query: how many records, how many are active, and the sum of the scores of
+the active records whose user has the `admin` tag. `bench/SimdJson.CompressedNdjson` is its C++ demo
+([simdjson_compressed_demo](https://github.com/simdjson/simdjson_compressed_demo)) in C#, with the same data (its
+generator, ported), the same readers and the same options, on
+[ManagedCompressions](https://github.com/Evariops/ManagedCompressions) (C#) for zstd and lz4 and on .NET's
+zlib-ng for gzip:
+
+- zstd and lz4: frames of 256 KiB of JSON, each cut after a newline. The file is mapped into memory; N threads take
+  frames, decompress them and parse their documents (`ParseMany`).
+- gzip: one stream. This thread decompresses it in chunks of 1 MiB, N threads parse them.
+- Uncompressed: N threads read slices of the file.
+- The time runs from the opening of the file to the last document. Throughput: bytes of decompressed NDJSON per second.
+
+```
+dotnet run -c Release -f net11.0 --project bench/SimdJson.CompressedNdjson -- make-data .data/lemire/data.ndjson.zst 5000000
+dotnet run -c Release -f net11.0 --project bench/SimdJson.CompressedNdjson -- run --threads 32 .data/lemire/data.ndjson.zst
+dotnet publish bench/SimdJson.CompressedNdjson -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:IlcInstructionSet=native
+dotnet publish bench/SimdJson.CompressedNdjson -c Release -f net11.0 -r linux-x64 --self-contained   # the JIT build
+# the demo:         git clone https://github.com/simdjson/simdjson_compressed_demo && cd simdjson_compressed_demo
+#                   CC=gcc-14 CXX=g++-14 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+```
+
+**Against the C++ demo, on the same machine**: WSL 2 (Ubuntu 24.04, 16 virtual processors of the Ryzen 9 7950X),
+the demo at 960e878 built with GCC 14.2 (its CMake build, Release: simdjson 5.0.1, zstd 1.5.7, lz4 1.10.0, the
+system's zlib 1.3) and SimdJson self-contained for linux-x64 (.NET 11.0.0, JIT), on the same files (written by the
+demo's `make_data`; its zstd file is byte for byte this program's). MB/s; the demo: median of 5 runs, as its
+`bench.sh`. SimdJson, first run: a new process, median of 3; warm: the best of 5 runs after the first, in the same
+process. lz4 also with ManagedCompressions [#138](https://github.com/Evariops/ManagedCompressions/pull/138):
+
+| Input | Threads | C++ demo | SimdJson, first run | SimdJson, warm |
+|---|---:|---:|---:|---:|
+| gzip | 1 | 1,107 | 1,082 | **1,144** |
+| gzip | 1 + 4 parsing | 1,511 | 3,024 | **3,603** |
+| zstd | 1 | **1,617** | 902 | 988 |
+| zstd | 16 | **18,973** | 5,501 | 13,044 |
+| lz4 | 1 | **1,524** | 1,025 | 1,107 |
+| lz4 (#138) | 1 | **1,529** | 1,102 | 1,180 |
+| lz4 | 16 | **17,759** | 6,037 | 13,656 |
+| lz4 (#138) | 16 | **18,683** | 6,809 | 15,611 |
+| uncompressed | 1 | **2,794** | 1,330 | 1,405 |
+| uncompressed | 16 | **31,116** | 7,917 | 16,307 |
+| *decompression only:* gzip | 1 | 1,716 | 4,802 | **4,897** |
+| *decompression only:* zstd | 1 | **3,291** | 2,435 | 2,809 |
+| *decompression only:* lz4 | 1 | 2,893 | 3,754 | **4,264** |
+| *decompression only:* lz4 (#138) | 1 | 2,901 | 5,100 | **5,809** |
+
+- **Where parsing dominates, the demo is faster**: 1.3 to 2 times on one thread, 1.2 to 1.9 times on 16 threads.
+  simdjson's On-Demand API reads the three fields the query needs and skips the rest: 58 ns per record on one thread
+  (from the uncompressed rate, stage 1 included). SimdJson builds the full tape of every document (every string
+  unescaped, every number parsed) before the query reads it: 116 ns, of which 82 to 86 for the tape (`ndjson` mode of
+  the benchmark program) and 20 to 35 for the query.
+- **Where decompression dominates, SimdJson is faster**: .NET's zlib-ng inflates this gzip file 2.9 times as fast as
+  zlib, and ManagedCompressions decodes these lz4 frames 1.5 to 2 times as fast as the demo's lz4frame (whose frames of
+  256 KiB have blocks of up to 4 MiB: it decodes them into its own buffer, then copies). libzstd decodes the zstd
+  frames 1.17 times as fast as ManagedCompressions.
+- The published figures of the demo come from a two-socket Intel Xeon Gold 6548N (64 cores, 128 threads, GCC 14):
+  about 1.1 GB/s on one thread with gzip, zstd or lz4, 2.5 GB/s for gzip with parsing threads, 40 GB/s (zstd) and
+  34 GB/s (lz4) on 64 threads. On one thread of the 7950X, the demo is as fast with gzip, 1.4 to 1.5 times as fast
+  with zstd and lz4.
+
+**Windows, JIT and Native AOT**: Windows 11, .NET 11.0.0, all 32 threads available, this program's files (`make-data`:
+the same NDJSON and zstd file; lz4 from ManagedCompressions' encoder, gzip from zlib-ng at level 6). GB/s; Native AOT:
+first run, median of 3:
+
+| Input | Threads | JIT, first run | JIT, warm | Native AOT |
+|---|---:|---:|---:|---:|
+| gzip | 1 | 0.92 | 1.09 | 0.96 |
+| zstd | 1 | 0.83 | 0.93 | 0.84 |
+| lz4 | 1 | 0.90 | 1.04 | 0.87 |
+| lz4 (#138) | 1 | 0.92 | 1.11 | 0.98 |
+| uncompressed | 1 | 1.05 | 1.26 | 1.09 |
+| gzip | 1 + 4 parsing | 2.68 | 4.48 | 4.31 |
+| zstd | 16 | 3.26 | 10.8 | 9.1 |
+| zstd | 32 | 2.87 | 13.7 | 11.3 |
+| lz4 | 16 | 3.87 | 10.4 | 8.4 |
+| lz4 | 32 | 3.91 | 13.3 | 10.5 |
+| lz4 (#138) | 32 | 3.72 | 14.2 | 11.6 |
+| uncompressed | 32 | 2.62 | 4.55 | 3.98 |
+
+- In a new process the JIT starts in tier 0 and compiles the hot methods again in the background, with dynamic PGO:
+  with 32 threads, the first run takes 4 to 5 times as long as the next ones (zstd: 283 ms, then 59 ms).
+  `TieredCompilation=0` brings it to 124 ms; ReadyToRun (with the AVX-512 instruction sets) does not help (338 ms,
+  194 ms without PGO). Native AOT is the fastest first run (72 ms) but stays 10% to 20% slower than the warm JIT,
+  which has PGO.
+- The benchmark sets `OptimizationPreference=Speed` for Native AOT (on one thread: lz4 decoding 525 to 264 ms, zstd
+  405 to 305 ms, parsing 612 to 548 ms) and, for the JIT, a call counting delay of 0
+  (`System.Runtime.TieredCompilation.CallCountingDelayMs`; first run on one thread, zstd: 1,193 to 984 ms).
+- With 32 threads, the uncompressed file is slower than the compressed ones: its 812 MB are read through `ReadFile`
+  (copies from the page cache), against 61 MB of zstd frames mapped into memory. Under WSL, `pread` keeps up.
+- ManagedCompressions [#138](https://github.com/Evariops/ManagedCompressions/pull/138), opened from this work: an XXH32
+  of its own (under Native AOT, System.IO.Hashing's calls a function for each 16 bytes) and the content checksum
+  computed while blocks decode. lz4 frames decode 1.4 times faster under the JIT, 1.8 (`OptimizationPreference=Speed`)
+  to 3.9 times faster under Native AOT.
+- Each run is a no-GC region; parsing allocates nothing per document anyway.
 
 ## Known limitations
 
