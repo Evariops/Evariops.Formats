@@ -116,6 +116,7 @@ src/SimdJson/
     TapeBuilder.cs           stage 2: goto state machine, container frames stored in the tape;
                              a variant that leaves numbers to NumberBatch
     StringParser.cs          unescaping in 32-byte blocks (512-bit past the first block with AVX-512),
+                             short escapes of a 64-byte block at once (vpermi2b + vpcompressb),
                              runs of \uXXXX four at a time (SSSE3), surrogate pairs
     NumberParser.cs          integers, Clinger, Eisel-Lemire, SIMD digit parsing
     NumberBatch.cs           numbers eight at a time after stage 2 (AVX-512 VBMI), for number-dense documents
@@ -314,7 +315,7 @@ loader there, 2026-11-25):
 ## Known limitations
 
 - **ARM64 not tested on hardware**: the AdvSimd paths (table lookup, movemask through pairwise additions, PMULL, `ExtractVector128`) are written but have only run on x64. On x64, the 128-bit kernel is tested through SSSE3. SIMD digit parsing is x86-only (SWAR fallback elsewhere).
-- `vpcompressb` index extraction needs AVX-512 VBMI2 (Zen 4 and later, Ice Lake and later). Other CPUs use the scalar extraction.
+- `vpcompressb` index extraction needs AVX-512 VBMI2 (Zen 4 and later, Ice Lake and later). Other CPUs use the scalar extraction. So does the decoding of a block's short escapes at once (`\n`, `\"`...); other CPUs decode them one at a time.
 - Number batches need AVX2 and FMA (AVX-512 VBMI, DQ and CD for the 512-bit version). Without them (SSE-only x64, ARM64) numbers are parsed one at a time.
 - No lazy *On-Demand* parsing (in the style of `ondemand::parser`): documents are always fully parsed to the tape, then read through elements or the forward reader.
 - Maximum input size: `int.MaxValue / 2` bytes (~1 GiB).

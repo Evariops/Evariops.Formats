@@ -23,6 +23,10 @@ public class StringParserTests
         if (Vector512.IsHardwareAccelerated)
         {
             variants.Add(("512", StringParser.ParseGeneral512));
+            if (StringParser.UsesEscapeBlocks)
+            {
+                variants.Add(("512 escape blocks", StringParser.ParseEscapes512));
+            }
         }
         return variants;
     }
@@ -174,6 +178,10 @@ public class StringParserTests
         if (Vector512.IsHardwareAccelerated)
         {
             variants.Add(("512", StringParser.ParseGeneral512));
+            if (StringParser.UsesEscapeBlocks)
+            {
+                variants.Add(("512 escape blocks", StringParser.ParseEscapes512));
+            }
         }
 
         var random = new RandomJson(31);
@@ -194,6 +202,98 @@ public class StringParserTests
                 Assert.True(end >= 0, $"{name}: rejected {sb}");
                 string actual = Encoding.UTF8.GetString(output, 0, end);
                 Assert.True(expected == actual, $"{name}: {sb}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Short escapes and runs of backslashes at every position of the 64-byte blocks, across their edges, sometimes
+    /// with a \u escape or an invalid escape: the cases of the 512-bit escape blocks.
+    /// </summary>
+    [Fact]
+    public void Short_escapes_and_backslash_runs_across_blocks_unescape_like_System_Text_Json()
+    {
+        List<(string Name, ParseFn Fn)> variants = Variants();
+        var rng = new Random(57);
+        var sb = new StringBuilder();
+        byte[] output = new byte[4096];
+        string[] escapes = [@"\""", @"\\", @"\/", @"\b", @"\f", @"\n", @"\r", @"\t"];
+        string[] invalid = [@"\x", @"\0", @"\a", @"\U", @"\'", "\\é", "\\¢"];
+        for (int i = 0; i < 40000; i++)
+        {
+            sb.Clear();
+            sb.Append('"');
+            int length = rng.Next(4) == 0 ? rng.Next(400) : rng.Next(140);
+            bool bad = rng.Next(20) == 0;
+            int badAt = rng.Next(length + 1);
+            while (sb.Length - 1 < length)
+            {
+                if (bad && sb.Length - 1 >= badAt)
+                {
+                    sb.Append(invalid[rng.Next(invalid.Length)]);
+                    bad = false;
+                    continue;
+                }
+                int r = rng.Next(100);
+                if (r < 55)
+                {
+                    char c = (char)rng.Next(0x20, 0x7F);
+                    sb.Append(c is '"' or '\\' ? 'x' : c);
+                }
+                else if (r < 85)
+                {
+                    sb.Append(escapes[rng.Next(escapes.Length)]);
+                }
+                else if (r < 93)
+                {
+                    sb.Append('\\', 2 * rng.Next(1, 6)); // a run of escaped backslashes
+                    if (rng.Next(2) == 0)
+                    {
+                        sb.Append(escapes[rng.Next(escapes.Length)]);
+                    }
+                }
+                else if (r < 97)
+                {
+                    sb.Append((char)rng.Next(0x80, 0xD800));
+                }
+                else
+                {
+                    sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"\\u{rng.Next(0, 0xD800):x4}");
+                }
+            }
+            sb.Append('"');
+            // Trailing bytes after the closing quote, so that the string ends at every distance from the end.
+            int trailing = i % 70;
+            sb.Append(new string(']', trailing));
+            byte[] input = Encoding.UTF8.GetBytes(sb.ToString());
+            // The string starts at every offset of a block (1 to 64).
+            int pad = rng.Next(64);
+            byte[] padded = new byte[input.Length + pad];
+            padded.AsSpan(0, pad).Fill((byte)' ');
+            input.CopyTo(padded, pad);
+
+            string? expected;
+            try
+            {
+                expected = System.Text.Json.JsonDocument.Parse(input.AsMemory(0, input.Length - trailing)).RootElement.GetString();
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                expected = null;
+            }
+
+            foreach ((string name, ParseFn fn) in variants)
+            {
+                int end = fn(padded, pad + 1, output, 0);
+                if (expected is null)
+                {
+                    Assert.True(end < 0, $"{name}: accepted {sb}");
+                }
+                else
+                {
+                    Assert.True(end >= 0, $"{name}: rejected {sb}");
+                    Assert.True(expected == Encoding.UTF8.GetString(output, 0, end), $"{name}: {sb}");
+                }
             }
         }
     }

@@ -25,6 +25,10 @@ namespace SimdJson.Internal;
 /// Runs of <c>\uXXXX</c> escapes of three UTF-8 bytes (escaped CJK text) are decoded four at a time with SSSE3
 /// shuffles and multiply-adds: twitterescaped parses 43% faster than with one escape at a time.
 /// </para>
+/// <para>
+/// With AVX-512 VBMI and VBMI2, the short escapes (<c>\n</c>, <c>\"</c>...) of a 64-byte block are decoded together
+/// (<see cref="ParseEscapes512"/>) rather than one at a time.
+/// </para>
 /// </remarks>
 internal static class StringParser
 {
@@ -61,7 +65,7 @@ internal static class StringParser
                     return ParseLong(buf, src + 32, dst, d + 32);
                 }
             }
-            return ParseGeneral256(buf, src, dst, d);
+            return UsesEscapeBlocks ? ParseEscapes512(buf, src, dst, d) : ParseGeneral256(buf, src, dst, d);
         }
 
         if (Vector256.IsHardwareAccelerated)
@@ -130,7 +134,145 @@ internal static class StringParser
             src += 64;
             d += 64;
         }
-        return ParseGeneral512(buf, src, dst, d);
+        return UsesEscapeBlocks ? ParseEscapes512(buf, src, dst, d) : ParseGeneral512(buf, src, dst, d);
+    }
+
+    /// <summary>
+    /// Whether <see cref="ParseEscapes512"/> can run: AVX-512 VBMI (a byte lookup in two tables) and VBMI2 (a byte
+    /// compress).
+    /// </summary>
+    internal static bool UsesEscapeBlocks => Avx512Vbmi.IsSupported && Avx512Vbmi2.IsSupported;
+
+    /// <summary>
+    /// Same contract as <see cref="Parse"/>, from any byte of the string outside an escape (Parse: its first backslash):
+    /// 512-bit blocks whose short escapes (<c>\" \\ \/ \b \f \n \r \t</c>) are decoded all at once. Needs
+    /// <see cref="UsesEscapeBlocks"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The escape masks of simdjson's stage 1 tell which backslashes escape and which bytes they escape; a byte lookup
+    /// in two tables decodes the escaped bytes and a byte compress drops the backslashes. A block starts outside an
+    /// escape: when the last byte of a block is a backslash that escapes, it goes to the next block. At a <c>\u</c> or
+    /// an invalid escape, the string continues in <see cref="ParseGeneral256"/>, one escape at a time.
+    /// </para>
+    /// <para>
+    /// One escape at a time costs about 5 ns on Zen 4: records of 160 bytes with four escapes in one string (the
+    /// compressed-JSON demo's) parse 24% slower than without escapes; with escape blocks, 11% to 16% slower. On the
+    /// usual files, -1% (twitterescaped, where a string that starts with \u skips the blocks) to +3% (github_events).
+    /// </para>
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static int ParseEscapes512(ReadOnlySpan<byte> buf, int src, Span<byte> dst, int d)
+    {
+        // The decoded byte of each short escape, at the index of its escaped byte (0: not a short escape).
+        Vector512<byte> lower = Vector512.Create(
+            (byte)0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, (byte)'"', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte)'/',
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        Vector512<byte> upper = Vector512.Create(
+            (byte)0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte)'\\', 0, 0, 0,
+            0, 0, (byte)'\b', 0, 0, 0, (byte)'\f', 0, 0, 0, 0, 0, 0, 0, (byte)'\n', 0,
+            0, 0, (byte)'\r', 0, (byte)'\t', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        const ulong OddBits = 0xAAAAAAAAAAAAAAAA;
+
+        // A string that starts with \u (escaped text in another script, mostly) goes straight to the general loop,
+        // which decodes runs of \u at once.
+        if ((uint)(src + 1) < (uint)buf.Length && buf[src] == (byte)'\\' && buf[src + 1] == (byte)'u')
+        {
+            return ParseGeneral256(buf, src, dst, d);
+        }
+
+        while (buf.Length - src >= 64)
+        {
+            Vector512<byte> v = Vector512.Create(buf.Slice(src, 64));
+            ulong backslash = Vector512.Equals(v, Vector512.Create((byte)'\\')).ExtractMostSignificantBits();
+            ulong quote = Vector512.Equals(v, Vector512.Create((byte)'"')).ExtractMostSignificantBits();
+            if (backslash == 0)
+            {
+                v.CopyTo(dst.Slice(d, 64));
+                if (quote != 0)
+                {
+                    return d + BitOperations.TrailingZeroCount(quote);
+                }
+                src += 64;
+                d += 64;
+                continue;
+            }
+
+            // In a run of backslashes, the first one escapes the second, the third the fourth, and so on: the
+            // subtraction carries through each run from its start, and the odd bits tell the escapes from the
+            // escaped bytes.
+            ulong code = (((backslash << 1) | OddBits) - backslash) ^ OddBits;
+            ulong escaped = code ^ backslash;
+            ulong escape = code & backslash;
+            ulong end = quote & ~escaped;
+
+            // The same when the first escape of a block is a \u: the bytes before it have no escape.
+            int first = BitOperations.TrailingZeroCount(escape);
+            if (first < 63 && first < BitOperations.TrailingZeroCount(end) && buf[src + first + 1] == (byte)'u')
+            {
+                v.CopyTo(dst.Slice(d, 64));
+                return ParseGeneral256(buf, src + first, dst, d + first);
+            }
+
+            ulong range;
+            int consumed;
+            if (end != 0)
+            {
+                range = (1UL << BitOperations.TrailingZeroCount(end)) - 1;
+                consumed = 0;
+            }
+            else if ((long)escape < 0)
+            {
+                range = ulong.MaxValue >> 1;
+                consumed = 63;
+            }
+            else
+            {
+                range = ulong.MaxValue;
+                consumed = 64;
+            }
+
+            Vector512<byte> decoded = Avx512Vbmi.PermuteVar64x8x2(lower, v, upper);
+            // The lookup ignores the high bit of the index: an escaped byte of 0x80 or more is not a short escape.
+            ulong other = (Vector512.Equals(decoded, Vector512<byte>.Zero) | v).ExtractMostSignificantBits() & escaped & range;
+            int resume = -1;
+            if (other != 0)
+            {
+                // A \u or an invalid escape: the block up to its backslash, then one escape at a time from there.
+                resume = BitOperations.TrailingZeroCount(other) - 1;
+                range = (1UL << resume) - 1;
+            }
+            Vector512<byte> unescaped = Vector512.ConditionalSelect(MaskFromBits(escaped), decoded, v);
+            ulong keep = range & ~escape;
+            Avx512Vbmi2.Compress(Vector512<byte>.Zero, MaskFromBits(keep), unescaped).CopyTo(dst.Slice(d, 64));
+            d += BitOperations.PopCount(keep);
+            if (resume >= 0)
+            {
+                return ParseGeneral256(buf, src + resume, dst, d);
+            }
+            if (end != 0)
+            {
+                return d;
+            }
+            src += consumed;
+        }
+        return ParseGeneral256(buf, src, dst, d);
+    }
+
+    /// <summary>A byte mask with lane k set when bit k of <paramref name="bits"/> is (as in Stage1's compress).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<byte> MaskFromBits(ulong bits)
+    {
+        Vector512<byte> spread = Avx512BW.Shuffle(Vector512.Create(bits).AsByte(), Vector512.Create(
+            (byte)0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+            2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
+            4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5,
+            6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7));
+        Vector512<byte> select = Vector512.Create(0x8040201008040201UL).AsByte();
+        return Vector512.Equals(spread & select, select);
     }
 
     /// <summary>Same contract as <see cref="Parse"/>, for any destination span (not inlined; used for root scalars).</summary>
