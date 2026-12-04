@@ -417,6 +417,8 @@ first run, median of 3:
   serves the file's pages at about 5 GB/s, whatever the threads: read, 4.8 to 5.1 GB/s from 8 threads on (WSL shut
   down); mapped (`--map`), 3.5 to 4.5. Loaded into memory before the clock starts (`--in-memory`), the same slices
   parse at 1.43 GB/s on one thread, 10.5 on 8, 17.8 on 16 and 17.7 on 32: the second thread of each core adds nothing.
+  Pinned one thread per core: 10.0 to 10.5 GB/s on 8 cores (one CCD, or four on each), 18.3 to 19.2 on the 16; four
+  cores with two threads each, 6.6.
 - ManagedCompressions [#138](https://github.com/Evariops/ManagedCompressions/pull/138), opened from this work: an XXH32
   of its own (under Native AOT, System.IO.Hashing's calls a function for each 16 bytes) and the content checksum
   computed while blocks decode. lz4 frames decode 1.4 times faster under the JIT, 1.8 (`OptimizationPreference=Speed`)
