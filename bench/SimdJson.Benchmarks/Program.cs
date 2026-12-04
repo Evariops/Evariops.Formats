@@ -383,15 +383,16 @@ internal static class QuickBench
     }
 
     /// <summary>
-    /// Time per phase with the AVX-512 kernel, in microseconds: stage 1 (s), stage 1 + tape with numbers parsed in
-    /// place (i), stage 1 + tape with numbers deferred (d), full parse (f, deferred numbers then the batch parser when
-    /// the document has many numbers). PHASES_ORDER sets the order of the measurements (default "fsid").
+    /// Time per phase with the AVX-512 kernel (AVX2 without it), in microseconds: stage 1 (s), stage 1 + tape with
+    /// numbers parsed in place (i), stage 1 + tape with numbers deferred (d), full parse (f, deferred numbers then the
+    /// batch parser when the document has many numbers). PHASES_ORDER sets the order of the measurements (default "fsid").
     /// </summary>
     public static int Phases(string[] files)
     {
-        if (!Internal.Avx512Classifier.IsSupported)
+        bool avx512 = Internal.Avx512Classifier.IsSupported;
+        if (!avx512 && !Internal.Avx2Classifier.IsSupported)
         {
-            Console.WriteLine("phases needs AVX-512");
+            Console.WriteLine("phases needs AVX2");
             return 1;
         }
         if (files.Length == 0)
@@ -407,27 +408,38 @@ internal static class QuickBench
             byte[] strings = new byte[json.Length + 4096];
             int n = 0;
             double Microseconds(double gbps) => json.Length / gbps / 1000.0;
-            var parser = new SimdJsonParser(SimdJsonImplementation.Avx512);
+            var parser = new SimdJsonParser(avx512 ? SimdJsonImplementation.Avx512 : SimdJsonImplementation.Avx2);
+            void Index()
+            {
+                if (avx512)
+                {
+                    Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n);
+                }
+                else
+                {
+                    Internal.Stage1.Run(new Internal.Avx2Classifier(), json, indices, out n);
+                }
+            }
             var results = new Dictionary<char, double>();
             foreach (char phase in order)
             {
                 results[phase] = phase switch
                 {
-                    's' => Microseconds(Measure(json, () => Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n))),
+                    's' => Microseconds(Measure(json, Index)),
                     'i' => Microseconds(Measure(json, () =>
                     {
-                        Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n);
+                        Index();
                         Internal.TapeBuilder.Build(json, indices, n, tape, strings, 1024, out _);
                     })),
                     'd' => Microseconds(Measure(json, () =>
                     {
-                        Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n);
+                        Index();
                         Internal.TapeBuilder.BuildDeferred(json, indices, n, tape, strings, 1024, out _);
                     })),
                     _ => Microseconds(Measure(json, () => parser.Parse(json))),
                 };
             }
-            Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n);
+            Index();
             int numbers = 0, quotes = 0;
             for (int q = 0; q < n; q++)
             {
