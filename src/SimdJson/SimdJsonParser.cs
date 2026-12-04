@@ -41,8 +41,6 @@ public sealed class SimdJsonParser
     private byte[] _scratch = [];
     private int _capacity;
 
-    // RS0026 (several public overloads with optional parameters): the kernel overload is to become internal.
-#pragma warning disable RS0026
     /// <summary>Creates a parser using the fastest kernel available.</summary>
     /// <param name="maxDepth">Maximum nesting depth of objects and arrays.</param>
     public SimdJsonParser(int maxDepth = DefaultMaxDepth)
@@ -50,12 +48,11 @@ public sealed class SimdJsonParser
     {
     }
 
-    /// <summary>Creates a parser using a specific stage-1 kernel.</summary>
+    /// <summary>Creates a parser using a specific stage-1 kernel (tests and benchmarks).</summary>
     /// <param name="implementation">Kernel to use; <see cref="SimdJsonImplementation.Auto"/> picks the fastest.</param>
     /// <param name="maxDepth">Maximum nesting depth of objects and arrays.</param>
     /// <exception cref="PlatformNotSupportedException">The CPU does not support the requested kernel.</exception>
-    public SimdJsonParser(SimdJsonImplementation implementation, int maxDepth = DefaultMaxDepth)
-#pragma warning restore RS0026
+    internal SimdJsonParser(SimdJsonImplementation implementation, int maxDepth = DefaultMaxDepth)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
         if (implementation == SimdJsonImplementation.Auto)
@@ -75,10 +72,10 @@ public sealed class SimdJsonParser
     }
 
     /// <summary>The fastest kernel supported by the current CPU.</summary>
-    public static SimdJsonImplementation BestImplementation => s_best;
+    internal static SimdJsonImplementation BestImplementation => s_best;
 
     /// <summary>The kernel used by this parser.</summary>
-    public SimdJsonImplementation Implementation => _implementation;
+    internal SimdJsonImplementation Implementation => _implementation;
 
     /// <summary>Maximum nesting depth.</summary>
     public int MaxDepth => _maxDepth;
@@ -87,7 +84,7 @@ public sealed class SimdJsonParser
     public int Capacity => _capacity;
 
     /// <summary>Whether a kernel can run on the current CPU.</summary>
-    public static bool IsSupported(SimdJsonImplementation implementation) => implementation switch
+    internal static bool IsSupported(SimdJsonImplementation implementation) => implementation switch
     {
         SimdJsonImplementation.Auto or SimdJsonImplementation.Scalar => true,
         SimdJsonImplementation.Vector128 => Vector128Classifier.IsSupported,

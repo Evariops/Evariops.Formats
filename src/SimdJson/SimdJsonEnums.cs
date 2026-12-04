@@ -44,8 +44,12 @@ public enum SimdJsonNumberType : byte
     Double,
 }
 
-/// <summary>The SIMD kernel used for stage 1 (structural indexing and UTF-8 validation).</summary>
-public enum SimdJsonImplementation
+/// <summary>
+/// The SIMD kernel used for stage 1 (structural indexing and UTF-8 validation). With AVX2 or AVX-512 it also selects the
+/// number batches. Internal: the parser picks the fastest kernel, and the runtime switches (<c>DOTNET_EnableAVX512=0</c>,
+/// <c>DOTNET_EnableAVX2=0</c>...) turn kernels off.
+/// </summary>
+internal enum SimdJsonImplementation
 {
     /// <summary>Picks the fastest kernel supported by the current CPU.</summary>
     Auto = 0,

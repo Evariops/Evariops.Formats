@@ -4,7 +4,7 @@ A SIMD JSON parser for .NET 10 and .NET 11 that implements the algorithms of [si
 
 This is an independent C# implementation of the published algorithms. It is not affiliated with or endorsed by the simdjson project.
 
-- **SIMD stage 1**: indexes structural characters and validates UTF-8 in a single pass, with four kernels: AVX-512, AVX2, 128-bit (NEON on ARM64, SSSE3 on x64) and scalar. The kernel is chosen at startup from the CPU's capabilities. With AVX-512 VBMI2, the structural indices are extracted with `vpcompressb`.
+- **SIMD stage 1**: indexes structural characters and validates UTF-8 in a single pass, with four kernels: AVX-512, AVX2, 128-bit (NEON on ARM64, SSSE3 on x64) and scalar. The kernel is chosen at startup from the CPU's capabilities; the runtime switches turn kernels off (`DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to 128-bit, `DOTNET_EnableHWIntrinsic=0` to scalar). With AVX-512 VBMI2, the structural indices are extracted with `vpcompressb`.
 - **Stage 2**: builds a *tape* of 64-bit words (simdjson's DOM) with an iterative state machine, without recursion.
 - **Numbers**: Clinger's fast path, then Eisel-Lemire with an exactly generated 128-bit table. Digits are converted with branch-free SIMD, with an exact fallback for more than 19 significant digits.
 - **Zero allocation**: the parser owns its buffers and reuses them. Tests check that parsing, a full walk and a forward read of the reference files allocate nothing (`GC.GetAllocatedBytesForCurrentThread`).
@@ -71,7 +71,7 @@ if (error != SimdJsonError.None)
 
 | Type | Role |
 |---|---|
-| `SimdJsonParser` | `Parse` / `TryParse(ReadOnlySpan<byte>)`, `EnsureCapacity`, kernel choice (`SimdJsonImplementation`), `MaxDepth` (1024 by default). |
+| `SimdJsonParser` | `Parse` / `TryParse(ReadOnlySpan<byte>)`, `EnsureCapacity`, `MaxDepth` (1024 by default). |
 | `SimdJsonDocument` | `Root`, `IsValid`, `CreateReader`. |
 | `SimdJsonElement` | `ValueKind`, `NumberType`, `Get/TryGet{Boolean, Int32, Int64, UInt64, Double}`, `GetUtf8String`, `TryCopyString(Span<char>)`, `ValueEquals(ReadOnlySpan<byte>/<char>)`, `[int]`, `[ReadOnlySpan<byte>]` and `[ReadOnlySpan<char>]` indexers, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo(IBufferWriter<byte>)`, `ToJsonString`. |
 | `SimdJsonProperty` | `Utf8Name`, `Name`, `Value`, `NameEquals`. |

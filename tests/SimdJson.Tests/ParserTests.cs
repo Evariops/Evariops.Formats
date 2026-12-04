@@ -10,9 +10,9 @@ public class ParserTests
 
     [Theory]
     [MemberData(nameof(Kernels.All), MemberType = typeof(Kernels))]
-    public void Parses_scalars_at_root(SimdJsonImplementation kernel)
+    public void Parses_scalars_at_root(string kernel)
     {
-        var parser = new SimdJsonParser(kernel);
+        SimdJsonParser parser = Kernels.CreateParser(kernel);
         Assert.Equal(42, ParseRoot(parser, "42").GetInt64());
         Assert.Equal(-7, ParseRoot(parser, " -7 ").GetInt64());
         Assert.Equal(3.25, ParseRoot(parser, "3.25").GetDouble());
@@ -27,9 +27,9 @@ public class ParserTests
 
     [Theory]
     [MemberData(nameof(Kernels.All), MemberType = typeof(Kernels))]
-    public void Parses_nested_document(SimdJsonImplementation kernel)
+    public void Parses_nested_document(string kernel)
     {
-        var parser = new SimdJsonParser(kernel);
+        SimdJsonParser parser = Kernels.CreateParser(kernel);
         SimdJsonElement root = ParseRoot(parser, """
             {
               "id": 123456789012,

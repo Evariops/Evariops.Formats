@@ -30,18 +30,25 @@ internal static class Kernels
             .Where(k => k != SimdJsonImplementation.Auto && SimdJsonParser.IsSupported(k))
             .ToArray();
 
-    public static TheoryData<SimdJsonImplementation> All
+    /// <summary>
+    /// Names of the supported kernels, one theory case each. Names rather than values: a public test method cannot take
+    /// the internal <see cref="SimdJsonImplementation"/> as a parameter.
+    /// </summary>
+    public static TheoryData<string> All
     {
         get
         {
-            var data = new TheoryData<SimdJsonImplementation>();
+            var data = new TheoryData<string>();
             foreach (SimdJsonImplementation k in Supported)
             {
-                data.Add(k);
+                data.Add(k.ToString());
             }
             return data;
         }
     }
+
+    /// <summary>A parser using the kernel named by a case of <see cref="All"/>.</summary>
+    public static SimdJsonParser CreateParser(string kernel) => new(Enum.Parse<SimdJsonImplementation>(kernel));
 }
 
 internal static class DomComparer

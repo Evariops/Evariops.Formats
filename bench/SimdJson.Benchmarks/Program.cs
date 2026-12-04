@@ -119,17 +119,20 @@ public class KernelBenchmarks
     [Params("twitter", "citm_catalog", "canada")]
     public string File { get; set; } = "";
 
+    // Kernel names: BenchmarkDotNet parameters must be public, and SimdJsonImplementation is internal.
     [ParamsSource(nameof(Kernels))]
-    public SimdJsonImplementation Kernel { get; set; }
+    public string Kernel { get; set; } = "";
 
-    public static IEnumerable<SimdJsonImplementation> Kernels =>
-        Enum.GetValues<SimdJsonImplementation>().Where(k => k != SimdJsonImplementation.Auto && SimdJsonParser.IsSupported(k));
+    public static IEnumerable<string> Kernels =>
+        Enum.GetValues<SimdJsonImplementation>()
+            .Where(k => k != SimdJsonImplementation.Auto && SimdJsonParser.IsSupported(k))
+            .Select(k => k.ToString());
 
     [GlobalSetup]
     public void Setup()
     {
         _json = Data.Load(File);
-        _parser = new SimdJsonParser(Kernel);
+        _parser = new SimdJsonParser(Enum.Parse<SimdJsonImplementation>(Kernel));
         _parser.EnsureCapacity(_json.Length);
     }
 

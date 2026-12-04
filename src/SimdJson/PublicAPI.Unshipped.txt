@@ -74,12 +74,6 @@ SimdJson.SimdJsonException
 SimdJson.SimdJsonException.Error.get -> SimdJson.SimdJsonError
 SimdJson.SimdJsonException.SimdJsonException(SimdJson.SimdJsonError error) -> void
 SimdJson.SimdJsonException.SimdJsonException(SimdJson.SimdJsonError error, string! message) -> void
-SimdJson.SimdJsonImplementation
-SimdJson.SimdJsonImplementation.Auto = 0 -> SimdJson.SimdJsonImplementation
-SimdJson.SimdJsonImplementation.Avx2 = 3 -> SimdJson.SimdJsonImplementation
-SimdJson.SimdJsonImplementation.Avx512 = 4 -> SimdJson.SimdJsonImplementation
-SimdJson.SimdJsonImplementation.Scalar = 1 -> SimdJson.SimdJsonImplementation
-SimdJson.SimdJsonImplementation.Vector128 = 2 -> SimdJson.SimdJsonImplementation
 SimdJson.SimdJsonNumberType
 SimdJson.SimdJsonNumberType.Double = 3 -> SimdJson.SimdJsonNumberType
 SimdJson.SimdJsonNumberType.Int64 = 1 -> SimdJson.SimdJsonNumberType
@@ -95,11 +89,9 @@ SimdJson.SimdJsonObjectEnumerator.SimdJsonObjectEnumerator() -> void
 SimdJson.SimdJsonParser
 SimdJson.SimdJsonParser.Capacity.get -> int
 SimdJson.SimdJsonParser.EnsureCapacity(int maxLength) -> void
-SimdJson.SimdJsonParser.Implementation.get -> SimdJson.SimdJsonImplementation
 SimdJson.SimdJsonParser.MaxDepth.get -> int
 SimdJson.SimdJsonParser.Parse(System.ReadOnlySpan<byte> utf8Json) -> SimdJson.SimdJsonDocument!
 SimdJson.SimdJsonParser.SimdJsonParser(int maxDepth = 1024) -> void
-SimdJson.SimdJsonParser.SimdJsonParser(SimdJson.SimdJsonImplementation implementation, int maxDepth = 1024) -> void
 SimdJson.SimdJsonParser.TryParse(System.ReadOnlySpan<byte> utf8Json, out SimdJson.SimdJsonDocument! document) -> SimdJson.SimdJsonError
 SimdJson.SimdJsonProperty
 SimdJson.SimdJsonProperty.Deconstruct(out System.ReadOnlySpan<byte> utf8Name, out SimdJson.SimdJsonElement value) -> void
@@ -146,5 +138,3 @@ SimdJson.SimdJsonValueKind.Object = 1 -> SimdJson.SimdJsonValueKind
 SimdJson.SimdJsonValueKind.String = 3 -> SimdJson.SimdJsonValueKind
 SimdJson.SimdJsonValueKind.True = 5 -> SimdJson.SimdJsonValueKind
 SimdJson.SimdJsonValueKind.Undefined = 0 -> SimdJson.SimdJsonValueKind
-static SimdJson.SimdJsonParser.BestImplementation.get -> SimdJson.SimdJsonImplementation
-static SimdJson.SimdJsonParser.IsSupported(SimdJson.SimdJsonImplementation implementation) -> bool
