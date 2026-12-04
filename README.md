@@ -381,8 +381,9 @@ process. lz4 also with ManagedCompressions [#138](https://github.com/Evariops/Ma
   ([#139](https://github.com/Evariops/ManagedCompressions/pull/139), opened from this work: 0.91 to 1.00 times).
 - The published figures of the demo come from a two-socket Intel Xeon Gold 6548N (64 cores, 128 threads, GCC 14):
   about 1.1 GB/s on one thread with gzip, zstd or lz4, 2.5 GB/s for gzip with parsing threads, 40 GB/s (zstd) and
-  34 GB/s (lz4) on 64 threads. On one thread of the 7950X, the demo is as fast with gzip, 1.4 to 1.5 times as fast
-  with zstd and lz4.
+  34 GB/s (lz4) on 64 threads. Uncompressed, its [results](https://github.com/lemire/Code-used-on-Daniel-Lemire-s-blog/tree/master/2026/09/jsonstream)
+  give 1.8 GB/s on one thread, 13.4 on 8, 24.5 on 16, 41.4 on 32 and 51.8 on 64. On one thread of the 7950X, the
+  demo is as fast with gzip, 1.4 to 1.5 times as fast with zstd and lz4.
 
 **Windows, JIT and Native AOT**: Windows 11, .NET 11.0.0, all 32 threads available, this program's files (`make-data`:
 the same NDJSON and zstd file; lz4 from ManagedCompressions' encoder, gzip from zlib-ng at level 6). GB/s; Native AOT:
@@ -412,7 +413,10 @@ first run, median of 3:
   405 to 305 ms, parsing 612 to 548 ms) and, for the JIT, a call counting delay of 0
   (`System.Runtime.TieredCompilation.CallCountingDelayMs`; first run on one thread, zstd: 1,193 to 984 ms).
 - With 32 threads, the uncompressed file is slower than the compressed ones: its 812 MB are read through `ReadFile`
-  (copies from the page cache), against 61 MB of zstd frames mapped into memory. Under WSL, `pread` keeps up.
+  (copies from the page cache), against 61 MB of zstd frames mapped into memory. Under WSL, `pread` keeps up. Windows
+  serves the file's pages at about 5 GB/s, whatever the threads: read, 4.8 to 5.1 GB/s from 8 threads on (WSL shut
+  down); mapped (`--map`), 3.5 to 4.5. Loaded into memory before the clock starts (`--in-memory`), the same slices
+  parse at 1.43 GB/s on one thread, 10.5 on 8, 17.8 on 16 and 17.7 on 32: the second thread of each core adds nothing.
 - ManagedCompressions [#138](https://github.com/Evariops/ManagedCompressions/pull/138), opened from this work: an XXH32
   of its own (under Native AOT, System.IO.Hashing's calls a function for each 16 bytes) and the content checksum
   computed while blocks decode. lz4 frames decode 1.4 times faster under the JIT, 1.8 (`OptimizationPreference=Speed`)

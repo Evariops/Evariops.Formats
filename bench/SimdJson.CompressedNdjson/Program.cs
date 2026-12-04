@@ -29,6 +29,8 @@ namespace SimdJson.CompressedNdjson;
 /// run --lines ...                            the lines parsed one by one (TryParse) rather than with ParseMany
 /// run --repeat N ...                         N runs in the same process (the first one includes the JIT's work)
 /// run --read ...                             zstd or lz4: the file read into memory rather than mapped
+/// run --raw --map --threads N ...            uncompressed: the slices parsed where the file is mapped, not read
+/// run --raw --in-memory --threads N ...      uncompressed: the file loaded before the clock starts, then parsed in place
 /// run --gc ...                               garbage collections allowed during a run
 /// </code>
 /// The time runs from the opening of the file to the last document, as in the demo; the throughput is in MB
@@ -69,6 +71,12 @@ internal static class Program
                 case "--read":
                     FrameReader.Read = true;
                     break;
+                case "--in-memory":
+                    RawReader.InMemory = true;
+                    break;
+                case "--map":
+                    RawReader.Map = true;
+                    break;
                 case "--gc":
                     NoGcRegion = false;
                     break;
@@ -98,7 +106,7 @@ internal static class Program
         }
         if (path is null)
         {
-            Console.Error.WriteLine("usage: run [--raw|--decompress-only|--parse-only] [--lines] [--threads N] [--repeat N] [--read] [--gc] file [chunk bytes]");
+            Console.Error.WriteLine("usage: run [--raw [--map|--in-memory]|--decompress-only|--parse-only] [--lines] [--threads N] [--repeat N] [--read] [--gc] file [chunk bytes]");
             Console.Error.WriteLine("       make-data out.{ndjson,gz,zst,lz4} [records] [frame bytes]");
             return 2;
         }
@@ -127,6 +135,10 @@ internal static class Program
             $".NET {Environment.Version}, {(System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ? "JIT" : "Native AOT")}, " +
             $"Vector512 {System.Runtime.Intrinsics.Vector512.IsHardwareAccelerated}, AVX-512 VBMI2 {System.Runtime.Intrinsics.X86.Avx512Vbmi2.IsSupported}, " +
             $"Vector256 {System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated}, server GC {System.Runtime.GCSettings.IsServerGC}"));
+        if (raw && RawReader.InMemory)
+        {
+            RawReader.Load(path);
+        }
         for (int run = 0; run < repeat; run++)
         {
             // No garbage collection during a run (as with malloc in C++): the buffers of the threads (an output buffer
@@ -481,6 +493,17 @@ internal sealed unsafe class MappedFile : MemoryManager<byte>
 /// <summary>An uncompressed file (the demo's for_each_ndjson_document_in_file and its single-threaded reader).</summary>
 internal static class RawReader
 {
+    /// <summary>Whether the threads parse their slices where the file is mapped rather than read them (as the demo).</summary>
+    public static bool Map { get; set; }
+
+    /// <summary>Whether the file is loaded into memory once, before the clock starts (<see cref="Load"/>): parsing alone.</summary>
+    public static bool InMemory { get; set; }
+
+    private static byte[] s_file = [];
+
+    /// <summary>Loads the file for <see cref="InMemory"/>.</summary>
+    public static void Load(string path) => s_file = File.ReadAllBytes(path);
+
     /// <summary>One thread: reads chunks, parses their complete lines and moves the partial last line to the front.</summary>
     public static Stats RunSequential(string path, int chunk)
     {
@@ -522,6 +545,28 @@ internal static class RawReader
         long slices = (length + chunk - 1) / chunk;
         long next = -1;
         var parsers = new LineParser[threads];
+        if (InMemory || Map)
+        {
+            // The same slices, parsed in place: in the file loaded before the clock starts, or where it is mapped.
+            using MappedFile? mapped = InMemory ? null : new MappedFile(handle, checked((int)length));
+            ReadOnlyMemory<byte> memory = mapped?.Memory ?? s_file;
+            Workers.Run(threads, t =>
+            {
+                var parser = parsers[t] = new LineParser();
+                ReadOnlySpan<byte> file = memory.Span;
+                long k;
+                while ((k = Interlocked.Increment(ref next)) < slices)
+                {
+                    int start = k == 0 ? 0 : AfterNewlineOrEnd(file, (int)(k * chunk - 1));
+                    int end = AfterNewlineOrEnd(file, (int)Math.Min(length, (k + 1) * chunk - 1));
+                    if (start < end)
+                    {
+                        parser.ParseLines(file[start..end]);
+                    }
+                }
+            });
+            return Stats.Sum(parsers);
+        }
         Workers.Run(threads, t =>
         {
             var parser = parsers[t] = new LineParser();
@@ -583,6 +628,13 @@ internal static class RawReader
     {
         int newline = buffer[from..].IndexOf((byte)'\n');
         return newline < 0 ? -1 : from + newline + 1;
+    }
+
+    /// <summary>The index after the first newline at or after <paramref name="from"/>, or the end of <paramref name="file"/>.</summary>
+    private static int AfterNewlineOrEnd(ReadOnlySpan<byte> file, int from)
+    {
+        int found = from < file.Length ? IndexAfterNewline(file, from) : -1;
+        return found < 0 ? file.Length : found;
     }
 }
 
