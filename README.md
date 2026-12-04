@@ -377,7 +377,8 @@ process. lz4 also with ManagedCompressions [#138](https://github.com/Evariops/Ma
   without their checksum, or on 211 MB of the same JSON in one frame. On Windows, same machine, it runs at 0.97 to
   1.00 times libzstd under the JIT: the parity its README reports for x64 (1.01 to 1.10 times, on silesia.tar, under
   Windows). Under Native AOT, 1.01 times without the checksum, 0.91 with it: System.IO.Hashing's XXH64 hashes 12 GB/s
-  under Native AOT, 20 under the JIT, where a loop of its own hashes 21 under both.
+  under Native AOT, 20 under the JIT, where a loop of its own hashes 21 under both
+  ([#139](https://github.com/Evariops/ManagedCompressions/pull/139), opened from this work: 0.91 to 1.00 times).
 - The published figures of the demo come from a two-socket Intel Xeon Gold 6548N (64 cores, 128 threads, GCC 14):
   about 1.1 GB/s on one thread with gzip, zstd or lz4, 2.5 GB/s for gzip with parsing threads, 40 GB/s (zstd) and
   34 GB/s (lz4) on 64 threads. On one thread of the 7950X, the demo is as fast with gzip, 1.4 to 1.5 times as fast
