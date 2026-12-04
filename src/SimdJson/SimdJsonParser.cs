@@ -29,6 +29,13 @@ public sealed class SimdJsonParser
     private const int StringSlack = 128;  // vector stores past the end of the last string
     private const int TapeSlack = 8;      // one speculative word after a literal, plus margin
 
+    /// <summary>
+    /// Documents with fewer structurals parse their numbers in place without sampling them (<see cref="ManyNumbers"/>):
+    /// they hold at most 31 numbers, which gain 0% to 7% from a batch, while the sampling reads about 60 structurals
+    /// (some twice) and costs a small document about 18% (35 ns of a 480-byte JSONBench document with 61 structurals).
+    /// </summary>
+    private const int MinBatchStructurals = 64;
+
     private static readonly SimdJsonImplementation s_best = DetectBest();
 
     private readonly SimdJsonImplementation _implementation;
@@ -180,7 +187,7 @@ public sealed class SimdJsonParser
         byte first = utf8Json[(int)idx[0]];
         if (first == (byte)'{' || first == (byte)'[')
         {
-            if (_numberBatches && ManyNumbers(utf8Json, idx, n))
+            if (_numberBatches && n >= MinBatchStructurals && ManyNumbers(utf8Json, idx, n))
             {
                 error = TapeBuilder.BuildDeferred(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out TapeCounts counts);
                 tapeLength = counts.TapeLength;
