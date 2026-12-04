@@ -14,7 +14,7 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        if (args.Length > 0 && args[0] is "quick" or "walk" or "stage1" or "numbers" or "strings")
+        if (args.Length > 0 && args[0] is "quick" or "walk" or "stage1" or "numbers" or "strings" or "phases")
         {
             // Less noise for the Stopwatch modes: one core, high priority.
             using var process = Process.GetCurrentProcess();
@@ -46,6 +46,10 @@ internal static class Program
         if (args.Length > 0 && args[0] == "stage1")
         {
             return QuickBench.Stage1Only(args.Skip(1).ToArray());
+        }
+        if (args.Length > 0 && args[0] == "phases")
+        {
+            return QuickBench.Phases(args.Skip(1).ToArray());
         }
 
         IConfig config = DefaultConfig.Instance
@@ -378,6 +382,87 @@ internal static class QuickBench
         return 0;
     }
 
+    /// <summary>
+    /// Time per phase with the AVX-512 kernel, in microseconds: stage 1 (s), stage 1 + tape with numbers parsed in
+    /// place (i), stage 1 + tape with numbers deferred (d), full parse (f, deferred numbers then the batch parser when
+    /// the document has many numbers). PHASES_ORDER sets the order of the measurements (default "fsid").
+    /// </summary>
+    public static int Phases(string[] files)
+    {
+        if (!Internal.Avx512Classifier.IsSupported)
+        {
+            Console.WriteLine("phases needs AVX-512");
+            return 1;
+        }
+        if (files.Length == 0)
+        {
+            files = ["twitter", "citm_catalog", "canada", "mesh", "numbers", "gsoc-2018"];
+        }
+        string order = Environment.GetEnvironmentVariable("PHASES_ORDER") ?? "fsid";
+        foreach (string name in files)
+        {
+            byte[] json = Data.Load(name);
+            uint[] indices = new uint[json.Length + Internal.Stage1.IndexSlack];
+            ulong[] tape = new ulong[json.Length + 4096];
+            byte[] strings = new byte[json.Length + 4096];
+            int n = 0;
+            double Microseconds(double gbps) => json.Length / gbps / 1000.0;
+            var parser = new SimdJsonParser(SimdJsonImplementation.Avx512);
+            var results = new Dictionary<char, double>();
+            foreach (char phase in order)
+            {
+                results[phase] = phase switch
+                {
+                    's' => Microseconds(Measure(json, () => Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n))),
+                    'i' => Microseconds(Measure(json, () =>
+                    {
+                        Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n);
+                        Internal.TapeBuilder.Build(json, indices, n, tape, strings, 1024, out _);
+                    })),
+                    'd' => Microseconds(Measure(json, () =>
+                    {
+                        Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n);
+                        Internal.TapeBuilder.BuildDeferred(json, indices, n, tape, strings, 1024, out _);
+                    })),
+                    _ => Microseconds(Measure(json, () => parser.Parse(json))),
+                };
+            }
+            Internal.Stage1.Run(new Internal.Avx512Classifier(), json, indices, out n);
+            int numbers = 0, quotes = 0;
+            for (int q = 0; q < n; q++)
+            {
+                byte c = json[indices[q]];
+                if (c == (byte)'"')
+                {
+                    quotes++;
+                }
+                else if (c == (byte)'-' || (uint)(c - '0') <= 9)
+                {
+                    numbers++;
+                }
+            }
+            var line = new System.Text.StringBuilder($"{name,-16} n={n,8} numbers={numbers,7} strings={quotes,7} ");
+            line.AppendJoin("  ", order.Select(c => $"{c}={results[c],8:F1}us"));
+            if (results.TryGetValue('s', out double s1))
+            {
+                if (results.TryGetValue('d', out double deferred))
+                {
+                    line.Append($"  | tape (deferred)={deferred - s1,7:F1}");
+                    if (results.TryGetValue('f', out double full))
+                    {
+                        line.Append($" batch={full - deferred,7:F1}");
+                    }
+                }
+                if (results.TryGetValue('i', out double inline))
+                {
+                    line.Append($" tape (inline)={inline - s1,7:F1}");
+                }
+            }
+            Console.WriteLine(line);
+        }
+        return 0;
+    }
+
     private static uint[] StructuralsWhere(byte[] json, Func<byte, bool> first)
     {
         uint[] indices = new uint[json.Length + Internal.Stage1.IndexSlack];
@@ -431,7 +516,8 @@ internal static class QuickBench
             byte[] output = new byte[json.Length * 2 + 256];
 
             var line = new System.Text.StringBuilder($"{name,-16}{strings.Length,8} strings ");
-            foreach (string variant in new[] { "fast", "128", "256", "512" })
+            // STRINGS_VARIANTS picks the variants, e.g. "fast,256".
+            foreach (string variant in (Environment.GetEnvironmentVariable("STRINGS_VARIANTS") ?? "fast,128,256,512").Split(','))
             {
                 Action run = variant switch
                 {
