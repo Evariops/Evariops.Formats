@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 
 namespace SimdJson.Internal;
 
@@ -61,12 +62,19 @@ internal static class TapeBuilder
     /// The buffers are arrays rather than spans: a bounds check then reads the length from the array header, so each
     /// buffer needs one register instead of two.
     /// </para>
+    /// <para>
+    /// The nesting depth is only needed to enforce <paramref name="maxDepth"/>. With AVX-512 it lives in <c>tape[0]</c>
+    /// (the root word, written last) rather than in a register, and the end of the document is found from the frame
+    /// (the root's parent frame is 0): one loop-carried value less, +1% to +2% on twitter and update-center. Without
+    /// AVX-512 this method also parses the numbers of number-heavy documents, and there the memory round trip costs
+    /// mesh 6%: the depth stays a local.
+    /// </para>
     /// </remarks>
     public static SimdJsonError Build(ReadOnlySpan<byte> buf, uint[] idx, int n, ulong[] tape, byte[] strings, int maxDepth, out int tapeLength)
     {
-        int tp = 1; // tape[0] is the root word, written last
+        int tp = 1; // tape[0] is the root word, written last; until then it holds the depth (AVX-512)
         int sp = 0;
-        int depth = 0;
+        int depth = 0; // without AVX-512
         ulong frame = 0;
         int pos = 1; // next structural
         int at; // input offset of the current structural
@@ -74,6 +82,7 @@ internal static class TapeBuilder
         ReadOnlySpan<uint> pair;
 
         tapeLength = 0;
+        tape[0] = 0;
 
         c = buf[(int)idx[0]];
         byte last = buf[(int)idx[n - 1]];
@@ -94,11 +103,22 @@ internal static class TapeBuilder
         goto ArrayBegin;
 
     ObjectBegin:
-        if (depth >= maxDepth)
+        if (Vector512.IsHardwareAccelerated)
         {
-            return SimdJsonError.DepthError;
+            if (tape[0] >= (uint)maxDepth)
+            {
+                return SimdJsonError.DepthError;
+            }
+            tape[0]++;
         }
-        depth++;
+        else
+        {
+            if (depth >= maxDepth)
+            {
+                return SimdJsonError.DepthError;
+            }
+            depth++;
+        }
         tape[tp] = frame; // parent frame, restored when this object closes
         frame = (uint)tp;
         tp++;
@@ -275,11 +295,22 @@ internal static class TapeBuilder
         goto ScopeEnd;
 
     ArrayBegin:
-        if (depth >= maxDepth)
+        if (Vector512.IsHardwareAccelerated)
         {
-            return SimdJsonError.DepthError;
+            if (tape[0] >= (uint)maxDepth)
+            {
+                return SimdJsonError.DepthError;
+            }
+            tape[0]++;
         }
-        depth++;
+        else
+        {
+            if (depth >= maxDepth)
+            {
+                return SimdJsonError.DepthError;
+            }
+            depth++;
+        }
         tape[tp] = frame; // parent frame, restored when this array closes
         frame = (uint)tp | ArrayBit;
         tp++;
@@ -301,10 +332,22 @@ internal static class TapeBuilder
         }
 
     ScopeEnd:
-        depth--;
-        if (depth == 0)
+        if (Vector512.IsHardwareAccelerated)
         {
-            goto DocumentEnd;
+            // The root's parent frame is 0; any other frame holds a tape index of at least 1.
+            if (frame == 0)
+            {
+                goto DocumentEnd;
+            }
+            tape[0]--;
+        }
+        else
+        {
+            depth--;
+            if (depth == 0)
+            {
+                goto DocumentEnd;
+            }
         }
         if (pos >= n)
         {
