@@ -32,7 +32,8 @@ public sealed class SimdJsonParser
     private static readonly SimdJsonImplementation s_best = DetectBest();
 
     private readonly SimdJsonImplementation _implementation;
-    private readonly bool _numberBatches; // numbers parsed eight at a time after the tape builder (NumberBatch)
+    private readonly bool _numberBatches; // numbers parsed eight at a time after the tape builder
+    private readonly bool _avx512Batches; // with NumberBatch (AVX-512 VBMI) rather than NumberBatchAvx2
     private readonly int _maxDepth;
     private readonly SimdJsonDocument _document;
 
@@ -64,7 +65,8 @@ public sealed class SimdJsonParser
         }
 
         _implementation = implementation;
-        _numberBatches = implementation == SimdJsonImplementation.Avx512 && NumberBatch.IsSupported;
+        _numberBatches = (implementation is SimdJsonImplementation.Avx512 or SimdJsonImplementation.Avx2) && NumberBatchAvx2.IsSupported;
+        _avx512Batches = implementation == SimdJsonImplementation.Avx512 && NumberBatch.IsSupported;
         _maxDepth = maxDepth;
         _document = new SimdJsonDocument();
     }
@@ -178,7 +180,9 @@ public sealed class SimdJsonParser
                 {
                     if (counts.Numbers != 0)
                     {
-                        error = NumberBatch.Parse(utf8Json, idx.AsSpan(0, 2 * counts.Numbers), _document.Tape);
+                        error = _avx512Batches
+                            ? NumberBatch.Parse(utf8Json, idx.AsSpan(0, 2 * counts.Numbers), _document.Tape)
+                            : NumberBatchAvx2.Parse(utf8Json, idx.AsSpan(0, 2 * counts.Numbers), _document.Tape);
                     }
                 }
                 else
@@ -186,7 +190,9 @@ public sealed class SimdJsonParser
                     // The numbers before the error were not checked, and the first error in document order may be one of
                     // them. Invalid documents only: redo stage 1 (the tape builder wrote into the index buffer) and the
                     // tape with numbers parsed in place, which reports exactly that first error.
-                    Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n);
+                    _ = _implementation == SimdJsonImplementation.Avx512
+                        ? Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n)
+                        : Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n);
                     error = TapeBuilder.Build(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
                 }
             }

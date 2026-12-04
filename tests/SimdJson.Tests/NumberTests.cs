@@ -258,8 +258,8 @@ public class NumberTests
 
     /// <summary>
     /// Every kernel gives the same numbers for a document, and its doubles are the BCL's (correctly rounded).
-    /// Long documents: every number but the last ones has 32 readable bytes after it, which the AVX-512 kernel needs
-    /// to parse numbers eight at a time; short documents ("[1.5]") only exercise the scalar parser.
+    /// Long documents: every number but the last ones has 32 readable bytes after it, which the AVX-512 and AVX2
+    /// kernels need to parse numbers eight at a time; short documents ("[1.5]") only exercise the scalar parser.
     /// </summary>
     private static void AssertSameNumbersEverywhere(byte[] json)
     {
@@ -299,7 +299,9 @@ public class NumberTests
                     }
                     break;
                 case System.Text.Json.JsonValueKind.Number:
-                    bcl.Add(e.GetDouble());
+                    // double.Parse of the text, not GetDouble: on .NET 10, GetDouble rounds "13555243883405077.000" (a
+                    // midpoint followed by zeros) up instead of to even.
+                    bcl.Add(double.Parse(e.GetRawText(), NumberStyles.Float, CultureInfo.InvariantCulture));
                     break;
             }
         }
@@ -356,8 +358,8 @@ public class NumberTests
     [Fact]
     public void Runs_of_short_and_long_numbers_give_the_same_numbers_with_every_kernel()
     {
-        // Runs of numbers of at most 15 characters and of longer ones: the AVX-512 kernel switches between 16-byte and
-        // 32-byte windows at the run boundaries.
+        // Runs of numbers of at most 15 characters and of longer ones: the AVX-512 and AVX2 kernels switch between
+        // 16-byte and 32-byte windows at the run boundaries.
         var rng = new Random(6);
         for (int round = 0; round < 20; round++)
         {

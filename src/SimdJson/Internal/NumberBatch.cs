@@ -6,8 +6,8 @@ using System.Runtime.Intrinsics.X86;
 namespace SimdJson.Internal;
 
 /// <summary>
-/// Number parsing eight at a time with AVX-512: the tape builder only records where the numbers are, and this class
-/// then parses all of them, in lanes rather than one by one.
+/// Number parsing eight at a time with AVX-512 (<see cref="NumberBatchAvx2"/> without it): the tape builder only records
+/// where the numbers are, and this class then parses all of them, in lanes rather than one by one.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -238,7 +238,7 @@ internal static class NumberBatch
 
     /// <summary>Scalar parse of the number at input offset <paramref name="offset"/>, written at tape position <paramref name="t"/>.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool ParseOne(ReadOnlySpan<byte> buf, int offset, ulong[] tape, int t)
+    internal static bool ParseOne(ReadOnlySpan<byte> buf, int offset, ulong[] tape, int t)
     {
         if (NumberParser.Parse(buf, offset, out ulong type, out ulong value) != SimdJsonError.None)
         {
