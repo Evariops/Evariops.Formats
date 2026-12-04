@@ -14,6 +14,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!--
+      With the JIT, start counting calls at once rather than after 100 ms without new tier-0 code: a run lasts less
+      than a second, and with the default delay its hot methods can stay in tier-0 or OSR code for all of it.
+    -->
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\SimdJson\SimdJson.csproj" />
     <PackageReference Include="ManagedCompressions.Zstd" Version="0.5.0" />
     <PackageReference Include="ManagedCompressions.Lz4" Version="0.5.0" />
