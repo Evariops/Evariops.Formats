@@ -30,11 +30,11 @@ namespace SimdJson.CompressedNdjson;
 /// run --repeat N ...                         N runs in the same process (the first one includes the JIT's work)
 /// run --read ...                             zstd or lz4: the file read into memory rather than mapped
 /// run --raw --map --threads N ...            uncompressed: the slices parsed where the file is mapped, not read
-/// run --raw --in-memory --threads N ...      uncompressed: the file loaded before the clock starts, then parsed in place
+/// run --in-memory ...                        the file (any format) loaded before the clock starts: our code alone
 /// run --gc ...                               garbage collections allowed during a run
 /// </code>
-/// The time runs from the opening of the file to the last document, as in the demo; the throughput is in MB
-/// (10^6 bytes) of decompressed NDJSON per second.
+/// The time runs from the opening of the file to the last document, as in the demo (with --in-memory, from the start
+/// of the decoding); the throughput is in MB (10^6 bytes) of decompressed NDJSON per second.
 /// </remarks>
 internal static class Program
 {
@@ -72,7 +72,7 @@ internal static class Program
                     FrameReader.Read = true;
                     break;
                 case "--in-memory":
-                    RawReader.InMemory = true;
+                    Input.InMemory = true;
                     break;
                 case "--map":
                     RawReader.Map = true;
@@ -106,7 +106,7 @@ internal static class Program
         }
         if (path is null)
         {
-            Console.Error.WriteLine("usage: run [--raw [--map|--in-memory]|--decompress-only|--parse-only] [--lines] [--threads N] [--repeat N] [--read] [--gc] file [chunk bytes]");
+            Console.Error.WriteLine("usage: run [--raw [--map]|--decompress-only|--parse-only] [--in-memory] [--lines] [--threads N] [--repeat N] [--read] [--gc] file [chunk bytes]");
             Console.Error.WriteLine("       make-data out.{ndjson,gz,zst,lz4} [records] [frame bytes]");
             return 2;
         }
@@ -135,9 +135,9 @@ internal static class Program
             $".NET {Environment.Version}, {(System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ? "JIT" : "Native AOT")}, " +
             $"Vector512 {System.Runtime.Intrinsics.Vector512.IsHardwareAccelerated}, AVX-512 VBMI2 {System.Runtime.Intrinsics.X86.Avx512Vbmi2.IsSupported}, " +
             $"Vector256 {System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated}, server GC {System.Runtime.GCSettings.IsServerGC}"));
-        if (raw && RawReader.InMemory)
+        if (Input.InMemory)
         {
-            RawReader.Load(path);
+            Input.Load(path);
         }
         for (int run = 0; run < repeat; run++)
         {
@@ -153,7 +153,7 @@ internal static class Program
             }
             else if (raw)
             {
-                stats = threads > 0 ? RawReader.RunSlices(path, threads, chunk) : RawReader.RunSequential(path, chunk);
+                stats = threads > 0 || Input.InMemory ? RawReader.RunSlices(path, Math.Max(threads, 1), chunk) : RawReader.RunSequential(path, chunk);
             }
             else
             {
@@ -359,10 +359,11 @@ internal static class FrameReader
     public static Stats Run(string path, int threads, bool decompressOnly)
     {
         long started = Stopwatch.GetTimestamp();
-        using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        int length = checked((int)RandomAccess.GetLength(handle));
-        using MappedFile? mapped = Read ? null : new MappedFile(handle, length);
-        ReadOnlyMemory<byte> data = mapped?.Memory ?? GC.AllocateUninitializedArray<byte>(length);
+        bool inMemory = Input.InMemory;
+        using SafeFileHandle? handle = inMemory ? null : File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        int length = inMemory ? Input.File.Length : checked((int)RandomAccess.GetLength(handle!));
+        using MappedFile? mapped = inMemory || Read ? null : new MappedFile(handle!, length);
+        ReadOnlyMemory<byte> data = inMemory ? Input.File : mapped?.Memory ?? GC.AllocateUninitializedArray<byte>(length);
         var parsers = new LineParser[threads];
         using var loaded = new Barrier(threads);
         var cursorLock = new Lock();
@@ -371,7 +372,7 @@ internal static class FrameReader
         Workers.Run(threads, t =>
         {
             var parser = parsers[t] = new LineParser();
-            if (mapped is null)
+            if (handle is not null && mapped is null)
             {
                 // Each thread reads its slice of the file, then all of them decode.
                 long slice = (length / threads + 0xFFFF) & ~0xFFFFL;
@@ -496,14 +497,6 @@ internal static class RawReader
     /// <summary>Whether the threads parse their slices where the file is mapped rather than read them (as the demo).</summary>
     public static bool Map { get; set; }
 
-    /// <summary>Whether the file is loaded into memory once, before the clock starts (<see cref="Load"/>): parsing alone.</summary>
-    public static bool InMemory { get; set; }
-
-    private static byte[] s_file = [];
-
-    /// <summary>Loads the file for <see cref="InMemory"/>.</summary>
-    public static void Load(string path) => s_file = File.ReadAllBytes(path);
-
     /// <summary>One thread: reads chunks, parses their complete lines and moves the partial last line to the front.</summary>
     public static Stats RunSequential(string path, int chunk)
     {
@@ -540,16 +533,17 @@ internal static class RawReader
     /// </summary>
     public static Stats RunSlices(string path, int threads, int chunk)
     {
-        using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        long length = RandomAccess.GetLength(handle);
+        bool inMemory = Input.InMemory;
+        using SafeFileHandle? handle = inMemory ? null : File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        long length = inMemory ? Input.File.Length : RandomAccess.GetLength(handle!);
         long slices = (length + chunk - 1) / chunk;
         long next = -1;
         var parsers = new LineParser[threads];
-        if (InMemory || Map)
+        if (inMemory || Map)
         {
             // The same slices, parsed in place: in the file loaded before the clock starts, or where it is mapped.
-            using MappedFile? mapped = InMemory ? null : new MappedFile(handle, checked((int)length));
-            ReadOnlyMemory<byte> memory = mapped?.Memory ?? s_file;
+            using MappedFile? mapped = inMemory ? null : new MappedFile(handle!, checked((int)length));
+            ReadOnlyMemory<byte> memory = mapped?.Memory ?? Input.File;
             Workers.Run(threads, t =>
             {
                 var parser = parsers[t] = new LineParser();
@@ -578,7 +572,7 @@ internal static class RawReader
             {
                 // Read from k * chunk - 1, so that the newline that ends the previous slice is in the buffer.
                 long from = Math.Max(0, k * chunk - 1);
-                int filled = Fill(handle, buffer, 0, from, length);
+                int filled = Fill(handle!, buffer, 0, from, length);
                 int start = k == 0 ? 0 : IndexAfterNewline(buffer.AsSpan(0, filled), 0);
                 if (start < 0)
                 {
@@ -598,7 +592,7 @@ internal static class RawReader
                     {
                         Array.Resize(ref buffer, buffer.Length * 2);
                     }
-                    filled = Fill(handle, buffer, filled, from, length);
+                    filled = Fill(handle!, buffer, filled, from, length);
                 }
                 if (start < end)
                 {
@@ -753,19 +747,40 @@ internal static class GzipReader
     }
 }
 
+/// <summary>The input file, loaded before the clock starts with --in-memory: the runs then measure the code alone.</summary>
+internal static class Input
+{
+    public static bool InMemory { get; set; }
+
+    public static byte[] File { get; private set; } = [];
+
+    public static void Load(string path) => File = System.IO.File.ReadAllBytes(path);
+}
+
 /// <summary>Decompresses a gzip file: GZipDecoder on 1 MiB reads with .NET 11, GZipStream with .NET 10.</summary>
 internal sealed class GzipSource : IDisposable
 {
 #if NET11_0_OR_GREATER
-    private readonly SafeFileHandle _handle;
+    private readonly SafeFileHandle? _handle;
     private readonly GZipDecoder _decoder = new();
-    private readonly byte[] _input = new byte[1 << 20];
+    private readonly byte[] _input;
     private long _offset;
     private int _start, _end;
     private bool _done;
 
-    public GzipSource(string path) =>
-        _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
+    public GzipSource(string path)
+    {
+        if (Input.InMemory)
+        {
+            _input = Input.File;   // the whole stream at once; no handle to read more from
+            _end = _input.Length;
+        }
+        else
+        {
+            _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
+            _input = new byte[1 << 20];
+        }
+    }
 
     /// <summary>Fills <paramref name="destination"/> unless the stream ends first; returns the bytes written.</summary>
     public int Read(Span<byte> destination)
@@ -781,7 +796,7 @@ internal sealed class GzipSource : IDisposable
                 if (_start == _end)
                 {
                     _start = 0;
-                    _end = RandomAccess.Read(_handle, _input, _offset);
+                    _end = _handle is null ? 0 : RandomAccess.Read(_handle, _input, _offset);
                     _offset += _end;
                     if (_end == 0)
                     {
@@ -808,13 +823,16 @@ internal sealed class GzipSource : IDisposable
     public void Dispose()
     {
         _decoder.Dispose();
-        _handle.Dispose();
+        _handle?.Dispose();
     }
 #else
     private readonly GZipStream _stream;
 
     public GzipSource(string path) =>
-        _stream = new GZipStream(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan), CompressionMode.Decompress);
+        _stream = new GZipStream(
+            Input.InMemory ? new MemoryStream(Input.File, writable: false)
+                : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan),
+            CompressionMode.Decompress);
 
     public int Read(Span<byte> destination)
     {
