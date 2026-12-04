@@ -52,16 +52,9 @@ public enum SimdJsonError
 /// <summary>Exception thrown by the throwing parse methods.</summary>
 public sealed class SimdJsonException : Exception
 {
-    /// <summary>Creates an exception for the given error code.</summary>
-    public SimdJsonException(SimdJsonError error)
+    /// <summary>Creates an exception for the given error code (only the parser throws this exception).</summary>
+    internal SimdJsonException(SimdJsonError error)
         : base(GetMessage(error))
-    {
-        Error = error;
-    }
-
-    /// <summary>Creates an exception with a custom message.</summary>
-    public SimdJsonException(SimdJsonError error, string message)
-        : base(message)
     {
         Error = error;
     }

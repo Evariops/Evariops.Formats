@@ -1,6 +1,5 @@
 #nullable enable
 const SimdJson.SimdJsonParser.DefaultMaxDepth = 1024 -> int
-const SimdJson.SimdJsonParser.MaxInputLength = 1073741823 -> int
 override SimdJson.SimdJsonElement.ToString() -> string!
 override SimdJson.SimdJsonProperty.ToString() -> string!
 SimdJson.SimdJsonArrayEnumerator
@@ -67,8 +66,6 @@ SimdJson.SimdJsonError.UnescapedChars = 5 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.Utf8Error = 6 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonException
 SimdJson.SimdJsonException.Error.get -> SimdJson.SimdJsonError
-SimdJson.SimdJsonException.SimdJsonException(SimdJson.SimdJsonError error) -> void
-SimdJson.SimdJsonException.SimdJsonException(SimdJson.SimdJsonError error, string! message) -> void
 SimdJson.SimdJsonNumberType
 SimdJson.SimdJsonNumberType.Double = 3 -> SimdJson.SimdJsonNumberType
 SimdJson.SimdJsonNumberType.Int64 = 1 -> SimdJson.SimdJsonNumberType
@@ -82,7 +79,6 @@ SimdJson.SimdJsonObjectEnumerator.MoveNext() -> bool
 SimdJson.SimdJsonObjectEnumerator.Reset() -> void
 SimdJson.SimdJsonObjectEnumerator.SimdJsonObjectEnumerator() -> void
 SimdJson.SimdJsonParser
-SimdJson.SimdJsonParser.Capacity.get -> int
 SimdJson.SimdJsonParser.EnsureCapacity(int maxLength) -> void
 SimdJson.SimdJsonParser.MaxDepth.get -> int
 SimdJson.SimdJsonParser.Parse(System.ReadOnlySpan<byte> utf8Json) -> SimdJson.SimdJsonElement

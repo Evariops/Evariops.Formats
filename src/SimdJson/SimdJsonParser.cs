@@ -23,8 +23,8 @@ public sealed class SimdJsonParser
     /// <summary>Default maximum nesting depth.</summary>
     public const int DefaultMaxDepth = 1024;
 
-    /// <summary>Largest input accepted, in bytes.</summary>
-    public const int MaxInputLength = int.MaxValue / 2;
+    /// <summary>Largest input accepted, in bytes (2^30 - 1). Internal: stated in the docs instead of baked into callers.</summary>
+    internal const int MaxInputLength = int.MaxValue / 2;
 
     private const int StringSlack = 128;  // vector stores past the end of the last string
     private const int TapeSlack = 8;      // one speculative word after a literal, plus margin
@@ -83,9 +83,6 @@ public sealed class SimdJsonParser
     /// <summary>The tape and string buffers of the last parse (tests).</summary>
     internal SimdJsonDocument Document => _document;
 
-    /// <summary>Largest input length the current buffers can handle without growing.</summary>
-    public int Capacity => _capacity;
-
     /// <summary>Whether a kernel can run on the current CPU.</summary>
     internal static bool IsSupported(SimdJsonImplementation implementation) => implementation switch
     {
@@ -99,6 +96,10 @@ public sealed class SimdJsonParser
     /// <summary>
     /// Pre-allocates the buffers for documents up to <paramref name="maxLength"/> bytes, so that parsing them never allocates.
     /// </summary>
+    /// <param name="maxLength">Largest document to parse without allocating, in bytes.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="maxLength"/> is negative or larger than the largest input accepted (2^30 - 1 bytes).
+    /// </exception>
     public void EnsureCapacity(int maxLength)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxLength);
@@ -112,7 +113,7 @@ public sealed class SimdJsonParser
     }
 
     /// <summary>Parses a UTF-8 JSON document.</summary>
-    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="utf8Json">The JSON text, at most 2^30 - 1 bytes (a leading UTF-8 byte order mark is skipped).</param>
     /// <returns>The root value, valid until the next parse on this parser.</returns>
     /// <exception cref="SimdJsonException">The input is not valid JSON.</exception>
     public SimdJsonElement Parse(ReadOnlySpan<byte> utf8Json)
@@ -126,7 +127,7 @@ public sealed class SimdJsonParser
     }
 
     /// <summary>Parses a UTF-8 JSON document without throwing.</summary>
-    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="utf8Json">The JSON text, at most 2^30 - 1 bytes (a leading UTF-8 byte order mark is skipped).</param>
     /// <param name="root">
     /// The root value, valid until the next parse on this parser; <c>default</c> when the parse fails (its
     /// <see cref="SimdJsonElement.ValueKind"/> is <see cref="SimdJsonValueKind.Undefined"/>).
