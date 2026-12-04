@@ -41,6 +41,8 @@ public sealed class SimdJsonParser
     private byte[] _scratch = [];
     private int _capacity;
 
+    // RS0026 (several public overloads with optional parameters): the kernel overload is to become internal.
+#pragma warning disable RS0026
     /// <summary>Creates a parser using the fastest kernel available.</summary>
     /// <param name="maxDepth">Maximum nesting depth of objects and arrays.</param>
     public SimdJsonParser(int maxDepth = DefaultMaxDepth)
@@ -53,6 +55,7 @@ public sealed class SimdJsonParser
     /// <param name="maxDepth">Maximum nesting depth of objects and arrays.</param>
     /// <exception cref="PlatformNotSupportedException">The CPU does not support the requested kernel.</exception>
     public SimdJsonParser(SimdJsonImplementation implementation, int maxDepth = DefaultMaxDepth)
+#pragma warning restore RS0026
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
         if (implementation == SimdJsonImplementation.Auto)
