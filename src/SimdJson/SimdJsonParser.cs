@@ -47,6 +47,7 @@ public sealed class SimdJsonParser
     private uint[] _structurals = [];
     private byte[] _scratch = [];
     private int _capacity;
+    private int _inputVersion; // changes with every input given to the parser: a stream checks that the structurals are still its own
 
     /// <summary>Creates a parser using the fastest kernel available.</summary>
     /// <param name="maxDepth">Maximum nesting depth of objects and arrays.</param>
@@ -144,6 +145,7 @@ public sealed class SimdJsonParser
     {
         root = default;
         _document.Invalidate();
+        _inputVersion++;
 
         if (utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF)
         {
@@ -235,6 +237,140 @@ public sealed class SimdJsonParser
         root = _document.Root;
         return SimdJsonError.None;
     }
+
+    /// <summary>
+    /// Parses a sequence of UTF-8 JSON documents separated by whitespace, or by nothing: newline-delimited JSON
+    /// (NDJSON, JSON Lines) and concatenated JSON. Enumerate the result with <c>foreach</c>.
+    /// </summary>
+    /// <param name="utf8Json">The documents, at most 2^30 - 1 bytes in all (a leading UTF-8 byte order mark is skipped).</param>
+    /// <returns>
+    /// The documents, parsed one at a time as the stream advances. Each is valid until the next one, or the next parse on
+    /// this parser.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// Faster than parsing the documents one by one when they are small (JSONBench-like lines of 160 bytes: 20%): the
+    /// structural characters of the whole input are found in one pass (stage 1), and the strings near the end of a
+    /// document are copied a vector at a time, the following documents being there to read past it.
+    /// </para>
+    /// <para>
+    /// The documents are validated as <see cref="Parse(ReadOnlySpan{byte})"/> validates one, except that a newline
+    /// between two tokens of a document is whitespace like any other: a document may span lines. Stage 1 checks the
+    /// whole input at once: invalid UTF-8, an unescaped control character in a string or an unclosed string anywhere is
+    /// reported before the first document. The stream ends at the first invalid document.
+    /// </para>
+    /// <para>
+    /// The stream reads the input and this parser's buffers: parsing anything else with this parser ends it
+    /// (<see cref="SimdJsonDocumentStream.MoveNext"/> then throws <see cref="InvalidOperationException"/>).
+    /// </para>
+    /// </remarks>
+    public SimdJsonDocumentStream ParseMany(ReadOnlySpan<byte> utf8Json)
+    {
+        _document.Invalidate();
+        int version = ++_inputVersion;
+
+        if (utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF)
+        {
+            utf8Json = utf8Json.Slice(3);
+        }
+
+        int len = utf8Json.Length;
+        if (len == 0)
+        {
+            return new SimdJsonDocumentStream(this, utf8Json, version, 0, 0, SimdJsonError.None);
+        }
+        if (len > MaxInputLength)
+        {
+            return new SimdJsonDocumentStream(this, utf8Json, version, 0, 0, SimdJsonError.InputTooLarge);
+        }
+        if (len > _capacity)
+        {
+            Grow(len, exact: false);
+        }
+
+        int n;
+        SimdJsonError error = _implementation switch
+        {
+            SimdJsonImplementation.Avx512 => Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n),
+            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n),
+            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier>(utf8Json, _structurals, out n),
+            _ => Stage1.Run<ScalarClassifier>(utf8Json, _structurals, out n),
+        };
+        if (error != SimdJsonError.None)
+        {
+            // Whitespace only: no documents.
+            return new SimdJsonDocumentStream(this, utf8Json, version, 0, 0, error == SimdJsonError.Empty ? SimdJsonError.None : error);
+        }
+
+        // One document at a time on the tape: the bound of the whole input covers each of them (see TryParse).
+        _document.EnsureTape((int)Math.Min((long)len + 3, 2L * n + 2) + TapeSlack, exact: false);
+
+        // Containers are built with the structurals up to the last closing bracket: what keeps the tape builder's reads
+        // in range (see TapeBuilder.Build). Only scalars and incomplete containers can follow it.
+        uint[] idx = _structurals;
+        int bound = n;
+        while (bound > 0 && (utf8Json[(int)idx[bound - 1]] | 0x20) != (byte)'}')
+        {
+            bound--; // ']' | 0x20 == '}'
+        }
+        return new SimdJsonDocumentStream(this, utf8Json, version, n, bound, SimdJsonError.None);
+    }
+
+    /// <summary>
+    /// Parses the document of a stream that starts at structural <paramref name="next"/>, and moves
+    /// <paramref name="next"/> past it.
+    /// </summary>
+    internal SimdJsonError ParseNext(ReadOnlySpan<byte> utf8Json, int version, ref int next, int count, int bound, out SimdJsonElement document)
+    {
+        if (version != _inputVersion)
+        {
+            ThrowStreamReplaced();
+        }
+        document = default;
+        _document.Invalidate();
+
+        uint[] idx = _structurals;
+        int start = next;
+        int tapeLength;
+        SimdJsonError error;
+        byte first = utf8Json[(int)idx[start]];
+        if (first == (byte)'{' || first == (byte)'[')
+        {
+            if (start >= bound)
+            {
+                return SimdJsonError.IncompleteArrayOrObject; // no closing bracket after it
+            }
+            error = TapeBuilder.BuildNext(utf8Json, idx, start, bound, _document.Tape, _document.Strings, _maxDepth, out tapeLength, out next);
+        }
+        else
+        {
+            // A scalar, or a misplaced ',', ':', '}' or ']': a document of one structural, read up to the next one.
+            int end = start + 1 < count ? (int)idx[start + 1] : utf8Json.Length;
+            int needed = end - (int)idx[start] + 64;
+            if (_scratch.Length < needed)
+            {
+                _scratch = new byte[Math.Max(needed, 256)];
+            }
+            error = TapeBuilder.BuildScalarDocument(utf8Json.Slice(0, end), idx.AsSpan(start, 1), _document.Tape, _document.Strings, _scratch, out tapeLength);
+            next = start + 1;
+        }
+        if (error != SimdJsonError.None)
+        {
+            return error;
+        }
+
+        _document.SetParsed(tapeLength);
+        document = _document.Root;
+        return SimdJsonError.None;
+    }
+
+    /// <summary>The input offset of structural <paramref name="k"/> of the current input.</summary>
+    internal int StructuralOffset(int k) => (int)_structurals[k];
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowStreamReplaced() =>
+        throw new InvalidOperationException("The parser has parsed another input since this stream was created.");
 
     /// <summary>
     /// Whether numbers are dense enough for <see cref="NumberBatch"/>: at least one structural in six in three samples

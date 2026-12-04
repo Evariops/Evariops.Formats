@@ -127,3 +127,11 @@ SimdJson.SimdJsonValueKind.Object = 1 -> SimdJson.SimdJsonValueKind
 SimdJson.SimdJsonValueKind.String = 3 -> SimdJson.SimdJsonValueKind
 SimdJson.SimdJsonValueKind.True = 5 -> SimdJson.SimdJsonValueKind
 SimdJson.SimdJsonValueKind.Undefined = 0 -> SimdJson.SimdJsonValueKind
+SimdJson.SimdJsonDocumentStream
+SimdJson.SimdJsonDocumentStream.Current.get -> SimdJson.SimdJsonElement
+SimdJson.SimdJsonDocumentStream.CurrentOffset.get -> int
+SimdJson.SimdJsonDocumentStream.GetEnumerator() -> SimdJson.SimdJsonDocumentStream
+SimdJson.SimdJsonDocumentStream.MoveNext() -> bool
+SimdJson.SimdJsonDocumentStream.SimdJsonDocumentStream() -> void
+SimdJson.SimdJsonDocumentStream.TryMoveNext(out SimdJson.SimdJsonError error) -> bool
+SimdJson.SimdJsonParser.ParseMany(System.ReadOnlySpan<byte> utf8Json) -> SimdJson.SimdJsonDocumentStream

@@ -52,6 +52,12 @@ while (reader.Read())
     }
 }
 
+// Many documents in one input (NDJSON, JSON Lines, concatenated JSON): stage 1 runs once over all of them.
+foreach (SimdJsonElement document in parser.ParseMany(utf8Lines))
+{
+    long score = document["score"u8].GetInt64();   // valid until the next document
+}
+
 // Without exceptions:
 SimdJsonError error = parser.TryParse(utf8Bytes, out SimdJsonElement parsed);
 if (error != SimdJsonError.None)
@@ -62,7 +68,7 @@ if (error != SimdJsonError.None)
 
 ### Lifetime rules
 
-- The root element returned by `Parse` reads the parser's buffers, which **the next parse overwrites**, successful or not. A `SimdJsonElement` (16 bytes: buffers, index, generation), an enumerator or a `SimdJsonReader` from an earlier parse throws `InvalidOperationException`.
+- The root element returned by `Parse` reads the parser's buffers, which **the next parse overwrites**, successful or not (with `ParseMany`, the next document). A `SimdJsonElement` (16 bytes: buffers, index, generation), an enumerator or a `SimdJsonReader` from an earlier parse throws `InvalidOperationException`.
 - Returned `ReadOnlySpan<byte>` values (strings, property names) point into the parser's buffers: copy them if you need them after the next parse.
 - A parser is not thread-safe: use one parser per thread.
 
@@ -70,12 +76,13 @@ if (error != SimdJsonError.None)
 
 | Type | Role |
 |---|---|
-| `SimdJsonParser` | `Parse` / `TryParse(ReadOnlySpan<byte>)`, which return the root `SimdJsonElement`, `EnsureCapacity`, `MaxDepth` (1024 by default). |
+| `SimdJsonParser` | `Parse` / `TryParse(ReadOnlySpan<byte>)`, which return the root `SimdJsonElement`, `ParseMany(ReadOnlySpan<byte>)`, `EnsureCapacity`, `MaxDepth` (1024 by default). |
+| `SimdJsonDocumentStream` | The documents of `ParseMany`, a `ref struct` enumerated with `foreach`: `MoveNext` (throws `SimdJsonException` at the first invalid document), `TryMoveNext(out SimdJsonError)`, `Current`, `CurrentOffset` (where the current, or invalid, document starts). |
 | `SimdJsonElement` | `ValueKind`, `NumberType`, `Get/TryGet{Boolean, Int32, Int64, UInt64, Double}`, `GetUtf8String`, `TryCopyString(Span<char>)`, `ValueEquals(ReadOnlySpan<byte>/<char>)`, `[int]`, `[ReadOnlySpan<byte>]` and `[ReadOnlySpan<char>]` indexers, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo(IBufferWriter<byte>)`, `ToJsonString`. |
 | `SimdJsonProperty` | `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator` / `SimdJsonObjectEnumerator` | Struct enumerators (`foreach` without allocation), LINQ-compatible through `IEnumerable<T>`. |
 | `SimdJsonReader` | Forward-only `ref struct` reader: `Read`, `TokenType` (`SimdJsonTokenType`), `Skip`, `GetUtf8String`, `ValueEquals`, `GetDouble`, `Get/TryGet{Int64, UInt64}`, `GetBoolean`, `NumberType`, `GetElement`. |
-| `SimdJsonError` / `SimdJsonException` | Error code returned by `TryParse`; exception thrown by `Parse`, which carries the code in `Error`. |
+| `SimdJsonError` / `SimdJsonException` | Error code returned by `TryParse` and `TryMoveNext`; exception thrown by `Parse` and `MoveNext`, which carries the code in `Error`. |
 
 Everything else is internal. The public API is listed in `src/SimdJson/PublicAPI.*.txt`, and the build fails when it changes without them.
 
@@ -86,6 +93,7 @@ Only the methods that return a `string` allocate (`GetString`, `Name`, `ToJsonSt
 - Strict JSON (RFC 8259). UTF-8 is fully validated. A leading UTF-8 BOM is skipped.
 - Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, and anything beyond as `Double`. `-0` is the integer 0. Out-of-range floats (`1e400`) are rejected (`InvalidNumber`), as in simdjson.
 - Lone surrogates such as `\uD800` are rejected (`InvalidEscape`).
+- `ParseMany` reads documents separated by whitespace or by nothing (`{"a":1}{"b":2}`, `1 2`); a document may span lines. Each document is validated as by `Parse`, but stage 1 checks the whole input first: invalid UTF-8, a control character in a string or an unclosed string anywhere fails the stream before its first document. The stream ends at the first invalid document, and `CurrentOffset` tells where that document starts, so that a caller can skip its line and parse the rest.
 
 ## Architecture
 
