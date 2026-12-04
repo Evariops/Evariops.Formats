@@ -257,6 +257,52 @@ To reproduce the BenchmarkDotNet table on a quiet machine:
 dotnet run -c Release -f net10.0 --project bench/SimdJson.Benchmarks -- --filter "*ParseBenchmarks*" "*ParseAndReadBenchmarks*" --job short
 ```
 
+### JSONBench load: one billion documents
+
+[JSONBench](https://github.com/ClickHouse/ClickBench/tree/main/json) loads the Bluesky dataset (newline-delimited JSON
+events, ~480 bytes each, in 1,000 gzip files of one million documents) into each database, then runs five analytical
+queries. A parser runs no queries: `bench/SimdJson.JsonBench` measures the load step only. It reads the first N files,
+decompresses them, splits them into lines and parses every document (strict JSON, UTF-8 validated, root must be an
+object), on every logical processor. It stores nothing: the result is the number of valid documents.
+
+```
+tools/download-bluesky.sh 1000                                     # 1,000 files, 134 GB, into .data/bluesky
+dotnet run -c Release -f net11.0 --project bench/SimdJson.JsonBench -- 1000               # 1 billion documents
+dotnet run -c Release -f net11.0 --project bench/SimdJson.JsonBench -- 1000 --crosscheck  # also validate with System.Text.Json
+```
+
+Each thread claims a file, decompresses it in 4 MiB chunks and parses the complete lines of each chunk while they are in
+its cache. Threads with no file left parse the chunks that the others hand over, so one file or the last files of a
+load still use every core. On .NET 11 the files are decompressed with `GZipDecoder` (span API, 1 MiB reads), 15% to 20%
+faster than `GZipStream`.
+
+AMD Ryzen 9 7950X (16 cores, 32 threads), 64 GB, Samsung 9100 PRO, Windows 11, .NET 11.0.0: wall time of the
+process (runtime start included), median of 3 runs. The published results come from the JSONBench dashboard
+(m6i.8xlarge: 32 vCPUs on 16 Ice Lake cores, 128 GB, gp3 disks; ClickHouse 26.12, 2026-11-30; DataFusion, the fastest
+loader there, 2026-11-25):
+
+| Documents | Loaded | SimdJson | ClickHouse (published) | DataFusion (published) |
+|---|---:|---:|---:|---:|
+| 1 million | 1,000,000 | **0.58 s** | 5.27 s | 2.9 s |
+| 10 million | 9,999,994 | **0.81 s** | 54.4 s | 3.4 s |
+| 100 million | 99,999,968 | **3.96 s** | 540 s | 28.7 s |
+| 1 billion | 999,999,241 | **42.8 s** | 5,868 s | 223 s |
+
+- The comparison is not like for like. The machines differ (a 7950X core is faster than an Ice Lake core; local NVMe
+  against network disks), and the databases do more: ClickHouse builds a sorted, compressed table of 196 GB and syncs
+  it to disk, DataFusion writes zstd Parquet. SimdJson does the parser's share of a load: decompression and full
+  parsing (the tape of every document is built).
+- Decompression dominates: decompressing the billion documents without parsing them takes 40.0 s. Parsing 482 GB of
+  JSON adds 2.7 s to that (6%). One core parses these documents at about 2.8 GB/s (170 ns per document, `ndjson`
+  mode of the benchmark program).
+- 1 billion documents read 134 GB, more than the page cache can hold: those runs read the disk. The first run at
+  100 million, just after them, also reads the disk: 4.70 s.
+- .NET 10 (`GZipStream`, one run each): 0.67 s, 0.98 s, 5.16 s and 43.5 s.
+- Loaded documents: the other 759 lines are broken in the dataset (documents of more than 64 KiB split over two lines,
+  nesting deeper than 1,024 levels, invalid UTF-8). The systems disagree on a few of them: ClickHouse loads 999,999,258
+  documents, DataFusion 999,999,245. `--crosscheck` validates every line with System.Text.Json as well
+  (`Utf8JsonReader`, same maximum depth): it accepts and rejects the same lines, all one billion of them.
+
 ## Known limitations
 
 - **ARM64 not tested on hardware**: the AdvSimd paths (table lookup, movemask through pairwise additions, PMULL, `ExtractVector128`) are written but have only run on x64. On x64, the 128-bit kernel is tested through SSSE3. SIMD digit parsing is x86-only (SWAR fallback elsewhere).
