@@ -18,7 +18,7 @@ public class NumberTests
         if (!double.IsFinite(expected))
         {
             // Out of the double range: rejected, like simdjson (the BCL returns infinity).
-            Assert.Equal(SimdJsonError.NumberError, parser.TryParse(Encoding.ASCII.GetBytes("[" + number + "]"), out _));
+            Assert.Equal(SimdJsonError.InvalidNumber, parser.TryParse(Encoding.ASCII.GetBytes("[" + number + "]"), out _));
             return;
         }
         double actual = ParseDouble(parser, number);
@@ -403,7 +403,7 @@ public class NumberTests
             string json = RandomDocument(rng, count, r => i++ == bad ? invalid : r.Next(3) switch { 0 => "1.25", 1 => "-17", _ => "3.14159" });
             foreach (SimdJsonImplementation kernel in Kernels.Supported)
             {
-                Assert.Equal(SimdJsonError.NumberError, new SimdJsonParser(kernel).TryParse(Encoding.ASCII.GetBytes(json), out _));
+                Assert.Equal(SimdJsonError.InvalidNumber, new SimdJsonParser(kernel).TryParse(Encoding.ASCII.GetBytes(json), out _));
             }
         }
     }

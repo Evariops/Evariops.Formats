@@ -100,7 +100,7 @@ internal static class TapeBuilder
         }
         if (c != (byte)'[' || last != (byte)']')
         {
-            return c == (byte)'[' ? SimdJsonError.IncompleteArrayOrObject : SimdJsonError.TapeError;
+            return c == (byte)'[' ? SimdJsonError.IncompleteArrayOrObject : SimdJsonError.InvalidStructure;
         }
         goto ArrayBegin;
 
@@ -109,7 +109,7 @@ internal static class TapeBuilder
         {
             if (tape[0] >= (uint)maxDepth)
             {
-                return SimdJsonError.DepthError;
+                return SimdJsonError.DepthExceeded;
             }
             tape[0]++;
         }
@@ -117,7 +117,7 @@ internal static class TapeBuilder
         {
             if (depth >= maxDepth)
             {
-                return SimdJsonError.DepthError;
+                return SimdJsonError.DepthExceeded;
             }
             depth++;
         }
@@ -134,14 +134,14 @@ internal static class TapeBuilder
         {
             goto ObjectEnd;
         }
-        return SimdJsonError.TapeError;
+        return SimdJsonError.InvalidStructure;
 
     ObjectKey:
         {
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.StringError;
+                return SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -159,7 +159,7 @@ internal static class TapeBuilder
         pair = new ReadOnlySpan<uint>(idx, pos, 2);
         if (buf[(int)pair[0]] != (byte)':')
         {
-            return SimdJsonError.TapeError;
+            return SimdJsonError.InvalidStructure;
         }
         at = (int)pair[1];
         pos += 2;
@@ -174,7 +174,7 @@ internal static class TapeBuilder
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.StringError;
+                return SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -201,14 +201,14 @@ internal static class TapeBuilder
             pos += 2;
             if (buf[at] != (byte)'"')
             {
-                return SimdJsonError.TapeError;
+                return SimdJsonError.InvalidStructure;
             }
             goto ObjectKey;
         }
         pos++;
         if (c != (byte)'}')
         {
-            return SimdJsonError.TapeError;
+            return SimdJsonError.InvalidStructure;
         }
         goto ObjectEnd;
 
@@ -218,7 +218,7 @@ internal static class TapeBuilder
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.StringError;
+                return SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -281,7 +281,7 @@ internal static class TapeBuilder
         pos++;
         if (c != (byte)']')
         {
-            return SimdJsonError.TapeError;
+            return SimdJsonError.InvalidStructure;
         }
         goto ArrayEnd;
 
@@ -301,7 +301,7 @@ internal static class TapeBuilder
         {
             if (tape[0] >= (uint)maxDepth)
             {
-                return SimdJsonError.DepthError;
+                return SimdJsonError.DepthExceeded;
             }
             tape[0]++;
         }
@@ -309,7 +309,7 @@ internal static class TapeBuilder
         {
             if (depth >= maxDepth)
             {
-                return SimdJsonError.DepthError;
+                return SimdJsonError.DepthExceeded;
             }
             depth++;
         }
@@ -424,14 +424,14 @@ internal static class TapeBuilder
         }
         if (c != (byte)'[' || last != (byte)']')
         {
-            return c == (byte)'[' ? SimdJsonError.IncompleteArrayOrObject : SimdJsonError.TapeError;
+            return c == (byte)'[' ? SimdJsonError.IncompleteArrayOrObject : SimdJsonError.InvalidStructure;
         }
         goto ArrayBegin;
 
     ObjectBegin:
         if (depth >= maxDepth)
         {
-            return SimdJsonError.DepthError;
+            return SimdJsonError.DepthExceeded;
         }
         depth++;
         tape[tp] = frame; // parent frame, restored when this object closes
@@ -447,14 +447,14 @@ internal static class TapeBuilder
         {
             goto ObjectEnd;
         }
-        return SimdJsonError.TapeError;
+        return SimdJsonError.InvalidStructure;
 
     ObjectKey:
         {
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.StringError;
+                return SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -472,7 +472,7 @@ internal static class TapeBuilder
         pair = new ReadOnlySpan<uint>(idx, pos, 2);
         if (buf[(int)pair[0]] != (byte)':')
         {
-            return SimdJsonError.TapeError;
+            return SimdJsonError.InvalidStructure;
         }
         at = (int)pair[1];
         pos += 2;
@@ -487,7 +487,7 @@ internal static class TapeBuilder
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.StringError;
+                return SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -514,14 +514,14 @@ internal static class TapeBuilder
             pos += 2;
             if (buf[at] != (byte)'"')
             {
-                return SimdJsonError.TapeError;
+                return SimdJsonError.InvalidStructure;
             }
             goto ObjectKey;
         }
         pos++;
         if (c != (byte)'}')
         {
-            return SimdJsonError.TapeError;
+            return SimdJsonError.InvalidStructure;
         }
         goto ObjectEnd;
 
@@ -531,7 +531,7 @@ internal static class TapeBuilder
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.StringError;
+                return SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -585,7 +585,7 @@ internal static class TapeBuilder
         pos++;
         if (c != (byte)']')
         {
-            return SimdJsonError.TapeError;
+            return SimdJsonError.InvalidStructure;
         }
         goto ArrayEnd;
 
@@ -603,7 +603,7 @@ internal static class TapeBuilder
     ArrayBegin:
         if (depth >= maxDepth)
         {
-            return SimdJsonError.DepthError;
+            return SimdJsonError.DepthExceeded;
         }
         depth++;
         tape[tp] = frame; // parent frame, restored when this array closes
@@ -678,7 +678,7 @@ internal static class TapeBuilder
                     pos++;
                     if (c != (byte)']')
                     {
-                        return SimdJsonError.TapeError;
+                        return SimdJsonError.InvalidStructure;
                     }
                     tape[0] = (uint)slot;
                     goto ArrayEnd;
@@ -723,7 +723,7 @@ internal static class TapeBuilder
             int end = StringParser.ParseGeneral(scratch, 1, strings, 0);
             if (end < 0)
             {
-                return SimdJsonError.StringError;
+                return SimdJsonError.InvalidEscape;
             }
             tape[1] = (uint)end < TapeType.LongString
                 ? TapeType.Make(TapeType.String, (ulong)(uint)end << TapeType.StringLengthShift)
@@ -794,22 +794,22 @@ internal static class TapeBuilder
                 return buf.Length - p >= 5
                     && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p, 4)) == TrueLiteral
                     && CharTables.IsStructuralOrWhitespace(buf[p + 4])
-                    ? SimdJsonError.None : SimdJsonError.TrueAtomError;
+                    ? SimdJsonError.None : SimdJsonError.InvalidLiteral;
             case (byte)'f':
                 word = TapeType.Make(TapeType.False, 0);
                 return buf.Length - p >= 6
                     && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p + 1, 4)) == AlseLiteral
                     && CharTables.IsStructuralOrWhitespace(buf[p + 5])
-                    ? SimdJsonError.None : SimdJsonError.FalseAtomError;
+                    ? SimdJsonError.None : SimdJsonError.InvalidLiteral;
             case (byte)'n':
                 word = TapeType.Make(TapeType.Null, 0);
                 return buf.Length - p >= 5
                     && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p, 4)) == NullLiteral
                     && CharTables.IsStructuralOrWhitespace(buf[p + 4])
-                    ? SimdJsonError.None : SimdJsonError.NullAtomError;
+                    ? SimdJsonError.None : SimdJsonError.InvalidLiteral;
             default:
                 word = 0;
-                return SimdJsonError.TapeError;
+                return SimdJsonError.InvalidStructure;
         }
     }
 }

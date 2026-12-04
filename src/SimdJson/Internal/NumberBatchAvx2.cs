@@ -48,7 +48,7 @@ internal static class NumberBatchAvx2
     /// Parses the numbers recorded by <see cref="TapeBuilder.BuildDeferred"/>: <paramref name="records"/> holds one pair
     /// per number, in document order: its tape position, then its input offset. Writes their type and value words.
     /// </summary>
-    /// <returns><see cref="SimdJsonError.None"/>, or <see cref="SimdJsonError.NumberError"/> when one of them is invalid.</returns>
+    /// <returns><see cref="SimdJsonError.None"/>, or <see cref="SimdJsonError.InvalidNumber"/> when one of them is invalid.</returns>
     public static SimdJsonError Parse(ReadOnlySpan<byte> buf, ReadOnlySpan<uint> records, ulong[] tape)
     {
         int n = records.Length / 2;
@@ -58,7 +58,7 @@ internal static class NumberBatchAvx2
             k = ParseBatches(buf, records, tape);
             if (k < 0)
             {
-                return SimdJsonError.NumberError;
+                return SimdJsonError.InvalidNumber;
             }
         }
         for (; k < n; k++)
@@ -66,7 +66,7 @@ internal static class NumberBatchAvx2
             ReadOnlySpan<uint> record = records.Slice(2 * k, 2);
             if (!NumberBatch.ParseOne(buf, (int)record[1], tape, (int)record[0]))
             {
-                return SimdJsonError.NumberError;
+                return SimdJsonError.InvalidNumber;
             }
         }
         return SimdJsonError.None;

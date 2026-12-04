@@ -65,34 +65,34 @@ public class ParserTests
     [InlineData("[1,2", SimdJsonError.IncompleteArrayOrObject)]
     [InlineData("[[1]", SimdJsonError.IncompleteArrayOrObject)]
     [InlineData("{\"a\":{}", SimdJsonError.IncompleteArrayOrObject)]
-    [InlineData("{\"a\" 1}", SimdJsonError.TapeError)]
-    [InlineData("{1:1}", SimdJsonError.TapeError)]
-    [InlineData("[1,]", SimdJsonError.TapeError)]
-    [InlineData("[1 2]", SimdJsonError.TapeError)]
+    [InlineData("{\"a\" 1}", SimdJsonError.InvalidStructure)]
+    [InlineData("{1:1}", SimdJsonError.InvalidStructure)]
+    [InlineData("[1,]", SimdJsonError.InvalidStructure)]
+    [InlineData("[1 2]", SimdJsonError.InvalidStructure)]
     [InlineData("{} {}", SimdJsonError.TrailingContent)]
     [InlineData("1 2", SimdJsonError.TrailingContent)]
     [InlineData("\"abc", SimdJsonError.UnclosedString)]
-    [InlineData("[\"a\tb\"]", SimdJsonError.UnescapedChars)]
-    [InlineData("[\"\\x\"]", SimdJsonError.StringError)]
-    [InlineData("[\"\\ud800\"]", SimdJsonError.StringError)]
-    [InlineData("[\"\\udc00\"]", SimdJsonError.StringError)]
-    [InlineData("[\"\\u12\"]", SimdJsonError.StringError)]
-    [InlineData("[tru]", SimdJsonError.TrueAtomError)]
-    [InlineData("[truex]", SimdJsonError.TrueAtomError)]
-    [InlineData("[fals]", SimdJsonError.FalseAtomError)]
-    [InlineData("[nul]", SimdJsonError.NullAtomError)]
-    [InlineData("[01]", SimdJsonError.NumberError)]
-    [InlineData("[1.]", SimdJsonError.NumberError)]
-    [InlineData("[1e]", SimdJsonError.NumberError)]
-    [InlineData("[-]", SimdJsonError.NumberError)]
-    [InlineData("[1e400]", SimdJsonError.NumberError)]
-    [InlineData("[1x]", SimdJsonError.NumberError)]
-    [InlineData("[01,]", SimdJsonError.NumberError)] // the invalid number comes before the misplaced comma
-    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 01, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]", SimdJsonError.NumberError)]
-    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1x, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, {]", SimdJsonError.NumberError)]
-    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, {]", SimdJsonError.TapeError)]
-    [InlineData("tru", SimdJsonError.TrueAtomError)]
-    [InlineData("12a", SimdJsonError.NumberError)]
+    [InlineData("[\"a\tb\"]", SimdJsonError.UnescapedControlCharacter)]
+    [InlineData("[\"\\x\"]", SimdJsonError.InvalidEscape)]
+    [InlineData("[\"\\ud800\"]", SimdJsonError.InvalidEscape)]
+    [InlineData("[\"\\udc00\"]", SimdJsonError.InvalidEscape)]
+    [InlineData("[\"\\u12\"]", SimdJsonError.InvalidEscape)]
+    [InlineData("[tru]", SimdJsonError.InvalidLiteral)]
+    [InlineData("[truex]", SimdJsonError.InvalidLiteral)]
+    [InlineData("[fals]", SimdJsonError.InvalidLiteral)]
+    [InlineData("[nul]", SimdJsonError.InvalidLiteral)]
+    [InlineData("[01]", SimdJsonError.InvalidNumber)]
+    [InlineData("[1.]", SimdJsonError.InvalidNumber)]
+    [InlineData("[1e]", SimdJsonError.InvalidNumber)]
+    [InlineData("[-]", SimdJsonError.InvalidNumber)]
+    [InlineData("[1e400]", SimdJsonError.InvalidNumber)]
+    [InlineData("[1x]", SimdJsonError.InvalidNumber)]
+    [InlineData("[01,]", SimdJsonError.InvalidNumber)] // the invalid number comes before the misplaced comma
+    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 01, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]", SimdJsonError.InvalidNumber)]
+    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1x, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, {]", SimdJsonError.InvalidNumber)]
+    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, {]", SimdJsonError.InvalidStructure)]
+    [InlineData("tru", SimdJsonError.InvalidLiteral)]
+    [InlineData("12a", SimdJsonError.InvalidNumber)]
     public void Reports_errors(string json, SimdJsonError expected)
     {
         foreach (SimdJsonImplementation kernel in Kernels.Supported)
@@ -122,7 +122,7 @@ public class ParserTests
             var parser = new SimdJsonParser(kernel);
             foreach (byte[] input in inputs)
             {
-                Assert.Equal(SimdJsonError.Utf8Error, parser.TryParse(input, out _));
+                Assert.Equal(SimdJsonError.InvalidUtf8, parser.TryParse(input, out _));
             }
         }
     }
@@ -139,13 +139,13 @@ public class ParserTests
     {
         var parser = new SimdJsonParser(maxDepth: 4);
         Assert.Equal(SimdJsonError.None, parser.TryParse("[[[[1]]]]"u8, out _));
-        Assert.Equal(SimdJsonError.DepthError, parser.TryParse("[[[[[1]]]]]"u8, out _));
+        Assert.Equal(SimdJsonError.DepthExceeded, parser.TryParse("[[[[[1]]]]]"u8, out _));
 
         var deep = new SimdJsonParser();
         string nested = new string('[', 1024) + new string(']', 1024);
         Assert.Equal(SimdJsonError.None, deep.TryParse(Encoding.ASCII.GetBytes(nested), out _));
         nested = new string('[', 1025) + new string(']', 1025);
-        Assert.Equal(SimdJsonError.DepthError, deep.TryParse(Encoding.ASCII.GetBytes(nested), out _));
+        Assert.Equal(SimdJsonError.DepthExceeded, deep.TryParse(Encoding.ASCII.GetBytes(nested), out _));
     }
 
     [Fact]

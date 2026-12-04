@@ -150,7 +150,7 @@ public sealed class SimdJsonParser
         }
         if (len > MaxInputLength)
         {
-            return SimdJsonError.Capacity;
+            return SimdJsonError.InputTooLarge;
         }
         if (len > _capacity)
         {

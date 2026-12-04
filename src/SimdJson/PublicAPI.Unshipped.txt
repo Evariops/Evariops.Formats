@@ -49,21 +49,19 @@ SimdJson.SimdJsonElement.ValueEquals(System.ReadOnlySpan<char> text) -> bool
 SimdJson.SimdJsonElement.ValueKind.get -> SimdJson.SimdJsonValueKind
 SimdJson.SimdJsonElement.WriteTo(System.Buffers.IBufferWriter<byte>! writer) -> void
 SimdJson.SimdJsonError
-SimdJson.SimdJsonError.Capacity = 2 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.DepthError = 3 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.DepthExceeded = 3 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.Empty = 1 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.FalseAtomError = 10 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.IncompleteArrayOrObject = 14 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.IncompleteArrayOrObject = 12 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.InputTooLarge = 2 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.InvalidEscape = 8 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.InvalidLiteral = 9 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.InvalidNumber = 10 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.InvalidStructure = 7 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.InvalidUtf8 = 6 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.None = 0 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.NullAtomError = 11 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.NumberError = 12 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.StringError = 8 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.TapeError = 7 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.TrailingContent = 13 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.TrueAtomError = 9 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.TrailingContent = 11 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.UnclosedString = 4 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.UnescapedChars = 5 -> SimdJson.SimdJsonError
-SimdJson.SimdJsonError.Utf8Error = 6 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.UnescapedControlCharacter = 5 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonException
 SimdJson.SimdJsonException.Error.get -> SimdJson.SimdJsonError
 SimdJson.SimdJsonNumberType

@@ -56,7 +56,7 @@ while (reader.Read())
 SimdJsonError error = parser.TryParse(utf8Bytes, out SimdJsonElement parsed);
 if (error != SimdJsonError.None)
 {
-    Console.WriteLine(error);   // e.g. SimdJsonError.Utf8Error; parsed is default (ValueKind Undefined)
+    Console.WriteLine(error);   // e.g. SimdJsonError.InvalidUtf8; parsed is default (ValueKind Undefined)
 }
 ```
 
@@ -81,8 +81,8 @@ Only the methods that return a `string` allocate (`GetString`, `Name`, `ToJsonSt
 ### Semantics
 
 - Strict JSON (RFC 8259). UTF-8 is fully validated. A leading UTF-8 BOM is skipped.
-- Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, and anything beyond as `Double`. `-0` is the integer 0. Out-of-range floats (`1e400`) are rejected (`NumberError`), as in simdjson.
-- Lone surrogates such as `\uD800` are rejected (`StringError`).
+- Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, and anything beyond as `Double`. `-0` is the integer 0. Out-of-range floats (`1e400`) are rejected (`InvalidNumber`), as in simdjson.
+- Lone surrogates such as `\uD800` are rejected (`InvalidEscape`).
 
 ## Architecture
 

@@ -156,11 +156,11 @@ internal static class Stage1
 
         if (classifier.HasUtf8Error())
         {
-            return SimdJsonError.Utf8Error;
+            return SimdJsonError.InvalidUtf8;
         }
         if (scanner.UnescapedError != 0)
         {
-            return SimdJsonError.UnescapedChars;
+            return SimdJsonError.UnescapedControlCharacter;
         }
         if (scanner.EndsInsideString)
         {

@@ -51,7 +51,7 @@ internal static partial class NumberParser
     /// Parses the number starting at <c>buf[src]</c> into two tape words.
     /// The caller guarantees that a byte that cannot belong to a number exists before the end of <paramref name="buf"/>.
     /// </summary>
-    /// <returns><see cref="SimdJsonError.None"/> or <see cref="SimdJsonError.NumberError"/>.</returns>
+    /// <returns><see cref="SimdJsonError.None"/> or <see cref="SimdJsonError.InvalidNumber"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static SimdJsonError Parse(ReadOnlySpan<byte> buf, int src, out ulong typeWord, out ulong value)
     {
@@ -70,7 +70,7 @@ internal static partial class NumberParser
         if (digitCount == 0 || (buf[startDigits] == (byte)'0' && digitCount > 1))
         {
             typeWord = value = 0;
-            return SimdJsonError.NumberError;
+            return SimdJsonError.InvalidNumber;
         }
 
         long exponent = 0;
@@ -86,7 +86,7 @@ internal static partial class NumberParser
             if (exponent == 0)
             {
                 typeWord = value = 0;
-                return SimdJsonError.NumberError;
+                return SimdJsonError.InvalidNumber;
             }
             digitCount = p - startDigits;
             next = buf[p];
@@ -99,7 +99,7 @@ internal static partial class NumberParser
             if (p < 0)
             {
                 typeWord = value = 0;
-                return SimdJsonError.NumberError;
+                return SimdJsonError.InvalidNumber;
             }
             next = buf[p];
         }
@@ -107,7 +107,7 @@ internal static partial class NumberParser
         if (!CharTables.IsStructuralOrWhitespace(next))
         {
             typeWord = value = 0;
-            return SimdJsonError.NumberError;
+            return SimdJsonError.InvalidNumber;
         }
 
         ulong bits;
@@ -124,7 +124,7 @@ internal static partial class NumberParser
                 bits = FloatSlow(buf, src);
             }
             value = bits;
-            return bits != NeedsFallback ? SimdJsonError.None : SimdJsonError.NumberError;
+            return bits != NeedsFallback ? SimdJsonError.None : SimdJsonError.InvalidNumber;
         }
 
         // Integers. The longest negative int64 has 19 digits, the longest uint64 has 20 (and starts with 1).
@@ -138,7 +138,7 @@ internal static partial class NumberParser
                 typeWord = TapeType.Make(TapeType.Double, 0);
                 bits = IntegerSlow(buf, src);
                 value = bits;
-                return bits != NeedsFallback ? SimdJsonError.None : SimdJsonError.NumberError;
+                return bits != NeedsFallback ? SimdJsonError.None : SimdJsonError.InvalidNumber;
             }
         }
 

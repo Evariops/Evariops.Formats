@@ -198,7 +198,7 @@ public class ConformanceTests
                     _ => Stage1.Run(new ScalarClassifier(true), input, actual, out count),
                 };
                 // The alphabet contains "é" split arbitrarily, so UTF-8 errors are expected; compare the rest.
-                if (error != SimdJsonError.Utf8Error)
+                if (error != SimdJsonError.InvalidUtf8)
                 {
                     Assert.True(expectedError == error, $"{kernel}: {error} vs {expectedError}");
                 }
@@ -240,7 +240,7 @@ public class ConformanceTests
             foreach (SimdJsonParser parser in parsers)
             {
                 SimdJsonError error = parser.TryParse(json, out SimdJsonElement root);
-                Assert.True(valid == (error != SimdJsonError.Utf8Error), $"{parser.Implementation}: {error} on {Convert.ToHexString(json)}");
+                Assert.True(valid == (error != SimdJsonError.InvalidUtf8), $"{parser.Implementation}: {error} on {Convert.ToHexString(json)}");
                 if (valid)
                 {
                     Assert.Equal(SimdJsonError.None, error);
