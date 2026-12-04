@@ -87,6 +87,10 @@ public class ParserTests
     [InlineData("[-]", SimdJsonError.NumberError)]
     [InlineData("[1e400]", SimdJsonError.NumberError)]
     [InlineData("[1x]", SimdJsonError.NumberError)]
+    [InlineData("[01,]", SimdJsonError.NumberError)] // the invalid number comes before the misplaced comma
+    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 01, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]", SimdJsonError.NumberError)]
+    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1x, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, {]", SimdJsonError.NumberError)]
+    [InlineData("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, {]", SimdJsonError.TapeError)]
     [InlineData("tru", SimdJsonError.TrueAtomError)]
     [InlineData("12a", SimdJsonError.NumberError)]
     public void Reports_errors(string json, SimdJsonError expected)

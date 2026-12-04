@@ -170,6 +170,242 @@ public class NumberTests
         Assert.Equal(double.Parse(text, CultureInfo.InvariantCulture), value.GetDouble());
     }
 
+    /// <summary>A number of a random shape (the shapes the eight-at-a-time path handles, and those it hands back).</summary>
+    private static string RandomNumber(Random rng)
+    {
+        var sb = new StringBuilder();
+        if (rng.Next(3) == 0)
+        {
+            sb.Append('-');
+        }
+        int intDigits = rng.Next(4) == 0 ? rng.Next(1, 22) : rng.Next(1, 4);
+        sb.Append(intDigits == 1 ? rng.Next(10) : rng.Next(1, 10));
+        for (int k = 1; k < intDigits; k++)
+        {
+            sb.Append(rng.Next(10));
+        }
+        if (rng.Next(2) == 0)
+        {
+            sb.Append('.');
+            int frac = rng.Next(4) == 0 ? rng.Next(1, 30) : rng.Next(1, 17);
+            for (int k = 0; k < frac; k++)
+            {
+                sb.Append(rng.Next(10));
+            }
+        }
+        if (rng.Next(10) == 0)
+        {
+            // Positive exponents stay below 280 so that no number overflows to infinity (an error in simdjson).
+            int sign = rng.Next(3);
+            sb.Append(rng.Next(2) == 0 ? 'e' : 'E').Append(sign switch { 0 => "", 1 => "+", _ => "-" }).Append(rng.Next(sign == 2 ? 345 : 280));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>A long array of numbers, nested arrays and objects, with whitespace of every kind around the numbers.</summary>
+    private static string RandomDocument(Random rng, int count, Func<Random, string> number)
+    {
+        var sb = new StringBuilder("[");
+        for (int i = 0; i < count; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append(rng.Next(6) switch { 0 => ", ", 1 => ",\n", 2 => " ,", 3 => "\t,\r\n", _ => "," });
+            }
+            switch (rng.Next(12))
+            {
+                case 0:
+                    sb.Append('[').Append(number(rng)).Append(',').Append(number(rng)).Append(']');
+                    break;
+                case 1:
+                    sb.Append("{\"k\":").Append(number(rng)).Append(",\"v\": ").Append(number(rng)).Append('}');
+                    break;
+                default:
+                    sb.Append(number(rng));
+                    break;
+            }
+        }
+        return sb.Append(']').ToString();
+    }
+
+    private static List<(SimdJsonNumberType Type, ulong Bits)> Numbers(SimdJsonElement element, List<(SimdJsonNumberType, ulong)> into)
+    {
+        switch (element.ValueKind)
+        {
+            case SimdJsonValueKind.Array:
+                foreach (SimdJsonElement item in element.EnumerateArray())
+                {
+                    Numbers(item, into);
+                }
+                break;
+            case SimdJsonValueKind.Object:
+                foreach (SimdJsonProperty property in element.EnumerateObject())
+                {
+                    Numbers(property.Value, into);
+                }
+                break;
+            case SimdJsonValueKind.Number:
+                into.Add(element.NumberType switch
+                {
+                    SimdJsonNumberType.Int64 => (SimdJsonNumberType.Int64, (ulong)element.GetInt64()),
+                    SimdJsonNumberType.UInt64 => (SimdJsonNumberType.UInt64, element.GetUInt64()),
+                    _ => (SimdJsonNumberType.Double, (ulong)BitConverter.DoubleToInt64Bits(element.GetDouble())),
+                });
+                break;
+        }
+        return into;
+    }
+
+    /// <summary>
+    /// Every kernel gives the same numbers for a document, and its doubles are the BCL's (correctly rounded).
+    /// Long documents: every number but the last ones has 32 readable bytes after it, which the AVX-512 kernel needs
+    /// to parse numbers eight at a time; short documents ("[1.5]") only exercise the scalar parser.
+    /// </summary>
+    private static void AssertSameNumbersEverywhere(byte[] json)
+    {
+        List<(SimdJsonNumberType Type, ulong Bits)>? expected = null;
+        foreach (SimdJsonImplementation kernel in Kernels.Supported)
+        {
+            var parser = new SimdJsonParser(kernel);
+            List<(SimdJsonNumberType Type, ulong Bits)> actual = Numbers(parser.Parse(json).Root, []);
+            if (expected is null)
+            {
+                expected = actual;
+                continue;
+            }
+            Assert.Equal(expected.Count, actual.Count);
+            for (int i = 0; i < expected.Count; i++)
+            {
+                Assert.True(expected[i] == actual[i], $"{kernel}, number {i}: {actual[i]} instead of {expected[i]}");
+            }
+        }
+
+        using var system = System.Text.Json.JsonDocument.Parse(json);
+        var bcl = new List<double>();
+        void Collect(System.Text.Json.JsonElement e)
+        {
+            switch (e.ValueKind)
+            {
+                case System.Text.Json.JsonValueKind.Array:
+                    foreach (System.Text.Json.JsonElement item in e.EnumerateArray())
+                    {
+                        Collect(item);
+                    }
+                    break;
+                case System.Text.Json.JsonValueKind.Object:
+                    foreach (System.Text.Json.JsonProperty p in e.EnumerateObject())
+                    {
+                        Collect(p.Value);
+                    }
+                    break;
+                case System.Text.Json.JsonValueKind.Number:
+                    bcl.Add(e.GetDouble());
+                    break;
+            }
+        }
+        Collect(system.RootElement);
+        for (int i = 0; i < expected!.Count; i++)
+        {
+            if (expected[i].Type == SimdJsonNumberType.Double)
+            {
+                Assert.True(BitConverter.DoubleToInt64Bits(bcl[i]) == (long)expected[i].Bits,
+                    $"number {i}: {BitConverter.Int64BitsToDouble((long)expected[i].Bits):R} instead of {bcl[i]:R}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Long_documents_give_the_same_numbers_with_every_kernel()
+    {
+        var rng = new Random(4);
+        for (int round = 0; round < 40; round++)
+        {
+            AssertSameNumbersEverywhere(Encoding.ASCII.GetBytes(RandomDocument(rng, rng.Next(1, 3000), RandomNumber)));
+        }
+    }
+
+    /// <summary>
+    /// A decimal of 15 to 18 significant digits next to the midpoint between two consecutive doubles, the hard case
+    /// of correct rounding: the midpoint's exact expansion, truncated, then moved by -1, 0 or +1 in the last digit.
+    /// </summary>
+    private static string NearMidpoint(Random rng)
+    {
+        double d = Math.Exp(rng.NextDouble() * 30 - 12); // about 6e-6 .. 1.6e8
+        long bits = BitConverter.DoubleToInt64Bits(d);
+        long mantissa = (bits & 0xFFFFFFFFFFFFFL) | (1L << 52);
+        int e2 = (int)((bits >> 52) & 0x7FF) - 1075; // d = mantissa * 2^e2, midpoint = (2 * mantissa + 1) * 2^(e2 - 1)
+        int intDigits = Math.Max(1, (int)Math.Floor(Math.Log10(d)) + 1);
+        int fraction = Math.Clamp(rng.Next(15, 19) - intDigits, 1, 22);
+        System.Numerics.BigInteger scaled = new System.Numerics.BigInteger(2 * mantissa + 1) * System.Numerics.BigInteger.Pow(10, fraction);
+        scaled = e2 - 1 >= 0 ? scaled << (e2 - 1) : scaled >> (1 - e2);
+        string digits = (scaled + rng.Next(-1, 2)).ToString(CultureInfo.InvariantCulture).PadLeft(fraction + 1, '0');
+        string text = digits[..^fraction] + "." + digits[^fraction..];
+        return rng.Next(2) == 0 ? text : "-" + text;
+    }
+
+    [Fact]
+    public void Long_documents_of_floats_near_rounding_boundaries_round_correctly()
+    {
+        var rng = new Random(5);
+        for (int round = 0; round < 20; round++)
+        {
+            AssertSameNumbersEverywhere(Encoding.ASCII.GetBytes(RandomDocument(rng, rng.Next(100, 3000), NearMidpoint)));
+        }
+    }
+
+    [Fact]
+    public void Runs_of_short_and_long_numbers_give_the_same_numbers_with_every_kernel()
+    {
+        // Runs of numbers of at most 15 characters and of longer ones: the AVX-512 kernel switches between 16-byte and
+        // 32-byte windows at the run boundaries.
+        var rng = new Random(6);
+        for (int round = 0; round < 20; round++)
+        {
+            int run = 0;
+            bool isShort = rng.Next(2) == 0;
+            AssertSameNumbersEverywhere(Encoding.ASCII.GetBytes(RandomDocument(rng, rng.Next(100, 3000), r =>
+            {
+                if (--run < 0)
+                {
+                    run = r.Next(1, 40);
+                    isShort = !isShort;
+                }
+                return isShort ? (r.Next(2) == 0 ? r.Next(100000).ToString(CultureInfo.InvariantCulture) : "-0." + r.Next(1000000)) : NearMidpoint(r);
+            })));
+        }
+    }
+
+    [Theory]
+    [InlineData("01")]
+    [InlineData("-01")]
+    [InlineData("00")]
+    [InlineData("1.")]
+    [InlineData("-")]
+    [InlineData("-.5")]
+    [InlineData("1e")]
+    [InlineData("1e+")]
+    [InlineData("1x")]
+    [InlineData("1.2.3")]
+    [InlineData("--1")]
+    [InlineData("1-2")]
+    [InlineData("1e400")]
+    [InlineData("1.5e999")]
+    public void Invalid_numbers_inside_long_documents(string invalid)
+    {
+        var rng = new Random(5);
+        for (int round = 0; round < 30; round++)
+        {
+            int count = rng.Next(1, 200);
+            int bad = rng.Next(count);
+            int i = 0;
+            string json = RandomDocument(rng, count, r => i++ == bad ? invalid : r.Next(3) switch { 0 => "1.25", 1 => "-17", _ => "3.14159" });
+            foreach (SimdJsonImplementation kernel in Kernels.Supported)
+            {
+                Assert.Equal(SimdJsonError.NumberError, new SimdJsonParser(kernel).TryParse(Encoding.ASCII.GetBytes(json), out _));
+            }
+        }
+    }
+
     [Fact]
     public void Random_integers()
     {

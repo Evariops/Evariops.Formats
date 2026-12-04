@@ -32,6 +32,7 @@ public sealed class SimdJsonParser
     private static readonly SimdJsonImplementation s_best = DetectBest();
 
     private readonly SimdJsonImplementation _implementation;
+    private readonly bool _numberBatches; // numbers parsed eight at a time after the tape builder (NumberBatch)
     private readonly int _maxDepth;
     private readonly SimdJsonDocument _document;
 
@@ -63,6 +64,7 @@ public sealed class SimdJsonParser
         }
 
         _implementation = implementation;
+        _numberBatches = implementation == SimdJsonImplementation.Avx512 && NumberBatch.IsSupported;
         _maxDepth = maxDepth;
         _document = new SimdJsonDocument();
     }
@@ -168,7 +170,30 @@ public sealed class SimdJsonParser
         byte first = utf8Json[(int)idx[0]];
         if (first == (byte)'{' || first == (byte)'[')
         {
-            error = TapeBuilder.Build(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
+            if (_numberBatches && ManyNumbers(utf8Json, idx, n))
+            {
+                error = TapeBuilder.BuildDeferred(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out TapeCounts counts);
+                tapeLength = counts.TapeLength;
+                if (error == SimdJsonError.None)
+                {
+                    if (counts.Numbers != 0)
+                    {
+                        error = NumberBatch.Parse(utf8Json, idx.AsSpan(0, 2 * counts.Numbers), _document.Tape);
+                    }
+                }
+                else
+                {
+                    // The numbers before the error were not checked, and the first error in document order may be one of
+                    // them. Invalid documents only: redo stage 1 (the tape builder wrote into the index buffer) and the
+                    // tape with numbers parsed in place, which reports exactly that first error.
+                    Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n);
+                    error = TapeBuilder.Build(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
+                }
+            }
+            else
+            {
+                error = TapeBuilder.Build(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
+            }
         }
         else
         {
@@ -187,6 +212,33 @@ public sealed class SimdJsonParser
 
         _document.SetParsed(tapeLength);
         return SimdJsonError.None;
+    }
+
+    /// <summary>
+    /// Whether numbers are dense enough for <see cref="NumberBatch"/>: at least one structural in six in three samples
+    /// of 32 (at a quarter, half and three quarters of the document). Numbers scattered among strings are better parsed
+    /// in place, while the tape builder has their bytes and their tape words in the L1 cache: the batch reads them again
+    /// after the whole document (twitter and github_events lose 2% to 5% with it, mesh and canada gain 60% to 80%).
+    /// </summary>
+    private static bool ManyNumbers(ReadOnlySpan<byte> utf8Json, uint[] idx, int n)
+    {
+        const int Sample = 32;
+        int sampled = 0, numbers = 0;
+        for (int part = 1; part <= 3; part++)
+        {
+            int start = (int)((long)n * part / 4);
+            int end = Math.Min(n, start + Sample);
+            for (int i = start; i < end; i++)
+            {
+                byte c = utf8Json[(int)idx[i]];
+                if ((uint)(c - '0') <= 9 || c == (byte)'-')
+                {
+                    numbers++;
+                }
+            }
+            sampled += end - start;
+        }
+        return numbers * 6 >= sampled && numbers != 0;
     }
 
     private void Grow(int len, bool exact)
