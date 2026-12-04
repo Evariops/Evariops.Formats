@@ -357,6 +357,60 @@ internal static class QuickBench
             }
         }));
         double b = Ns(Measure(json, () => Internal.Stage1.Run<Internal.Avx512Classifier>(json, indices, out _)));
+        // Full parse, then one field per document through the element API: the cost of reading after parsing.
+        long sink = 0;
+        double q = Ns(Measure(json, () =>
+        {
+            foreach ((int start, int length) in lines)
+            {
+                parser.TryParse(json.AsSpan(start, length), out SimdJsonElement root);
+                foreach (SimdJsonProperty field in root.EnumerateObject())
+                {
+                    if (field.NameEquals("score"u8) && field.Value.TryGetInt64(out long v))
+                    {
+                        sink += v;
+                    }
+                }
+            }
+        }));
+        // All the documents at once (stage 1 over the whole buffer), as ParseMany does.
+        double m = Ns(Measure(json, () =>
+        {
+            foreach (SimdJsonElement document in parser.ParseMany(json))
+            {
+                sink += (int)document.ValueKind;
+            }
+        }));
+        // The query of D. Lemire's compressed-JSON demo (its records: active, user.tags, score), after ParseMany.
+        double mq = Ns(Measure(json, () =>
+        {
+            foreach (SimdJsonElement document in parser.ParseMany(json))
+            {
+                bool active = false, admin = false;
+                long score = 0;
+                foreach (SimdJsonProperty field in document.EnumerateObject())
+                {
+                    ReadOnlySpan<byte> key = field.Utf8Name;
+                    if (key.SequenceEqual("active"u8))
+                    {
+                        active = field.Value.GetBoolean();
+                    }
+                    else if (key.SequenceEqual("user"u8))
+                    {
+                        foreach (SimdJsonElement tag in field.Value["tags"u8].EnumerateArray())
+                        {
+                            admin |= tag.ValueEquals("admin"u8);
+                        }
+                    }
+                    else if (key.SequenceEqual("score"u8))
+                    {
+                        score = field.Value.GetInt64();
+                    }
+                }
+                sink += active && admin ? score : 0;
+            }
+        }));
+        GC.KeepAlive(sink);
 
         var structurals = new List<int>(lines.Count);
         foreach ((int start, int length) in lines)
@@ -372,6 +426,9 @@ internal static class QuickBench
         Console.WriteLine($"  + tape                 {i - s,6:F1}   (stage 1 + tape {i:F1})");
         Console.WriteLine($"  full TryParse          {f,6:F1}   ({json.Length / f / lines.Count:F2} GB/s)");
         Console.WriteLine($"  stage 1, whole buffer  {b,6:F1}");
+        Console.WriteLine($"  full + EnumerateObject {q,6:F1}   (reading every field name, one value)");
+        Console.WriteLine($"  ParseMany              {m,6:F1}   ({json.Length / m / lines.Count:F2} GB/s)");
+        Console.WriteLine($"  ParseMany + query      {mq,6:F1}   (the compressed-JSON demo's: active, user.tags, score)");
         return 0;
     }
 
