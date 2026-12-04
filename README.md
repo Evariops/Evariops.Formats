@@ -18,8 +18,7 @@ using SimdJson;
 var parser = new SimdJsonParser();          // reusable, one per thread
 parser.EnsureCapacity(1 << 20);             // optional: pre-size for 1 MB inputs
 
-SimdJsonDocument doc = parser.Parse(utf8Bytes);   // ReadOnlySpan<byte>
-SimdJsonElement root = doc.Root;
+SimdJsonElement root = parser.Parse(utf8Bytes);   // ReadOnlySpan<byte> in, root value out
 
 long id = root["user"u8]["id"u8].GetInt64();       // UTF-8 keys (u8): no conversion
 string name = root["user"]["name"].GetString();    // UTF-16 keys: compared without allocating
@@ -39,7 +38,7 @@ foreach (SimdJsonProperty p in root.EnumerateObject())
 SimdJsonElement first = root.AtPointer("/statuses/0/id"u8);   // JSON Pointer (RFC 6901)
 
 // Forward-only reader: the fastest way to visit every value (no recursion, no allocation).
-SimdJsonReader reader = doc.CreateReader();        // or element.CreateReader() for one value
+SimdJsonReader reader = root.CreateReader();       // any element can read its own value this way
 while (reader.Read())
 {
     switch (reader.TokenType)
@@ -54,25 +53,24 @@ while (reader.Read())
 }
 
 // Without exceptions:
-SimdJsonError error = parser.TryParse(utf8Bytes, out SimdJsonDocument d);
+SimdJsonError error = parser.TryParse(utf8Bytes, out SimdJsonElement parsed);
 if (error != SimdJsonError.None)
 {
-    Console.WriteLine(error);   // e.g. SimdJsonError.Utf8Error
+    Console.WriteLine(error);   // e.g. SimdJsonError.Utf8Error; parsed is default (ValueKind Undefined)
 }
 ```
 
 ### Lifetime rules
 
-- The `SimdJsonDocument` belongs to the parser and **is overwritten by the next parse**. A `SimdJsonElement` (16 bytes: document, index, generation) or a `SimdJsonReader` from an earlier parse throws `InvalidOperationException`.
-- Returned `ReadOnlySpan<byte>` values (strings, property names) point into the document: copy them if you need them after the next parse.
+- The root element returned by `Parse` reads the parser's buffers, which **the next parse overwrites**, successful or not. A `SimdJsonElement` (16 bytes: buffers, index, generation), an enumerator or a `SimdJsonReader` from an earlier parse throws `InvalidOperationException`.
+- Returned `ReadOnlySpan<byte>` values (strings, property names) point into the parser's buffers: copy them if you need them after the next parse.
 - A parser is not thread-safe: use one parser per thread.
 
 ### API surface
 
 | Type | Role |
 |---|---|
-| `SimdJsonParser` | `Parse` / `TryParse(ReadOnlySpan<byte>)`, `EnsureCapacity`, `MaxDepth` (1024 by default). |
-| `SimdJsonDocument` | `Root`, `IsValid`, `CreateReader`. |
+| `SimdJsonParser` | `Parse` / `TryParse(ReadOnlySpan<byte>)`, which return the root `SimdJsonElement`, `EnsureCapacity`, `MaxDepth` (1024 by default). |
 | `SimdJsonElement` | `ValueKind`, `NumberType`, `Get/TryGet{Boolean, Int32, Int64, UInt64, Double}`, `GetUtf8String`, `TryCopyString(Span<char>)`, `ValueEquals(ReadOnlySpan<byte>/<char>)`, `[int]`, `[ReadOnlySpan<byte>]` and `[ReadOnlySpan<char>]` indexers, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo(IBufferWriter<byte>)`, `ToJsonString`. |
 | `SimdJsonProperty` | `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator` / `SimdJsonObjectEnumerator` | Struct enumerators (`foreach` without allocation), LINQ-compatible through `IEnumerable<T>`. |
@@ -91,7 +89,7 @@ Only the methods that return a `string` allocate (`GetString`, `Name`, `ToJsonSt
 ```
 src/SimdJson/
   SimdJsonParser.cs          entry point, buffers, kernel selection
-  SimdJsonDocument.cs        tape + string buffer, generation
+  SimdJsonDocument.cs        tape + string buffer, generation (internal: Parse returns the root element)
   SimdJsonElement.cs         random-access reads of the tape (16 bytes, no allocation)
   SimdJsonEnumerators.cs     struct enumerators, SimdJsonProperty
   SimdJsonReader.cs          forward-only reader over the tape

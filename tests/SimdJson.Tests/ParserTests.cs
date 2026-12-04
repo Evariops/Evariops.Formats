@@ -6,7 +6,7 @@ namespace SimdJson.Tests;
 public class ParserTests
 {
     private static SimdJsonElement ParseRoot(SimdJsonParser parser, string json)
-        => parser.Parse(Encoding.UTF8.GetBytes(json)).Root;
+        => parser.Parse(Encoding.UTF8.GetBytes(json));
 
     [Theory]
     [MemberData(nameof(Kernels.All), MemberType = typeof(Kernels))]
@@ -98,10 +98,10 @@ public class ParserTests
         foreach (SimdJsonImplementation kernel in Kernels.Supported)
         {
             var parser = new SimdJsonParser(kernel);
-            SimdJsonError error = parser.TryParse(Encoding.UTF8.GetBytes(json), out SimdJsonDocument doc);
+            SimdJsonError error = parser.TryParse(Encoding.UTF8.GetBytes(json), out SimdJsonElement root);
             Assert.True(expected == error, $"{kernel}: expected {expected}, got {error}");
-            Assert.False(doc.IsValid);
-            Assert.Throws<InvalidOperationException>(() => doc.Root);
+            Assert.Equal(SimdJsonValueKind.Undefined, root.ValueKind);
+            Assert.Throws<InvalidOperationException>(() => root.GetInt64());
         }
     }
 
@@ -131,7 +131,7 @@ public class ParserTests
     public void Skips_utf8_bom()
     {
         var parser = new SimdJsonParser();
-        Assert.Equal(1, parser.Parse([0xEF, 0xBB, 0xBF, (byte)'[', (byte)'1', (byte)']']).Root[0].GetInt64());
+        Assert.Equal(1, parser.Parse([0xEF, 0xBB, 0xBF, (byte)'[', (byte)'1', (byte)']'])[0].GetInt64());
     }
 
     [Fact]
@@ -152,20 +152,25 @@ public class ParserTests
     public void Elements_from_a_previous_parse_throw()
     {
         var parser = new SimdJsonParser();
-        SimdJsonElement old = parser.Parse("{\"a\":1}"u8).Root;
-        SimdJsonArrayEnumerator oldArray = parser.Parse("[1,2]"u8).Root.EnumerateArray();
+        SimdJsonElement old = parser.Parse("{\"a\":1}"u8);
+        SimdJsonArrayEnumerator oldArray = parser.Parse("[1,2]"u8).EnumerateArray();
         parser.Parse("[3]"u8);
 
         Assert.Throws<InvalidOperationException>(() => old.ValueKind);
         Assert.Throws<InvalidOperationException>(() => oldArray.MoveNext());
         Assert.Equal(SimdJsonValueKind.Undefined, default(SimdJsonElement).ValueKind);
+
+        // A failed parse invalidates the previous values too.
+        SimdJsonElement last = parser.Parse("[4]"u8);
+        Assert.NotEqual(SimdJsonError.None, parser.TryParse("[5,"u8, out _));
+        Assert.Throws<InvalidOperationException>(() => last.ValueKind);
     }
 
     [Fact]
     public void Enumerates_arrays_and_objects()
     {
         var parser = new SimdJsonParser();
-        SimdJsonElement root = parser.Parse("""{"a":[1,2.5,"x",true,null,{"b":[]}],"c":{"d":-1,"e":"f"}}"""u8).Root;
+        SimdJsonElement root = parser.Parse("""{"a":[1,2.5,"x",true,null,{"b":[]}],"c":{"d":-1,"e":"f"}}"""u8);
 
         var kinds = new List<SimdJsonValueKind>();
         foreach (SimdJsonElement item in root["a"].EnumerateArray())
@@ -194,7 +199,7 @@ public class ParserTests
     public void Number_types_and_conversions()
     {
         var parser = new SimdJsonParser();
-        SimdJsonElement root = parser.Parse("[1, -2, 9223372036854775808, 1.5, 100000000000000000000, 2147483648]"u8).Root;
+        SimdJsonElement root = parser.Parse("[1, -2, 9223372036854775808, 1.5, 100000000000000000000, 2147483648]"u8);
 
         Assert.Equal(SimdJsonNumberType.Int64, root[0].NumberType);
         Assert.Equal(SimdJsonNumberType.Int64, root[1].NumberType);
@@ -218,7 +223,7 @@ public class ParserTests
     public void Strings_compare_and_copy_without_allocating()
     {
         var parser = new SimdJsonParser();
-        SimdJsonElement root = parser.Parse("""{"clé":"værdi 😀","ascii":"plain"}"""u8).Root;
+        SimdJsonElement root = parser.Parse("""{"clé":"værdi 😀","ascii":"plain"}"""u8);
 
         Assert.True(root.TryGetProperty("clé", out SimdJsonElement value));
         Assert.True(value.ValueEquals("værdi 😀"));
@@ -237,7 +242,7 @@ public class ParserTests
     public void Json_pointer()
     {
         var parser = new SimdJsonParser();
-        SimdJsonElement root = parser.Parse("""{"a":{"b":[10,20,{"c/d":1,"e~f":2}]},"":3}"""u8).Root;
+        SimdJsonElement root = parser.Parse("""{"a":{"b":[10,20,{"c/d":1,"e~f":2}]},"":3}"""u8);
 
         Assert.Equal(20, root.AtPointer("/a/b/1"u8).GetInt64());
         Assert.Equal(1, root.AtPointer("/a/b/2/c~1d"u8).GetInt64());
@@ -280,7 +285,7 @@ public class ParserTests
             sb.Append(i == 0 ? "0" : ",0");
         }
         sb.Append(']');
-        Assert.Equal(count, parser.Parse(Encoding.ASCII.GetBytes(sb.ToString())).Root.GetArrayLength());
+        Assert.Equal(count, parser.Parse(Encoding.ASCII.GetBytes(sb.ToString())).GetArrayLength());
     }
 
     [Fact]
@@ -291,7 +296,7 @@ public class ParserTests
         for (int i = 0; i < 200; i++)
         {
             byte[] doc = random.Document(maxDepth: i % 7, maxWidth: (i % 13) + 1);
-            SimdJsonElement root = parser.Parse(doc).Root;
+            SimdJsonElement root = parser.Parse(doc);
             using var expected = System.Text.Json.JsonDocument.Parse(doc);
             DomComparer.AssertEqual(root, expected.RootElement);
         }

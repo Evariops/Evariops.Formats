@@ -1,49 +1,21 @@
-using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
-
 namespace SimdJson;
 
 /// <summary>
-/// A parsed JSON document, owned by a <see cref="SimdJsonParser"/> and overwritten by its next parse.
+/// The result of a parse, owned by a <see cref="SimdJsonParser"/> and overwritten by its next parse.
 /// </summary>
 /// <remarks>
-/// Values are stored on a "tape" of 64-bit words; strings are unescaped into a separate UTF-8 buffer.
-/// Reading values never allocates (except the methods that explicitly return a <see cref="string"/>).
+/// Values are stored on a "tape" of 64-bit words; strings are unescaped into a separate UTF-8 buffer. Elements,
+/// enumerators and readers keep the <see cref="Generation"/> of their parse and throw once it changes.
 /// </remarks>
-public sealed class SimdJsonDocument
+internal sealed class SimdJsonDocument
 {
     internal ulong[] Tape = [];
     internal byte[] Strings = [];
     internal int TapeLength;
     internal int Generation;
 
-    internal SimdJsonDocument()
-    {
-    }
-
-    /// <summary>Whether the document holds the result of a successful parse.</summary>
-    public bool IsValid => TapeLength != 0;
-
-    /// <summary>The root value of the document.</summary>
-    /// <exception cref="InvalidOperationException">The last parse failed.</exception>
-    public SimdJsonElement Root
-    {
-        get
-        {
-            if (TapeLength == 0)
-            {
-                ThrowInvalid();
-            }
-            return new SimdJsonElement(this, 1, Generation);
-        }
-    }
-
-    /// <summary>A forward-only reader over the root value (see <see cref="SimdJsonReader"/>).</summary>
-    /// <exception cref="InvalidOperationException">The last parse failed.</exception>
-    public SimdJsonReader CreateReader() => Root.CreateReader();
-
-    /// <summary>Number of 64-bit words on the tape (diagnostics).</summary>
-    public int TapeWordCount => TapeLength;
+    /// <summary>The root value; meaningful only after a successful parse.</summary>
+    internal SimdJsonElement Root => new(this, 1, Generation);
 
     internal void Invalidate()
     {
@@ -70,8 +42,4 @@ public sealed class SimdJsonDocument
             Strings = GC.AllocateUninitializedArray<byte>(bytes);
         }
     }
-
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowInvalid() => throw new InvalidOperationException("The document does not hold a successfully parsed value.");
 }

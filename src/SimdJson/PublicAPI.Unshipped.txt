@@ -10,11 +10,6 @@ SimdJson.SimdJsonArrayEnumerator.GetEnumerator() -> SimdJson.SimdJsonArrayEnumer
 SimdJson.SimdJsonArrayEnumerator.MoveNext() -> bool
 SimdJson.SimdJsonArrayEnumerator.Reset() -> void
 SimdJson.SimdJsonArrayEnumerator.SimdJsonArrayEnumerator() -> void
-SimdJson.SimdJsonDocument
-SimdJson.SimdJsonDocument.CreateReader() -> SimdJson.SimdJsonReader
-SimdJson.SimdJsonDocument.IsValid.get -> bool
-SimdJson.SimdJsonDocument.Root.get -> SimdJson.SimdJsonElement
-SimdJson.SimdJsonDocument.TapeWordCount.get -> int
 SimdJson.SimdJsonElement
 SimdJson.SimdJsonElement.AtPointer(System.ReadOnlySpan<byte> utf8JsonPointer) -> SimdJson.SimdJsonElement
 SimdJson.SimdJsonElement.CreateReader() -> SimdJson.SimdJsonReader
@@ -90,9 +85,9 @@ SimdJson.SimdJsonParser
 SimdJson.SimdJsonParser.Capacity.get -> int
 SimdJson.SimdJsonParser.EnsureCapacity(int maxLength) -> void
 SimdJson.SimdJsonParser.MaxDepth.get -> int
-SimdJson.SimdJsonParser.Parse(System.ReadOnlySpan<byte> utf8Json) -> SimdJson.SimdJsonDocument!
+SimdJson.SimdJsonParser.Parse(System.ReadOnlySpan<byte> utf8Json) -> SimdJson.SimdJsonElement
 SimdJson.SimdJsonParser.SimdJsonParser(int maxDepth = 1024) -> void
-SimdJson.SimdJsonParser.TryParse(System.ReadOnlySpan<byte> utf8Json, out SimdJson.SimdJsonDocument! document) -> SimdJson.SimdJsonError
+SimdJson.SimdJsonParser.TryParse(System.ReadOnlySpan<byte> utf8Json, out SimdJson.SimdJsonElement root) -> SimdJson.SimdJsonError
 SimdJson.SimdJsonProperty
 SimdJson.SimdJsonProperty.Deconstruct(out System.ReadOnlySpan<byte> utf8Name, out SimdJson.SimdJsonElement value) -> void
 SimdJson.SimdJsonProperty.Name.get -> string!

@@ -32,18 +32,18 @@ public class LongStringTests
     {
         var parser = new SimdJsonParser();
 
-        SimdJsonElement array = parser.Parse(Document("[\"", "\",\"bc\"]")).Root;
+        SimdJsonElement array = parser.Parse(Document("[\"", "\",\"bc\"]"));
         AssertLong(array[0].GetUtf8String());
         Assert.True(array[1].ValueEquals("bc"u8));
 
-        SimdJsonElement obj = parser.Parse(Document("{\"", "\":\"v\",\"k\":\"w\"}")).Root;
+        SimdJsonElement obj = parser.Parse(Document("{\"", "\":\"v\",\"k\":\"w\"}"));
         SimdJsonObjectEnumerator properties = obj.EnumerateObject();
         Assert.True(properties.MoveNext());
         AssertLong(properties.Current.Utf8Name);
         Assert.True(properties.Current.Value.ValueEquals("v"u8));
         Assert.True(obj["k"u8].ValueEquals("w"u8));
 
-        SimdJsonElement value = parser.Parse(Document("{\"k\":\"", "\"}")).Root;
+        SimdJsonElement value = parser.Parse(Document("{\"k\":\"", "\"}"));
         AssertLong(value["k"u8].GetUtf8String());
     }
 

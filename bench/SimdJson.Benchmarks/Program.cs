@@ -88,7 +88,7 @@ public class ParseBenchmarks
     }
 
     [Benchmark(Description = "SimdJson")]
-    public int SimdJson() => _parser.Parse(_json).TapeWordCount;
+    public int SimdJson() => (int)_parser.Parse(_json).ValueKind;
 
     [Benchmark(Description = "STJ JsonDocument")]
     public int StjDocument()
@@ -137,7 +137,7 @@ public class KernelBenchmarks
     }
 
     [Benchmark]
-    public int Parse() => _parser.Parse(_json).TapeWordCount;
+    public int Parse() => (int)_parser.Parse(_json).ValueKind;
 }
 
 /// <summary>Parse then read every value (sum of numbers, total string length).</summary>
@@ -158,7 +158,7 @@ public class ParseAndReadBenchmarks
     }
 
     [Benchmark(Description = "SimdJson")]
-    public double SimdJson() => Walk(_parser.Parse(_json).Root);
+    public double SimdJson() => Walk(_parser.Parse(_json));
 
     [Benchmark(Description = "SimdJson reader")]
     public double SimdJsonReader() => ReadAll(_parser.Parse(_json).CreateReader());
@@ -345,7 +345,7 @@ internal static class QuickBench
             var parser = new SimdJsonParser();
             double parse = Measure(json, () => parser.Parse(json));
             double checksum = 0;
-            double walk = Measure(json, () => checksum = ParseAndReadBenchmarks.Walk(parser.Parse(json).Root));
+            double walk = Measure(json, () => checksum = ParseAndReadBenchmarks.Walk(parser.Parse(json)));
             double read = Measure(json, () => ParseAndReadBenchmarks.ReadAll(parser.Parse(json).CreateReader()));
             Console.WriteLine($"{name,-16}{json.Length / 1e6,8:F2}{parse,12:F2}{walk,17:F2}{read,14:F2}{checksum,22:R}");
         }

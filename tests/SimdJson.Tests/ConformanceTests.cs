@@ -44,12 +44,12 @@ public class ConformanceTests
         foreach (SimdJsonImplementation kernel in Kernels.Supported)
         {
             var parser = new SimdJsonParser(kernel);
-            SimdJsonError error = parser.TryParse(json, out SimdJsonDocument doc);
+            SimdJsonError error = parser.TryParse(json, out SimdJsonElement root);
             if (file.StartsWith("y_", StringComparison.Ordinal))
             {
                 Assert.True(error == SimdJsonError.None, $"{kernel}: {file} rejected with {error}");
                 using var expected = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 2048 });
-                DomComparer.AssertEqual(doc.Root, expected.RootElement);
+                DomComparer.AssertEqual(root, expected.RootElement);
             }
             else if (file.StartsWith("n_", StringComparison.Ordinal))
             {
@@ -57,7 +57,7 @@ public class ConformanceTests
             }
             else if (error == SimdJsonError.None)
             {
-                _ = doc.Root.ToJsonString();
+                _ = root.ToJsonString();
             }
         }
     }
@@ -72,9 +72,9 @@ public class ConformanceTests
         foreach (SimdJsonImplementation kernel in Kernels.Supported)
         {
             var parser = new SimdJsonParser(kernel);
-            SimdJsonDocument doc = parser.Parse(json);
-            DomComparer.AssertEqual(doc.Root, expected.RootElement);
-            Assert.True(doc.TapeWordCount <= json.Length + 3);
+            SimdJsonElement root = parser.Parse(json);
+            DomComparer.AssertEqual(root, expected.RootElement);
+            Assert.True(parser.Document.TapeLength <= json.Length + 3);
         }
     }
 
@@ -96,10 +96,10 @@ public class ConformanceTests
             using var expected = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 2048 });
             foreach (SimdJsonParser parser in parsers)
             {
-                SimdJsonError error = parser.TryParse(json, out SimdJsonDocument doc);
+                SimdJsonError error = parser.TryParse(json, out SimdJsonElement root);
                 Assert.True(error == SimdJsonError.None, $"{parser.Implementation}: {error} on {Encoding.UTF8.GetString(json)}");
-                DomComparer.AssertEqual(doc.Root, expected.RootElement);
-                Assert.True(doc.TapeWordCount <= json.Length + 3);
+                DomComparer.AssertEqual(root, expected.RootElement);
+                Assert.True(parser.Document.TapeLength <= json.Length + 3);
             }
         }
     }
@@ -135,8 +135,8 @@ public class ConformanceTests
             SimdJsonError referenceError = SimdJsonError.None;
             foreach (SimdJsonParser parser in parsers)
             {
-                SimdJsonError error = parser.TryParse(json, out SimdJsonDocument doc);
-                string? result = error == SimdJsonError.None ? doc.Root.ToJsonString() : null;
+                SimdJsonError error = parser.TryParse(json, out SimdJsonElement root);
+                string? result = error == SimdJsonError.None ? root.ToJsonString() : null;
                 if (parser == parsers[0])
                 {
                     reference = result;
@@ -154,8 +154,8 @@ public class ConformanceTests
             {
                 accepted++;
                 using var expected = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 2048 });
-                parsers[0].TryParse(json, out SimdJsonDocument doc);
-                DomComparer.AssertEqual(doc.Root, expected.RootElement);
+                parsers[0].TryParse(json, out SimdJsonElement root);
+                DomComparer.AssertEqual(root, expected.RootElement);
             }
         }
 
@@ -239,12 +239,12 @@ public class ConformanceTests
             bool valid = System.Text.Unicode.Utf8.IsValid(json);
             foreach (SimdJsonParser parser in parsers)
             {
-                SimdJsonError error = parser.TryParse(json, out SimdJsonDocument doc);
+                SimdJsonError error = parser.TryParse(json, out SimdJsonElement root);
                 Assert.True(valid == (error != SimdJsonError.Utf8Error), $"{parser.Implementation}: {error} on {Convert.ToHexString(json)}");
                 if (valid)
                 {
                     Assert.Equal(SimdJsonError.None, error);
-                    Assert.True(doc.Root.GetUtf8String().SequenceEqual(body.ToArray()));
+                    Assert.True(root.GetUtf8String().SequenceEqual(body.ToArray()));
                 }
             }
         }

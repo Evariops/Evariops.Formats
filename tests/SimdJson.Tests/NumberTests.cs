@@ -7,9 +7,9 @@ public class NumberTests
 {
     private static double ParseDouble(SimdJsonParser parser, string number)
     {
-        SimdJsonError error = parser.TryParse(Encoding.ASCII.GetBytes("[" + number + "]"), out SimdJsonDocument doc);
+        SimdJsonError error = parser.TryParse(Encoding.ASCII.GetBytes("[" + number + "]"), out SimdJsonElement root);
         Assert.True(error == SimdJsonError.None, $"{number}: {error}");
-        return doc.Root[0].GetDouble();
+        return root[0].GetDouble();
     }
 
     private static void AssertSameAsBcl(SimdJsonParser parser, string number)
@@ -140,7 +140,7 @@ public class NumberTests
     public void Integers(string text, long expected)
     {
         var parser = new SimdJsonParser();
-        SimdJsonElement value = parser.Parse(Encoding.ASCII.GetBytes("[" + text + "]")).Root[0];
+        SimdJsonElement value = parser.Parse(Encoding.ASCII.GetBytes("[" + text + "]"))[0];
         Assert.Equal(SimdJsonNumberType.Int64, value.NumberType);
         Assert.Equal(expected, value.GetInt64());
     }
@@ -152,7 +152,7 @@ public class NumberTests
     public void Unsigned_integers(string text, ulong expected)
     {
         var parser = new SimdJsonParser();
-        SimdJsonElement value = parser.Parse(Encoding.ASCII.GetBytes("[" + text + "]")).Root[0];
+        SimdJsonElement value = parser.Parse(Encoding.ASCII.GetBytes("[" + text + "]"))[0];
         Assert.Equal(SimdJsonNumberType.UInt64, value.NumberType);
         Assert.Equal(expected, value.GetUInt64());
     }
@@ -165,7 +165,7 @@ public class NumberTests
     public void Integers_beyond_64_bits_become_doubles(string text)
     {
         var parser = new SimdJsonParser();
-        SimdJsonElement value = parser.Parse(Encoding.ASCII.GetBytes("[" + text + "]")).Root[0];
+        SimdJsonElement value = parser.Parse(Encoding.ASCII.GetBytes("[" + text + "]"))[0];
         Assert.Equal(SimdJsonNumberType.Double, value.NumberType);
         Assert.Equal(double.Parse(text, CultureInfo.InvariantCulture), value.GetDouble());
     }
@@ -267,7 +267,7 @@ public class NumberTests
         foreach (SimdJsonImplementation kernel in Kernels.Supported)
         {
             var parser = new SimdJsonParser(kernel);
-            List<(SimdJsonNumberType Type, ulong Bits)> actual = Numbers(parser.Parse(json).Root, []);
+            List<(SimdJsonNumberType Type, ulong Bits)> actual = Numbers(parser.Parse(json), []);
             if (expected is null)
             {
                 expected = actual;
@@ -416,7 +416,7 @@ public class NumberTests
         for (int i = 0; i < 200000; i++)
         {
             long l = rng.NextInt64(long.MinValue, long.MaxValue) >> rng.Next(64);
-            SimdJsonElement value = parser.Parse(Encoding.ASCII.GetBytes("[" + l.ToString(CultureInfo.InvariantCulture) + "]")).Root[0];
+            SimdJsonElement value = parser.Parse(Encoding.ASCII.GetBytes("[" + l.ToString(CultureInfo.InvariantCulture) + "]"))[0];
             Assert.Equal(l, value.GetInt64());
         }
     }

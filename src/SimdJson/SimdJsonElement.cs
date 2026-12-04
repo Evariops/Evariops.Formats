@@ -10,12 +10,13 @@ using SimdJson.Internal;
 namespace SimdJson;
 
 /// <summary>
-/// A JSON value inside a <see cref="SimdJsonDocument"/>: a 16-byte handle (document, tape index, generation).
+/// A JSON value of a parsed document: a 16-byte handle into the buffers of the <see cref="SimdJsonParser"/> that
+/// parsed it.
 /// </summary>
 /// <remarks>
 /// An element is valid until its parser parses another document; after that, any access throws
 /// <see cref="InvalidOperationException"/>. Strings are exposed as unescaped UTF-8 spans that point into the
-/// document: copy them if you need them after the next parse.
+/// parser's buffers: copy them if you need them after the next parse.
 /// </remarks>
 [DebuggerDisplay("{DebuggerDisplay,nq}")]
 public readonly struct SimdJsonElement

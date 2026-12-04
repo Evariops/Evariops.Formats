@@ -13,9 +13,9 @@ namespace SimdJson;
 /// parsing allocates nothing in steady state (call <see cref="EnsureCapacity"/> to pre-size them).
 /// </para>
 /// <para>
-/// The <see cref="SimdJsonDocument"/> returned by <see cref="Parse(ReadOnlySpan{byte})"/> belongs to the parser and is
-/// overwritten by the next parse: elements obtained from a previous parse throw <see cref="InvalidOperationException"/>.
-/// A parser is not thread-safe: use one parser per thread.
+/// The root element returned by <see cref="Parse(ReadOnlySpan{byte})"/> reads the parser's buffers, which the next parse
+/// overwrites, successful or not: elements, enumerators and readers obtained from a previous parse throw
+/// <see cref="InvalidOperationException"/>. A parser is not thread-safe: use one parser per thread.
 /// </para>
 /// </remarks>
 public sealed class SimdJsonParser
@@ -80,6 +80,9 @@ public sealed class SimdJsonParser
     /// <summary>Maximum nesting depth.</summary>
     public int MaxDepth => _maxDepth;
 
+    /// <summary>The tape and string buffers of the last parse (tests).</summary>
+    internal SimdJsonDocument Document => _document;
+
     /// <summary>Largest input length the current buffers can handle without growing.</summary>
     public int Capacity => _capacity;
 
@@ -109,25 +112,29 @@ public sealed class SimdJsonParser
     }
 
     /// <summary>Parses a UTF-8 JSON document.</summary>
-    /// <returns>The parser's document, valid until the next call on this parser.</returns>
+    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <returns>The root value, valid until the next parse on this parser.</returns>
     /// <exception cref="SimdJsonException">The input is not valid JSON.</exception>
-    public SimdJsonDocument Parse(ReadOnlySpan<byte> utf8Json)
+    public SimdJsonElement Parse(ReadOnlySpan<byte> utf8Json)
     {
-        SimdJsonError error = TryParse(utf8Json, out SimdJsonDocument document);
+        SimdJsonError error = TryParse(utf8Json, out SimdJsonElement root);
         if (error != SimdJsonError.None)
         {
             ThrowParseError(error);
         }
-        return document;
+        return root;
     }
 
     /// <summary>Parses a UTF-8 JSON document without throwing.</summary>
     /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
-    /// <param name="document">The parser's document, valid until the next call on this parser.</param>
+    /// <param name="root">
+    /// The root value, valid until the next parse on this parser; <c>default</c> when the parse fails (its
+    /// <see cref="SimdJsonElement.ValueKind"/> is <see cref="SimdJsonValueKind.Undefined"/>).
+    /// </param>
     /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
-    public SimdJsonError TryParse(ReadOnlySpan<byte> utf8Json, out SimdJsonDocument document)
+    public SimdJsonError TryParse(ReadOnlySpan<byte> utf8Json, out SimdJsonElement root)
     {
-        document = _document;
+        root = default;
         _document.Invalidate();
 
         if (utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF)
@@ -217,6 +224,7 @@ public sealed class SimdJsonParser
         }
 
         _document.SetParsed(tapeLength);
+        root = _document.Root;
         return SimdJsonError.None;
     }
 

@@ -100,8 +100,8 @@ public class ReaderTests
     public void Reader_on_an_element_covers_only_that_value()
     {
         var parser = new SimdJsonParser();
-        SimdJsonDocument doc = parser.Parse("""{"a":[1,{"b":2}],"c":3}"""u8);
-        SimdJsonReader reader = doc.Root["a"u8].CreateReader();
+        SimdJsonElement root = parser.Parse("""{"a":[1,{"b":2}],"c":3}"""u8);
+        SimdJsonReader reader = root["a"u8].CreateReader();
         var tokens = new List<SimdJsonTokenType>();
         while (reader.Read())
         {
@@ -156,8 +156,8 @@ public class ReaderTests
     public void Wrong_token_accessors_throw()
     {
         var parser = new SimdJsonParser();
-        SimdJsonDocument doc = parser.Parse("[1]"u8);
-        SimdJsonReader reader = doc.CreateReader();
+        SimdJsonElement root = parser.Parse("[1]"u8);
+        SimdJsonReader reader = root.CreateReader();
         reader.Read();
         try
         {

@@ -47,8 +47,9 @@ public enum SimdJsonTokenType : byte
 /// allocation and without recursion. It is the fastest way to visit every value of a document.
 /// </summary>
 /// <remarks>
-/// The reader reads the tape of a <see cref="SimdJsonDocument"/> directly. Like elements, it belongs to one parse:
-/// once the parser parses another document, <see cref="Read"/> throws <see cref="InvalidOperationException"/>.
+/// The reader reads the parser's buffers directly (see <see cref="SimdJsonElement.CreateReader"/>). Like elements, it
+/// belongs to one parse: once the parser parses another document, <see cref="Read"/> throws
+/// <see cref="InvalidOperationException"/>.
 /// </remarks>
 public ref struct SimdJsonReader
 {

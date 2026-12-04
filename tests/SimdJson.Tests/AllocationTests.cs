@@ -61,18 +61,18 @@ public class AllocationTests
         {
             foreach (byte[] file in files)
             {
-                Walk(parser.Parse(file).Root);
+                Walk(parser.Parse(file));
             }
         }
 
         foreach (byte[] file in files)
         {
             long before = GC.GetAllocatedBytesForCurrentThread();
-            SimdJsonDocument doc = parser.Parse(file);
-            long checksum = Walk(doc.Root);
-            checksum += ReadAll(doc.CreateReader());
-            _ = doc.Root.TryAtPointer("/0"u8, out _);
-            _ = doc.Root.ValueKind == SimdJsonValueKind.Object && doc.Root.TryGetProperty("statuses", out _);
+            SimdJsonElement root = parser.Parse(file);
+            long checksum = Walk(root);
+            checksum += ReadAll(root.CreateReader());
+            _ = root.TryAtPointer("/0"u8, out _);
+            _ = root.ValueKind == SimdJsonValueKind.Object && root.TryGetProperty("statuses", out _);
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Assert.True(allocated == 0, $"{allocated} bytes allocated (checksum {checksum})");
         }
