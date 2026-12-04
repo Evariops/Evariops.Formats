@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace SimdJson.Internal;
 
@@ -11,13 +12,18 @@ namespace SimdJson.Internal;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="Parse"/> is inlined into the tape builder, so it only handles the common case (the closing quote
-/// comes before any backslash) and leaves escapes and the end of the input to out-of-line methods. This keeps
-/// the tape builder small and its loop state in registers.
+/// <see cref="Parse"/> is inlined into the tape builder, so it only handles the common case (the string ends before
+/// any backslash) and leaves escapes and the end of the input to out-of-line methods; with AVX-512 it also leaves
+/// strings longer than its first block. This keeps the tape builder small and its loop state in registers.
 /// </para>
 /// <para>
-/// 256-bit blocks are used even when AVX-512 is available: most JSON strings are short, and measured on Zen 4
-/// the 512-bit variant is 30-50% slower per string on twitter/citm_catalog (equal on long strings).
+/// The first block is 256 bits even when AVX-512 is available: most JSON strings are short, and measured on Zen 4
+/// 512-bit blocks are 30-50% slower per string on twitter/citm_catalog. The rest of a long string goes in 512-bit
+/// blocks (gsoc-2018: 8% less time per string).
+/// </para>
+/// <para>
+/// Runs of <c>\uXXXX</c> escapes of three UTF-8 bytes (escaped CJK text) are decoded four at a time with SSSE3
+/// shuffles and multiply-adds: twitterescaped parses 43% faster than with one escape at a time.
 /// </para>
 /// </remarks>
 internal static class StringParser
@@ -30,10 +36,34 @@ internal static class StringParser
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Parse(ReadOnlySpan<byte> buf, int src, byte[] dst, int d)
     {
-        // The string ends in this block without escapes when its first quote comes before its first backslash
-        // (the masks alone tell, without reading the input again); a backslash first hands over to the general
-        // loop. Plain offsets rather than cursor spans, and the array overload of CopyTo (no null test): this keeps
-        // the fewest values live in the tape builder, where this method is inlined three times.
+        // The string ends in a block without escapes when its first quote comes before its first backslash (the
+        // masks alone tell, without reading the input again); a backslash first hands over to the general loop.
+        // Plain offsets rather than cursor spans, and the array overload of CopyTo (no null test): this keeps the
+        // fewest values live in the tape builder, where this method is inlined three times.
+        if (Vector512.IsHardwareAccelerated)
+        {
+            // One block only: longer strings continue out of line in 512-bit blocks (ParseLong). The smaller inlined
+            // code gains 1% to 4% on most documents (github_events, with many URLs of 33 to 64 bytes, loses 1% to
+            // 2.5%); without AVX-512 the call costs more than it saves (github_events -8%, update-center -5% with
+            // AVX2), hence the loop below.
+            if ((ulong)(uint)src + 32 <= (ulong)(uint)buf.Length)
+            {
+                Vector256<byte> v = Vector256.Create(buf.Slice(src, 32));
+                v.CopyTo(dst, d);
+                uint quote = Vector256.Equals(v, Vector256.Create((byte)'"')).ExtractMostSignificantBits();
+                uint backslash = Vector256.Equals(v, Vector256.Create((byte)'\\')).ExtractMostSignificantBits();
+                if (((backslash - 1) & quote) != 0)
+                {
+                    return d + BitOperations.TrailingZeroCount(quote);
+                }
+                if (backslash == 0)
+                {
+                    return ParseLong(buf, src + 32, dst, d + 32);
+                }
+            }
+            return ParseGeneral256(buf, src, dst, d);
+        }
+
         if (Vector256.IsHardwareAccelerated)
         {
             while ((ulong)(uint)src + 32 <= (ulong)(uint)buf.Length)
@@ -76,11 +106,38 @@ internal static class StringParser
         return ParseGeneral128(buf, src, dst, d);
     }
 
+    /// <summary>
+    /// The rest of a string longer than the first block of <see cref="Parse"/> (AVX-512 only), without escapes so
+    /// far: 512-bit blocks up to the end or the first escape.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static int ParseLong(ReadOnlySpan<byte> buf, int src, byte[] dst, int d)
+    {
+        while ((ulong)(uint)src + 64 <= (ulong)(uint)buf.Length)
+        {
+            Vector512<byte> v = Vector512.Create(buf.Slice(src, 64));
+            v.CopyTo(dst, d);
+            ulong quote = Vector512.Equals(v, Vector512.Create((byte)'"')).ExtractMostSignificantBits();
+            ulong backslash = Vector512.Equals(v, Vector512.Create((byte)'\\')).ExtractMostSignificantBits();
+            if (((backslash - 1) & quote) != 0)
+            {
+                return d + BitOperations.TrailingZeroCount(quote);
+            }
+            if (backslash != 0)
+            {
+                break;
+            }
+            src += 64;
+            d += 64;
+        }
+        return ParseGeneral512(buf, src, dst, d);
+    }
+
     /// <summary>Same contract as <see cref="Parse"/>, for any destination span (not inlined; used for root scalars).</summary>
     public static int ParseGeneral(ReadOnlySpan<byte> buf, int src, Span<byte> dst, int d)
         => Vector256.IsHardwareAccelerated ? ParseGeneral256(buf, src, dst, d) : ParseGeneral128(buf, src, dst, d);
 
-    /// <summary>Full algorithm with 512-bit blocks (escapes included). Kept for the tests and measurements.</summary>
+    /// <summary>Full algorithm with 512-bit blocks (escapes included): long strings, after their first escape.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static int ParseGeneral512(ReadOnlySpan<byte> buf, int src, Span<byte> dst, int d)
     {
@@ -237,6 +294,57 @@ internal static class StringParser
     }
 
     /// <summary>
+    /// Decodes four <c>\uXXXX</c> escapes at once when all four are code points of three UTF-8 bytes (U+0800 to
+    /// U+FFFF, surrogates excluded): the shape of escaped CJK text, where escapes come in long runs. Writes 16 bytes,
+    /// of which the first 12 are the result.
+    /// </summary>
+    /// <returns>false, with <paramref name="output"/> unchanged, when the 24 input bytes are anything else.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryUnescapeFour(ReadOnlySpan<byte> input, Span<byte> output)
+    {
+        // a holds bytes 0-15 (escapes 0 and 1, the start of 2), b bytes 8-23 (escapes 2 and 3 at 4 and 10).
+        Vector128<byte> a = Vector128.Create(input.Slice(0, 16));
+        Vector128<byte> b = Vector128.Create(input.Slice(8, 16));
+
+        Vector128<byte> bad =
+            ((a ^ Vector128.Create((byte)'\\', (byte)'u', 0, 0, 0, 0, (byte)'\\', (byte)'u', 0, 0, 0, 0, 0, 0, 0, 0))
+                & Vector128.Create(0xFF, 0xFF, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0))
+            | ((b ^ Vector128.Create(0, 0, 0, 0, (byte)'\\', (byte)'u', 0, 0, 0, 0, (byte)'\\', (byte)'u', 0, 0, 0, 0))
+                & Vector128.Create(0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0));
+
+        // The 16 hex digits, in order.
+        Vector128<byte> hex =
+            Ssse3.Shuffle(a, Vector128.Create(2, 3, 4, 5, 8, 9, 10, 11, 14, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80))
+            | Ssse3.Shuffle(b, Vector128.Create(0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 8, 9, 12, 13, 14, 15));
+        Vector128<byte> digit = hex - Vector128.Create((byte)'0');
+        Vector128<byte> letter = (hex | Vector128.Create((byte)0x20)) - Vector128.Create((byte)'a');
+        Vector128<byte> isDigit = Vector128.LessThan(digit, Vector128.Create((byte)10));
+        Vector128<byte> isLetter = Vector128.LessThan(letter, Vector128.Create((byte)6));
+        bad |= ~(isDigit | isLetter);
+        Vector128<byte> nibbles = Vector128.ConditionalSelect(isDigit, digit, letter + Vector128.Create((byte)10));
+
+        // Nibble pairs to bytes, byte pairs to code points.
+        Vector128<short> bytes = Ssse3.MultiplyAddAdjacent(nibbles, Vector128.Create((sbyte)16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1));
+        Vector128<int> codePoints = Sse2.MultiplyAddAdjacent(bytes, Vector128.Create((short)256, 1, 256, 1, 256, 1, 256, 1));
+
+        // Three UTF-8 bytes: not below U+0800 (top five bits zero) and not a surrogate (top five bits 11011).
+        Vector128<int> top = codePoints & Vector128.Create(0xF800);
+        bad |= (Vector128.Equals(top, Vector128<int>.Zero) | Vector128.Equals(top, Vector128.Create(0xD800))).AsByte();
+        if (bad != Vector128<byte>.Zero)
+        {
+            return false;
+        }
+
+        // 1110xxxx 10xxxxxx 10xxxxxx in the low three bytes of each lane, then the lanes packed to 12 bytes.
+        Vector128<int> utf8 = Vector128.ShiftRightLogical(codePoints, 12)
+            | (Vector128.ShiftLeft(codePoints, 2) & Vector128.Create(0x3F00))
+            | (Vector128.ShiftLeft(codePoints, 16) & Vector128.Create(0x3F0000))
+            | Vector128.Create(0x8080E0);
+        Ssse3.Shuffle(utf8.AsByte(), Vector128.Create(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0x80, 0x80, 0x80, 0x80)).CopyTo(output);
+        return true;
+    }
+
+    /// <summary>
     /// Decodes the escape sequence at <c>buf[src]</c> (the backslash).
     /// Returns (bytes consumed &lt;&lt; 32) | bytes written, or -1 when invalid.
     /// </summary>
@@ -254,6 +362,10 @@ internal static class StringParser
             }
             dst[d] = value;
             return (2L << 32) | 1;
+        }
+        if (Ssse3.IsSupported && buf.Length - src >= 24 && TryUnescapeFour(buf.Slice(src, 24), dst.Slice(d, 16)))
+        {
+            return (24L << 32) | 12;
         }
         return UnescapeUnicode(buf, src, dst, d);
     }

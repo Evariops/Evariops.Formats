@@ -8,6 +8,156 @@ public class StringParserTests
 {
     private delegate int ParseFn(ReadOnlySpan<byte> buf, int src, Span<byte> dst, int d);
 
+    private static List<(string Name, ParseFn Fn)> Variants()
+    {
+        var variants = new List<(string Name, ParseFn Fn)>
+        {
+            ("inlined", (buf, src, dst, d) => { byte[] array = new byte[dst.Length]; int end = StringParser.Parse(buf, src, array, d); array.CopyTo(dst); return end; }),
+            ("general", StringParser.ParseGeneral),
+            ("128", StringParser.ParseGeneral128),
+        };
+        if (Vector256.IsHardwareAccelerated)
+        {
+            variants.Add(("256", StringParser.ParseGeneral256));
+        }
+        if (Vector512.IsHardwareAccelerated)
+        {
+            variants.Add(("512", StringParser.ParseGeneral512));
+        }
+        return variants;
+    }
+
+    /// <summary>A \uXXXX escape: mostly three UTF-8 bytes (the vector path), sometimes one, two or a surrogate pair.</summary>
+    private static void UnicodeEscape(Random rng, StringBuilder sb)
+    {
+        int[] edges = [0x0800, 0x0FFF, 0x1000, 0x7FFF, 0xD7FF, 0xE000, 0xFFFF];
+        int r = rng.Next(100);
+        int cp = r switch
+        {
+            < 60 => rng.Next(0x0800, 0xD800),
+            < 70 => rng.Next(0xE000, 0x10000),
+            < 78 => edges[rng.Next(edges.Length)],
+            < 84 => rng.Next(0, 0x80),
+            < 92 => rng.Next(0x80, 0x800),
+            _ => rng.Next(0x10000, 0x110000),
+        };
+        string hex(int v) => rng.Next(3) switch
+        {
+            0 => v.ToString("x4", System.Globalization.CultureInfo.InvariantCulture),
+            1 => v.ToString("X4", System.Globalization.CultureInfo.InvariantCulture),
+            _ => string.Concat(v.ToString("x4", System.Globalization.CultureInfo.InvariantCulture).Select(c => rng.Next(2) == 0 ? char.ToUpperInvariant(c) : c)),
+        };
+        if (cp < 0x10000)
+        {
+            sb.Append("\\u").Append(hex(cp));
+        }
+        else
+        {
+            string s = char.ConvertFromUtf32(cp);
+            sb.Append("\\u").Append(hex(s[0])).Append("\\u").Append(hex(s[1]));
+        }
+    }
+
+    [Fact]
+    public void Runs_of_unicode_escapes_unescape_like_System_Text_Json()
+    {
+        List<(string Name, ParseFn Fn)> variants = Variants();
+        var rng = new Random(57);
+        var sb = new StringBuilder();
+        byte[] output = new byte[4096];
+        for (int i = 0; i < 20000; i++)
+        {
+            sb.Clear();
+            sb.Append('"');
+            int runs = rng.Next(1, 4);
+            for (int run = 0; run < runs; run++)
+            {
+                if (rng.Next(3) == 0)
+                {
+                    string[] separators = ["a", " ", "ab c", "\\n", "x\\t", "日本", "é"];
+                    sb.Append(separators[rng.Next(separators.Length)]);
+                }
+                int length = rng.Next(1, 21);
+                for (int k = 0; k < length; k++)
+                {
+                    UnicodeEscape(rng, sb);
+                }
+            }
+            sb.Append('"');
+            // The string ends at every distance from the end of the input (the vector path needs 24 bytes).
+            sb.Append(new string(']', i % 40));
+            byte[] input = Encoding.UTF8.GetBytes(sb.ToString());
+            string expected = System.Text.Json.JsonDocument.Parse(input.AsMemory(0, input.Length - i % 40)).RootElement.GetString()!;
+
+            foreach ((string name, ParseFn fn) in variants)
+            {
+                int end = fn(input, 1, output, 0);
+                Assert.True(end >= 0, $"{name}: rejected {sb}");
+                string actual = Encoding.UTF8.GetString(output, 0, end);
+                Assert.True(expected == actual, $"{name}: {sb}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Runs_of_unicode_escapes_with_an_error_anywhere_are_rejected()
+    {
+        List<(string Name, ParseFn Fn)> variants = Variants();
+        var rng = new Random(91);
+        var sb = new StringBuilder();
+        byte[] output = new byte[4096];
+        string[] bad = ["g", "G", "/", ":", "@", "`", " ", "é"];
+        for (int i = 0; i < 20000; i++)
+        {
+            sb.Clear();
+            sb.Append('"');
+            int length = rng.Next(1, 13);
+            var starts = new List<int>();
+            for (int k = 0; k < length; k++)
+            {
+                starts.Add(sb.Length);
+                sb.Append("\\u").Append(rng.Next(0x0800, 0xD800).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            int target = starts[rng.Next(starts.Count)];
+            switch (rng.Next(4))
+            {
+                case 0: // a bad hex digit
+                    int at = target + 2 + rng.Next(4);
+                    sb.Remove(at, 1).Insert(at, bad[rng.Next(bad.Length)]);
+                    break;
+                case 1: // a lone low surrogate
+                    sb.Remove(target + 2, 4).Insert(target + 2, rng.Next(0xDC00, 0xE000).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+                    break;
+                case 2: // a high surrogate not followed by a low one
+                    sb.Remove(target + 2, 4).Insert(target + 2, rng.Next(0xD800, 0xDC00).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+                    break;
+                default: // a backslash followed by something other than u
+                    sb.Remove(target + 1, 1).Insert(target + 1, "x");
+                    break;
+            }
+            sb.Append('"');
+            sb.Append(new string(']', i % 40));
+            byte[] input = Encoding.UTF8.GetBytes(sb.ToString());
+            bool valid;
+            try
+            {
+                _ = System.Text.Json.JsonDocument.Parse(input.AsMemory(0, input.Length - i % 40)).RootElement.GetString();
+                valid = true;
+            }
+            catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException)
+            {
+                valid = false;
+            }
+            Assert.False(valid, sb.ToString());
+
+            foreach ((string name, ParseFn fn) in variants)
+            {
+                int end = fn(input, 1, output, 0);
+                Assert.True(end < 0, $"{name}: accepted {sb}");
+            }
+        }
+    }
+
     [Fact]
     public void All_vector_widths_unescape_like_System_Text_Json()
     {
