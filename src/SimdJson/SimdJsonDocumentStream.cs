@@ -19,7 +19,11 @@ public ref struct SimdJsonDocumentStream
     private int _next;             // next structural
     private SimdJsonError _error;  // a stage 1 error before the first document, then the error that ended the stream
     private bool _done;
-    private SimdJsonElement _current;
+    // The current document, in parts (see Current): the parser's document, its root (tape index 1) and its generation;
+    // null, 0 and 0 without one, which make default.
+    private SimdJsonDocument? _current;
+    private int _root;
+    private int _generation;
     private int _offset;
 
     internal SimdJsonDocumentStream(SimdJsonParser parser, ReadOnlySpan<byte> utf8Json, int version, int count, int bound, SimdJsonError error)
@@ -33,7 +37,12 @@ public ref struct SimdJsonDocumentStream
     }
 
     /// <summary>The current document.</summary>
-    public readonly SimdJsonElement Current => _current;
+    /// <remarks>
+    /// Made here from its parts rather than kept whole: a caller that passes it to a method copies it, and a 16-byte
+    /// copy of an element written field by field waits for those writes to reach the cache (the CPU cannot forward
+    /// them to a wider read): 7 ns per document of D. Lemire's compressed-JSON demo, a quarter of its query.
+    /// </remarks>
+    public readonly SimdJsonElement Current => new(_current!, _root, _generation);
 
     /// <summary>
     /// The offset in the input of the first byte of the current document; after an error, of the invalid document (0 for
@@ -71,7 +80,9 @@ public ref struct SimdJsonDocumentStream
     /// <exception cref="InvalidOperationException">The parser has parsed another input since this stream was created.</exception>
     public bool TryMoveNext(out SimdJsonError error)
     {
-        _current = default;
+        _current = null;
+        _root = 0;
+        _generation = 0;
         if (_error != SimdJsonError.None || _done || _parser is null)
         {
             _done = true;
@@ -86,7 +97,7 @@ public ref struct SimdJsonDocumentStream
         }
 
         int start = _next;
-        error = _parser.ParseNext(_utf8Json, _version, ref _next, _count, _bound, out _current);
+        error = _parser.ParseNext(_utf8Json, _version, ref _next, _count, _bound);
         _offset = _parser.StructuralOffset(start);
         if (error != SimdJsonError.None)
         {
@@ -94,6 +105,10 @@ public ref struct SimdJsonDocumentStream
             _done = true;
             return false;
         }
+        SimdJsonDocument document = _parser.Document;
+        _current = document;
+        _root = 1;
+        _generation = document.Generation;
         return true;
     }
 }

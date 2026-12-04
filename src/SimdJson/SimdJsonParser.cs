@@ -318,15 +318,14 @@ public sealed class SimdJsonParser
 
     /// <summary>
     /// Parses the document of a stream that starts at structural <paramref name="next"/>, and moves
-    /// <paramref name="next"/> past it.
+    /// <paramref name="next"/> past it. On success, the document is the root of <see cref="Document"/> (tape index 1).
     /// </summary>
-    internal SimdJsonError ParseNext(ReadOnlySpan<byte> utf8Json, int version, ref int next, int count, int bound, out SimdJsonElement document)
+    internal SimdJsonError ParseNext(ReadOnlySpan<byte> utf8Json, int version, ref int next, int count, int bound)
     {
         if (version != _inputVersion)
         {
             ThrowStreamReplaced();
         }
-        document = default;
         _document.Invalidate();
 
         uint[] idx = _structurals;
@@ -360,7 +359,6 @@ public sealed class SimdJsonParser
         }
 
         _document.SetParsed(tapeLength);
-        document = _document.Root;
         return SimdJsonError.None;
     }
 
