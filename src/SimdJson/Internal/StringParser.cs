@@ -214,7 +214,9 @@ internal static class StringParser
             if (first < 63 && first < BitOperations.TrailingZeroCount(end) && buf[src + first + 1] == (byte)'u')
             {
                 v.CopyTo(dst.Slice(d, 64));
-                return ParseGeneral256(buf, src + first, dst, d + first);
+                src += first;
+                d += first;
+                break;
             }
 
             ulong range;
@@ -251,7 +253,8 @@ internal static class StringParser
             d += BitOperations.PopCount(keep);
             if (resume >= 0)
             {
-                return ParseGeneral256(buf, src + resume, dst, d);
+                src += resume;
+                break;
             }
             if (end != 0)
             {
@@ -259,6 +262,11 @@ internal static class StringParser
             }
             src += consumed;
         }
+
+        // The only call of the loop, after it: with a call inside, the JIT keeps the block on the stack and reads it
+        // there again, and where that slot straddles two cache lines (it depends on the callers' frames) the string
+        // costs twice as much (records of the compressed-JSON demo: 11 or 21 ns per string from one process to the
+        // next).
         return ParseGeneral256(buf, src, dst, d);
     }
 

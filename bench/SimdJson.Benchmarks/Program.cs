@@ -622,6 +622,40 @@ internal static class QuickBench
         return 0;
     }
 
+    private static byte[] LoadPrefix(string path, int max)
+    {
+        byte[] all = File.ReadAllBytes(path);
+        int size = all.Length <= max ? all.Length : all.AsSpan(0, max).LastIndexOf((byte)'\n') + 1;
+        return all.AsSpan(0, size).ToArray();
+    }
+
+    /// <summary>The raw length of the string whose content starts at <paramref name="i"/>.</summary>
+    private static int RawLength(byte[] json, int i)
+    {
+        int start = i;
+        for (; i < json.Length && json[i] != (byte)'"'; i++)
+        {
+            if (json[i] == (byte)'\\')
+            {
+                i++;
+            }
+        }
+        return i - start;
+    }
+
+    /// <summary>Whether the string whose content starts at <paramref name="i"/> has a backslash before its end.</summary>
+    private static bool HasBackslash(byte[] json, int i)
+    {
+        for (; i < json.Length && json[i] != (byte)'"'; i++)
+        {
+            if (json[i] == (byte)'\\')
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static uint[] StructuralsWhere(byte[] json, Func<byte, bool> first)
     {
         uint[] indices = new uint[json.Length + Internal.Stage1.IndexSlack];
@@ -670,11 +704,22 @@ internal static class QuickBench
         }
         foreach (string name in files)
         {
-            byte[] json = Data.Load(name);
+            // A path (an NDJSON file, say) is read up to its first 8 MB, cut after a newline.
+            byte[] json = name.Contains('.') ? LoadPrefix(name, 8_000_000) : Data.Load(name);
             uint[] strings = StructuralsWhere(json, c => c == '"');
+            // STRINGS_ESCAPED=1 keeps the strings with a backslash only.
+            if (Environment.GetEnvironmentVariable("STRINGS_ESCAPED") == "1")
+            {
+                strings = strings.Where(i => HasBackslash(json, (int)i + 1)).ToArray();
+            }
+            // STRINGS_LENGTH=N keeps the strings of N raw bytes only (the same branches for every string).
+            if (int.TryParse(Environment.GetEnvironmentVariable("STRINGS_LENGTH"), out int rawLength))
+            {
+                strings = strings.Where(i => RawLength(json, (int)i + 1) == rawLength).ToArray();
+            }
             byte[] output = new byte[json.Length * 2 + 256];
 
-            var line = new System.Text.StringBuilder($"{name,-16}{strings.Length,8} strings ");
+            var line = new System.Text.StringBuilder($"{Path.GetFileName(name),-16}{strings.Length,8} strings ");
             // STRINGS_VARIANTS picks the variants, e.g. "fast,256".
             foreach (string variant in (Environment.GetEnvironmentVariable("STRINGS_VARIANTS") ?? "fast,128,256,512").Split(','))
             {
@@ -683,6 +728,7 @@ internal static class QuickBench
                     "fast" => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.Parse(json, (int)i + 1, output, d); } },
                     "128" => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.ParseGeneral128(json, (int)i + 1, output, d); } },
                     "256" => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.ParseGeneral256(json, (int)i + 1, output, d); } },
+                    "esc" => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.ParseEscapes512(json, (int)i + 1, output, d); } },
                     _ => () => { int d = 0; foreach (uint i in strings) { d = Internal.StringParser.ParseGeneral512(json, (int)i + 1, output, d); } },
                 };
                 double gbps = Measure(json, run);
