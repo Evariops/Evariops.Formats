@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
-using System.Runtime.Intrinsics;
 
 namespace SimdJson.Internal;
 
@@ -42,6 +41,9 @@ internal static class TapeBuilder
     private const ulong ArrayBit = 1UL << 31;
     private const ulong CountOne = 1UL << 32;
 
+    /// <summary>Where the nesting depth lives in <see cref="Build"/> (see its remarks): true when number batches exist.</summary>
+    private static bool DepthInTape => NumberBatchAvx2.IsSupported;
+
     /// <summary>Builds the tape of a document whose root is an object or an array.</summary>
     /// <param name="buf">The input.</param>
     /// <param name="idx">The structural indices (the first <paramref name="n"/> entries are valid).</param>
@@ -63,18 +65,18 @@ internal static class TapeBuilder
     /// buffer needs one register instead of two.
     /// </para>
     /// <para>
-    /// The nesting depth is only needed to enforce <paramref name="maxDepth"/>. With AVX-512 it lives in <c>tape[0]</c>
-    /// (the root word, written last) rather than in a register, and the end of the document is found from the frame
-    /// (the root's parent frame is 0): one loop-carried value less, +1% to +2% on twitter and update-center. Without
-    /// AVX-512 this method also parses the numbers of number-heavy documents, and there the memory round trip costs
-    /// mesh 6%: the depth stays a local.
+    /// The nesting depth is only needed to enforce <paramref name="maxDepth"/>. Where number batches exist (AVX2 and
+    /// FMA) it lives in <c>tape[0]</c> (the root word, written last) rather than in a register, and the end of the
+    /// document is found from the frame (the root's parent frame is 0): one loop-carried value less, +1% to +2% on
+    /// twitter and update-center. Without them this method also parses the numbers of number-heavy documents, and there
+    /// the memory round trip costs mesh 6%: the depth stays a local.
     /// </para>
     /// </remarks>
     public static SimdJsonError Build(ReadOnlySpan<byte> buf, uint[] idx, int n, ulong[] tape, byte[] strings, int maxDepth, out int tapeLength)
     {
-        int tp = 1; // tape[0] is the root word, written last; until then it holds the depth (AVX-512)
+        int tp = 1; // tape[0] is the root word, written last; until then it holds the depth (DepthInTape)
         int sp = 0;
-        int depth = 0; // without AVX-512
+        int depth = 0; // without DepthInTape
         ulong frame = 0;
         int pos = 1; // next structural
         int at; // input offset of the current structural
@@ -103,7 +105,7 @@ internal static class TapeBuilder
         goto ArrayBegin;
 
     ObjectBegin:
-        if (Vector512.IsHardwareAccelerated)
+        if (DepthInTape)
         {
             if (tape[0] >= (uint)maxDepth)
             {
@@ -295,7 +297,7 @@ internal static class TapeBuilder
         goto ScopeEnd;
 
     ArrayBegin:
-        if (Vector512.IsHardwareAccelerated)
+        if (DepthInTape)
         {
             if (tape[0] >= (uint)maxDepth)
             {
@@ -332,7 +334,7 @@ internal static class TapeBuilder
         }
 
     ScopeEnd:
-        if (Vector512.IsHardwareAccelerated)
+        if (DepthInTape)
         {
             // The root's parent frame is 0; any other frame holds a tape index of at least 1.
             if (frame == 0)
