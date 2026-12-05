@@ -34,6 +34,13 @@ public sealed partial class BenchPoint
     public double Z { get; set; }
 }
 
+/// <summary>The points as the member of an object: read by generated code that calls <see cref="BenchPoint"/> directly.</summary>
+[SimdJsonSerializable(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+public sealed partial class BenchPoints
+{
+    public List<BenchPoint>? Points { get; set; }
+}
+
 internal static class SerializationData
 {
     public static readonly JsonSerializerOptions Relaxed = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -91,6 +98,25 @@ internal static class SerializationBench
         Compare("points (30,000 x 3 doubles)", points.Length,
             () => JsonSerializer.Deserialize(points, CamelContext.Default.BenchPointArray)!.Length,
             () => parser.DeserializeArray<BenchPoint>(points)!.Length);
+        if (args.Contains("--detail"))
+        {
+            // Where the time of the points goes: the tape alone, and the same array as a member (direct calls).
+            byte[] wrapped = [.. "{\"points\":"u8, .. points, .. "}"u8];
+            Compare("  points: tape only (plain / offsets)", points.Length,
+                () => (long)parser.Parse(points).ValueKind,
+                () => (long)parser.TryParseKeepingNumberOffsets(points, out _));
+            Compare("  points: root array / member list", points.Length,
+                () => parser.DeserializeArray<BenchPoint>(points)!.Length,
+                () => parser.Deserialize<BenchPoints>(wrapped)!.Points!.Count);
+            Compare("  points: hand-written / generated", points.Length,
+                () =>
+                {
+                    SimdJsonReader r = parser.Parse(points).CreateReader();
+                    r.Read();
+                    return HandWrittenPoints(ref r).Length;
+                },
+                () => parser.DeserializeArray<BenchPoint>(points)!.Length);
+        }
 
         if (File.Exists(Path.Combine(Data.Directory, "lemire", "data.ndjson")))
         {
@@ -124,6 +150,34 @@ internal static class SerializationBench
         static void Case<T>(string name, byte[] json, JsonTypeInfo<T> info, SimdJsonParser parser)
             where T : ISimdJsonSerializable<T>
             => Compare(name, json.Length, () => JsonSerializer.Deserialize(json, info) is null ? 0 : 1, () => parser.Deserialize<T>(json) is null ? 0 : 1);
+    }
+
+    /// <summary>A reader of the points written by hand, for comparison with the generated one.</summary>
+    private static BenchPoint[] HandWrittenPoints(ref SimdJsonReader r)
+    {
+        var array = new BenchPoint[r.GetArrayLength()];
+        int n = 0;
+        while (r.Read() && r.TokenType != SimdJsonTokenType.EndArray)
+        {
+            var p = new BenchPoint();
+            while (r.Read() && r.TokenType == SimdJsonTokenType.PropertyName)
+            {
+                ReadOnlySpan<byte> k = r.GetUtf8String();
+                r.Read();
+                if (k.Length == 1)
+                {
+                    switch (k[0])
+                    {
+                        case (byte)'x': p.X = r.GetDouble(); continue;
+                        case (byte)'y': p.Y = r.GetDouble(); continue;
+                        case (byte)'z': p.Z = r.GetDouble(); continue;
+                    }
+                }
+                r.Skip();
+            }
+            array[n++] = p;
+        }
+        return array;
     }
 
     public static int Serialize(string[] args)
@@ -189,6 +243,11 @@ internal static class SerializationBench
         double best = double.MaxValue;
         for (int round = 0; round < 15; round++)
         {
+            // Every round starts from the same heap: the reads allocate megabytes of small objects, and the collections
+            // they trigger otherwise depend on what ran before.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
             int iterations = 0;
             long t0 = Stopwatch.GetTimestamp();
             TimeSpan elapsed;

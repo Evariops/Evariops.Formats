@@ -112,8 +112,8 @@ public class GeneratorTests
         var (_, sources, _) = GeneratorHarness.Run(Models);
         string text = sources.Single(s => s.HintName.Contains("Everything", StringComparison.Ordinal)).SourceText.ToString();
         Assert.Equal(2, text.Split("EditorBrowsableState.Never").Length - 1);
-        Assert.Contains("\"renamed\"u8", text, StringComparison.Ordinal);
-        Assert.Contains("\"nullableMood\"u8", text, StringComparison.Ordinal); // the assembly's camelCase
+        Assert.Contains("\\\"renamed\\\":\"u8", text, StringComparison.Ordinal);
+        Assert.Contains("\\\"nullableMood\\\":\"u8", text, StringComparison.Ordinal); // the assembly's camelCase
     }
 
     [Theory]

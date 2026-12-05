@@ -144,40 +144,19 @@ internal sealed class Emitter
         Line("global::System.ReadOnlySpan<byte> name = reader.GetUtf8String();");
         Line("reader.Read();");
         var readable = Enumerable.Range(0, members.Length).Where(i => members[i].Setter != SetterKind.None)
-            .GroupBy(i => Encoding.UTF8.GetByteCount(_jsonNames[i])).OrderBy(g => g.Key).ToArray();
+            .Select(i => (Encoding.UTF8.GetBytes(_jsonNames[i]), (System.Action)(() =>
+            {
+                EmitReadValue(members[i].Shape, "v");
+                Line(withConstructor ? $"m{i} = v;" : Assignment(members[i], i, "v"));
+                if (needPresence)
+                {
+                    Line($"present{i / 64} |= {Bit(i)};");
+                }
+                Line("continue;");
+            }))).ToArray();
         if (readable.Length > 0)
         {
-            Line("switch (name.Length)");
-            Open();
-            foreach (IGrouping<int, int> group in readable)
-            {
-                Line($"case {group.Key}:");
-                _indent++;
-                foreach (int i in group)
-                {
-                    MemberModel member = members[i];
-                    Line($"if ({Equal}(name, {Utf8Literal(_jsonNames[i])}))");
-                    Open();
-                    EmitReadValue(member.Shape, "v");
-                    if (withConstructor)
-                    {
-                        Line($"m{i} = v;");
-                    }
-                    else
-                    {
-                        Line(Assignment(member, i, "v"));
-                    }
-                    if (needPresence)
-                    {
-                        Line($"present{i / 64} |= {Bit(i)};");
-                    }
-                    Line("continue;");
-                    Close();
-                }
-                Line("break;");
-                _indent--;
-            }
-            Close();
+            EmitNameSwitch("name", readable);
         }
         Line(_type.DisallowUnmapped
             ? $"return reader.Fail({Error}.UnknownProperty, {Literal(_type.DisplayName)});"
@@ -512,23 +491,13 @@ internal sealed class Emitter
                 Line($"if (reader.TokenType == {Token}.String)");
                 Open();
                 Line("global::System.ReadOnlySpan<byte> s = reader.GetUtf8String();");
-                var groups = e.Members.GroupBy(m => Encoding.UTF8.GetByteCount(m.JsonName)).OrderBy(g => g.Key).ToArray();
-                if (groups.Length > 0)
+                if (e.Members.Length > 0)
                 {
-                    Line("switch (s.Length)");
-                    Open();
-                    foreach (IGrouping<int, EnumMember> group in groups)
+                    EmitNameSwitch("s", [.. e.Members.Select(m => (Encoding.UTF8.GetBytes(m.JsonName), (System.Action)(() =>
                     {
-                        Line($"case {group.Key}:");
-                        _indent++;
-                        foreach (EnumMember member in group)
-                        {
-                            Line($"if ({Equal}(s, {Utf8Literal(member.JsonName)})) {{ value = {shape.TypeName}.{member.Name}; return true; }}");
-                        }
-                        Line("break;");
-                        _indent--;
-                    }
-                    Close();
+                        Line($"value = {shape.TypeName}.{m.Name};");
+                        Line("return true;");
+                    })))]);
                 }
                 EnumMember[] renamed = [.. e.Members.Where(m => m.JsonName != m.Name.TrimStart('@'))];
                 if (renamed.Length == 0)
@@ -723,6 +692,133 @@ internal sealed class Emitter
             string parameters = string.Join(", ", _type.ConstructorParameterTypes.Select((p, k) => $"{p} p{k}"));
             Line($"private static extern {_type.FullName} SimdJsonCreate({parameters});");
         }
+    }
+
+    // ------------------------------------------------------------------ name matching
+
+    private const string Bytes = "global::System.Buffers.Binary.BinaryPrimitives";
+
+    /// <summary>
+    /// Dispatches on the UTF-8 name in <paramref name="span"/>: a <c>switch</c> on its length, then on its bytes read as
+    /// one integer (up to 8 bytes; 5 to 7 as two overlapping 4-byte reads), then for longer names a comparison of the
+    /// last 8 bytes (overlapping) or of the rest. No call per candidate, and one comparison per name in the common case.
+    /// Each body ends with <c>continue</c> or <c>return</c>; a name that matches none falls through the switch.
+    /// </summary>
+    private void EmitNameSwitch(string span, (byte[] Utf8, System.Action Body)[] candidates)
+    {
+        Line($"switch ({span}.Length)");
+        Open();
+        foreach (IGrouping<int, (byte[] Utf8, System.Action Body)> group in candidates.GroupBy(c => c.Utf8.Length).OrderBy(g => g.Key))
+        {
+            int length = group.Key;
+            Line($"case {length}:");
+            _indent++;
+            if (length == 0)
+            {
+                // Only one member can have the empty name (duplicates are reported).
+                Open();
+                group.First().Body();
+                Close();
+                _indent--;
+                continue;
+            }
+            Line($"switch ({KeyExpression(span, length)})");
+            Open();
+            foreach (IGrouping<string, (byte[] Utf8, System.Action Body)> byKey in group.GroupBy(c => KeyLiteral(c.Utf8)))
+            {
+                Line($"case {byKey.Key}:");
+                _indent++;
+                bool unconditional = false;
+                foreach ((byte[] utf8, System.Action body) in byKey)
+                {
+                    string? tail = TailTest(span, utf8);
+                    if (tail is null)
+                    {
+                        // The key covers the whole name: the only candidate with this key.
+                        Open();
+                        body();
+                        Close();
+                        unconditional = true;
+                        break;
+                    }
+                    Line($"if ({tail})");
+                    Open();
+                    body();
+                    Close();
+                }
+                if (!unconditional)
+                {
+                    Line("break;");
+                }
+                _indent--;
+            }
+            Close();
+            Line("break;");
+            _indent--;
+        }
+        Close();
+    }
+
+    /// <summary>The integer the name's switch reads: its first bytes, all of them up to 8.</summary>
+    private static string KeyExpression(string span, int length) => length switch
+    {
+        1 => $"{span}[0]",
+        2 => $"{Bytes}.ReadUInt16LittleEndian({span})",
+        3 => $"(uint){Bytes}.ReadUInt16LittleEndian({span}) | ((uint){span}[2] << 16)",
+        4 => $"{Bytes}.ReadUInt32LittleEndian({span})",
+        5 or 6 or 7 => $"(ulong){Bytes}.ReadUInt32LittleEndian({span}) | ((ulong){Bytes}.ReadUInt32LittleEndian({span}.Slice({length - 4})) << 32)",
+        _ => $"{Bytes}.ReadUInt64LittleEndian({span})",
+    };
+
+    /// <summary>The value of <see cref="KeyExpression"/> for the name <paramref name="utf8"/>, as a C# literal.</summary>
+    private static string KeyLiteral(byte[] utf8)
+    {
+        ulong Read(int offset, int count)
+        {
+            ulong value = 0;
+            for (int i = count - 1; i >= 0; i--)
+            {
+                value = (value << 8) | utf8[offset + i];
+            }
+            return value;
+        }
+        int length = utf8.Length;
+        ulong key = length switch
+        {
+            1 or 2 or 3 or 4 => Read(0, length),
+            5 or 6 or 7 => Read(0, 4) | (Read(length - 4, 4) << 32),
+            _ => Read(0, 8),
+        };
+        string hex = "0x" + key.ToString(length > 4 ? "X16" : "X8", CultureInfo.InvariantCulture);
+        return length switch
+        {
+            1 or 2 => hex,
+            3 or 4 => hex + "U",
+            _ => hex + "UL",
+        };
+    }
+
+    /// <summary>For names longer than 8 bytes, the test of what the key does not cover; null otherwise.</summary>
+    private static string? TailTest(string span, byte[] utf8)
+    {
+        int length = utf8.Length;
+        if (length <= 8)
+        {
+            return null;
+        }
+        if (length <= 16)
+        {
+            // The last 8 bytes, overlapping the key.
+            ulong tail = 0;
+            for (int i = 7; i >= 0; i--)
+            {
+                tail = (tail << 8) | utf8[length - 8 + i];
+            }
+            return $"{Bytes}.ReadUInt64LittleEndian({span}.Slice({length - 8})) == 0x{tail.ToString("X16", CultureInfo.InvariantCulture)}UL";
+        }
+        // The rest as bytes (it may start inside a multibyte character): constant data, no allocation.
+        string bytes = string.Join(", ", utf8.Skip(8).Select(b => "0x" + b.ToString("X2", CultureInfo.InvariantCulture)));
+        return $"{Equal}({span}.Slice(8), (global::System.ReadOnlySpan<byte>)[{bytes}])";
     }
 
     // ------------------------------------------------------------------ text
