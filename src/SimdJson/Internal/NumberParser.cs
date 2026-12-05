@@ -163,7 +163,7 @@ internal static partial class NumberParser
                 return count;
             }
             byte c = buf[(int)idx[pos + 2]];
-            if ((uint)(c - '0') > 9 && c != (byte)'-')
+            if (((uint)(c - '0') > 9) & (c != (byte)'-')) // & rather than &&: no branch on the sign, often random
             {
                 return count;
             }

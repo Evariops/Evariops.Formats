@@ -547,7 +547,7 @@ internal static class TapeBuilder
         {
             goto ArrayBegin;
         }
-        else if ((uint)(c - '0') <= 9 || c == (byte)'-')
+        else if (((uint)(c - '0') <= 9) | (c == (byte)'-')) // | rather than ||: no branch on the sign, often random
         {
             if ((frame & ArrayBit) != 0)
             {
