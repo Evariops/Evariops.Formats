@@ -549,16 +549,34 @@ internal static class TapeBuilder
         }
         else if ((uint)(c - '0') <= 9 || c == (byte)'-')
         {
-            // Inlined at this single site: number-heavy documents gain up to 25% over a call.
-            SimdJsonError error = NumberParser.Parse(buf, at, out ulong typeWord, out ulong value);
-            if (error != SimdJsonError.None)
+            if ((frame & ArrayBit) != 0)
             {
-                return error;
+                // The numbers of an array, with the ones that follow, in one call.
+                int count = NumberParser.ParseRun(buf, idx, pos - 1, tape, tp);
+                if (count < 0)
+                {
+                    return SimdJsonError.InvalidNumber;
+                }
+                tp += 2 * count;
+                pos += 2 * (count - 1);
+                frame += CountOne * (ulong)(count - 1);
             }
-            Span<ulong> two = tape.AsSpan(tp, 2);
-            two[0] = typeWord;
-            two[1] = value;
-            tp += 2;
+            else
+            {
+                // Inlined at this single site: number-heavy documents gain up to 25% over a call.
+                if (!NumberParser.TryParseShort(buf, at, (int)idx[pos], out ulong typeWord, out ulong value))
+                {
+                    SimdJsonError error = NumberParser.Parse(buf, at, out typeWord, out value);
+                    if (error != SimdJsonError.None)
+                    {
+                        return error;
+                    }
+                }
+                Span<ulong> two = tape.AsSpan(tp, 2);
+                two[0] = typeWord;
+                two[1] = value;
+                tp += 2;
+            }
         }
         else
         {

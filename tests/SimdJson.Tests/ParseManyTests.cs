@@ -265,6 +265,76 @@ public class ParseManyTests
         }
     }
 
+    /// <summary>
+    /// Numbers in objects and arrays, minified or not, valid or not, the last one near the end of the input: the same
+    /// values, number types and errors as one by one (the stream reads short numbers up to the next structural).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Kernels.All), MemberType = typeof(Kernels))]
+    public void Numbers_match_one_by_one_parsing(string kernel)
+    {
+        var numbers = new List<string>
+        {
+            "0", "-0", "1", "-1", "7", "10", "-10", "99", "100", "12345678", "-12345678", "123456789", "999999999999999",
+            "1234567890123456", "-123456789012345", "12345678901234567", "9223372036854775807", "-9223372036854775808",
+            "9223372036854775808", "18446744073709551615", "18446744073709551616", "-9223372036854775809",
+            "123456789012345678901", "0.5", "-0.5", "0.0", "-0.0", "1.0", "123.456", "-654.603958", "1.25", "0.1",
+            "1234567.89012345", "12345678.9012345", "-1234567.8901234", "123456789012345.6", "1.23456789012345",
+            "0.000000000000001", "9007199254740993.5", "1e5", "1E-2", "-1.5e+3", "0.5e1", "1.5E308", "1e400",
+            "01", "-01", "00", "1.", ".5", "-", "-.5", "1.e5", "01.5", "00.5", "1..2", "--1", "+1", "1.2.3", "1e", "1e+",
+            "0x1", "1a", "-a", "1-", "1.5-", "1.5.",
+        };
+        var rng = new Random(77);
+        for (int i = 0; i < 2000; i++)
+        {
+            string digits = string.Concat(Enumerable.Range(0, rng.Next(1, 19)).Select(_ => (char)('0' + rng.Next(10))));
+            string number = (rng.Next(2) == 0 ? "-" : "") + digits.TrimStart('0').PadLeft(1, '0');
+            if (rng.Next(2) == 0)
+            {
+                number += "." + string.Concat(Enumerable.Range(0, rng.Next(1, 12)).Select(_ => (char)('0' + rng.Next(10))));
+            }
+            numbers.Add(number);
+        }
+
+        SimdJsonParser parser = Kernels.CreateParser(kernel);
+        var single = new SimdJsonParser();
+        string[] shapes = ["{{\"a\":{0}}}", "[{0}]", "[{0},{0},1]", "{{\"a\":{0},\"b\":[{0},{0}],\"c\":{0}}}", "[ {0} , {0} ]", "{{\"a\": {0} }}", "[[{0}],-2.5,{0}]"];
+        foreach (string number in numbers)
+        {
+            foreach (string shape in shapes)
+            {
+                string document = string.Format(System.Globalization.CultureInfo.InvariantCulture, shape, number);
+                // Alone (the number near the end of the input), and before whitespace and another document.
+                foreach (string input in new[] { document, document + "\n" + new string(' ', 32) + "[0]" })
+                {
+                    SimdJsonError expected = single.TryParse(Utf8(document), out SimdJsonElement root);
+                    string? expectedJson = expected == SimdJsonError.None ? Describe(root) : null;
+                    SimdJsonDocumentStream stream = parser.ParseMany(Utf8(input));
+                    bool moved = stream.TryMoveNext(out SimdJsonError error);
+                    Assert.True(expected == error, $"{input}: {error} instead of {expected}");
+                    if (moved)
+                    {
+                        Assert.Equal(expectedJson, Describe(stream.Current));
+                    }
+                }
+            }
+        }
+
+        // Values with their number types: "Int64 -5", "Double 2.5"...
+        static string Describe(SimdJsonElement element) => element.ValueKind switch
+        {
+            SimdJsonValueKind.Object => "{" + string.Join(",", element.EnumerateObject().ToArray().Select(p => Describe(p.Value))) + "}",
+            SimdJsonValueKind.Array => "[" + string.Join(",", element.EnumerateArray().ToArray().Select(Describe)) + "]",
+            SimdJsonValueKind.Number => element.NumberType switch
+            {
+                SimdJsonNumberType.Int64 => "Int64 " + element.GetInt64(),
+                SimdJsonNumberType.UInt64 => "UInt64 " + element.GetUInt64(),
+                _ => "Double " + BitConverter.DoubleToUInt64Bits(element.GetDouble()).ToString("X16"),
+            },
+            _ => element.ToJsonString(),
+        };
+    }
+
     /// <summary>The real-world files joined into one stream: the same values as parsed one by one.</summary>
     [Fact]
     public void Real_files_in_one_stream_match_System_Text_Json()

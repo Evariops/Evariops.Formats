@@ -48,6 +48,130 @@ internal static partial class NumberParser
     ];
 
     /// <summary>
+    /// Rows of pshufb indices: row k drops byte k and moves the bytes after it down by one (the last lane reads zero).
+    /// </summary>
+    private static ReadOnlySpan<byte> DropByte =>
+    [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 128,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 128,
+    ];
+
+    /// <summary>
+    /// Parses a number of at most 16 bytes that fills <c>buf[src..end]</c> and is an integer or a decimal without an
+    /// exponent (<c>-?[0-9]+(\.[0-9]+)?</c>): in a minified document a number ends where the next structural starts, so
+    /// the structural index gives its length.
+    /// </summary>
+    /// <returns>
+    /// false for any other number (an exponent, more bytes, whitespace before the next structural, an invalid number,
+    /// the end of the input near), with the outputs undefined: <see cref="Parse"/> parses the number then, or reports
+    /// it invalid.
+    /// </returns>
+    /// <remarks>
+    /// One vector holds the number. With the length known, its conversion does not wait for a scan of its digits, and
+    /// its sign costs no branch (a branch on a random sign is mispredicted half the time). A decimal has at most 15
+    /// digits, exact in a double: one division by a power of ten rounds it correctly (Clinger's fast path, as in
+    /// <see cref="ComputeFloat64Bits"/>).
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryParseShort(ReadOnlySpan<byte> buf, int src, int end, out ulong typeWord, out ulong value)
+    {
+        typeWord = value = 0;
+        int length = end - src;
+        if (!Sse41.IsSupported || (uint)(length - 1) >= 16 || buf.Length - src < 16)
+        {
+            return false;
+        }
+
+        Vector128<byte> digits = Vector128.Create(buf.Slice(src, 16)) - Vector128.Create((byte)'0');
+        Vector128<byte> isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10));
+        int sign = buf[src] == (byte)'-' ? 1 : 0;
+        // The bytes of the number that are not digits, the minus aside; the first one ends the integer part.
+        uint other = ~(isDigit.ExtractMostSignificantBits() | (uint)sign) & ((1u << length) - 1);
+        int integerEnd = BitOperations.TrailingZeroCount(other | (1u << length));
+        // A digit first, and a leading zero only alone.
+        if (integerEnd == sign || (buf[src + sign] == (byte)'0' && integerEnd - sign > 1))
+        {
+            return false;
+        }
+
+        Vector128<byte> kept = digits & isDigit; // the minus reads as a leading zero
+        if (other == 0)
+        {
+            ulong magnitude = EightDigitPairs(Ssse3.Shuffle(kept, Vector128.Create(ShuffleWindow.Slice(length, 16))));
+            ulong negate = 0 - (ulong)sign;
+            typeWord = TapeType.Make(TapeType.Int64, 0);
+            value = (magnitude ^ negate) - negate;
+            return true;
+        }
+
+        // A decimal: a period, then digits up to the end.
+        if ((other & (other - 1)) != 0 || buf[src + integerEnd] != (byte)'.' || integerEnd == length - 1)
+        {
+            return false;
+        }
+        Vector128<byte> joined = Ssse3.Shuffle(kept, Vector128.Create(DropByte.Slice(16 * integerEnd, 16)));
+        ulong mantissa = EightDigitPairs(Ssse3.Shuffle(joined, Vector128.Create(ShuffleWindow.Slice(length - 1, 16))));
+        double d = mantissa / PowerOfTen[length - 1 - integerEnd];
+        typeWord = TapeType.Make(TapeType.Double, 0);
+        value = BitConverter.DoubleToUInt64Bits(d) | ((ulong)sign << 63);
+        return true;
+    }
+
+    /// <summary>
+    /// Parses the numbers of an array from structural <paramref name="pos"/> (a number) on, as long as a comma and
+    /// another number follow, into <c>tape[tp..]</c> (two words each).
+    /// </summary>
+    /// <returns>How many numbers, or -1 when one is invalid.</returns>
+    /// <remarks>
+    /// The caller guarantees a structural after each value (the array closes). Out of line, with the numbers that follow
+    /// in one call: in a tape builder's whole state machine, the register allocator spills around every number.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int ParseRun(ReadOnlySpan<byte> buf, uint[] idx, int pos, ulong[] tape, int tp)
+    {
+        int count = 0;
+        while (true)
+        {
+            int at = (int)idx[pos];
+            int end = (int)idx[pos + 1];
+            if (!TryParseShort(buf, at, end, out ulong typeWord, out ulong value)
+                && Parse(buf, at, out typeWord, out value) != SimdJsonError.None)
+            {
+                return -1;
+            }
+            Span<ulong> two = tape.AsSpan(tp, 2);
+            two[0] = typeWord;
+            two[1] = value;
+            count++;
+            tp += 2;
+            if (buf[end] != (byte)',')
+            {
+                return count;
+            }
+            byte c = buf[(int)idx[pos + 2]];
+            if ((uint)(c - '0') > 9 && c != (byte)'-')
+            {
+                return count;
+            }
+            pos += 2;
+        }
+    }
+
+    /// <summary>
     /// Parses the number starting at <c>buf[src]</c> into two tape words.
     /// The caller guarantees that a byte that cannot belong to a number exists before the end of <paramref name="buf"/>.
     /// </summary>
@@ -277,12 +401,7 @@ internal static partial class NumberParser
             uint isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10)).ExtractMostSignificantBits();
             int n = BitOperations.TrailingZeroCount(~isDigit); // 0..16
 
-            Vector128<byte> aligned = Ssse3.Shuffle(digits, Vector128.Create(ShuffleWindow.Slice(n, 16)));
-            Vector128<short> pairs = Ssse3.MultiplyAddAdjacent(aligned, Vector128.Create((sbyte)10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1));
-            Vector128<int> quads = Sse2.MultiplyAddAdjacent(pairs, Vector128.Create((short)100, 1, 100, 1, 100, 1, 100, 1));
-            Vector128<ushort> packed = Sse41.PackUnsignedSaturate(quads, quads);
-            Vector128<uint> eights = Sse2.MultiplyAddAdjacent(packed.AsInt16(), Vector128.Create((short)10000, 1, 10000, 1, 10000, 1, 10000, 1)).AsUInt32();
-            ulong run = (ulong)eights.ToScalar() * 100000000 + eights.GetElement(1);
+            ulong run = EightDigitPairs(Ssse3.Shuffle(digits, Vector128.Create(ShuffleWindow.Slice(n, 16))));
 
             value = value * PowerOfTenU64[n] + run;
             p += n;
@@ -353,6 +472,17 @@ internal static partial class NumberParser
             return ArmBase.Arm64.MultiplyHigh(a, b);
         }
         return Math.BigMul(a, b, out _);
+    }
+
+    /// <summary>The value of 16 right-aligned digits (0 to 9 each, zeros before fewer digits).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong EightDigitPairs(Vector128<byte> aligned)
+    {
+        Vector128<short> pairs = Ssse3.MultiplyAddAdjacent(aligned, Vector128.Create((sbyte)10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1));
+        Vector128<int> quads = Sse2.MultiplyAddAdjacent(pairs, Vector128.Create((short)100, 1, 100, 1, 100, 1, 100, 1));
+        Vector128<ushort> packed = Sse41.PackUnsignedSaturate(quads, quads);
+        Vector128<uint> eights = Sse2.MultiplyAddAdjacent(packed.AsInt16(), Vector128.Create((short)10000, 1, 10000, 1, 10000, 1, 10000, 1)).AsUInt32();
+        return (ulong)eights.ToScalar() * 100000000 + eights.GetElement(1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
