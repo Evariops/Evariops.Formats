@@ -36,6 +36,12 @@ public sealed class SimdJsonParser
     /// </summary>
     private const int MinBatchStructurals = 64;
 
+    /// <summary>
+    /// Inputs of <see cref="ParseMany"/> whose stage 1 runs a branch-free choice (<see cref="BranchFree"/>) before the
+    /// next one measures again how the blocks take its branch.
+    /// </summary>
+    private const int BranchFreeInputs = 15;
+
     private static readonly SimdJsonImplementation s_best = DetectBest();
 
     private readonly SimdJsonImplementation _implementation;
@@ -48,6 +54,12 @@ public sealed class SimdJsonParser
     private byte[] _scratch = [];
     private int _capacity;
     private int _inputVersion; // changes with every input given to the parser: a stream checks that the structurals are still its own
+
+    // The stage 1 of ParseMany with AVX-512 (see StreamStage1): the branches per block that the last measured input
+    // took both ways, and the inputs left before the next measure.
+    private bool _branchFreeEscapes;
+    private bool _branchFreeDense;
+    private int _branchFreeInputsLeft;
 
     /// <summary>Creates a parser using the fastest kernel available.</summary>
     /// <param name="maxDepth">Maximum nesting depth of objects and arrays.</param>
@@ -291,7 +303,7 @@ public sealed class SimdJsonParser
         int n;
         SimdJsonError error = _implementation switch
         {
-            SimdJsonImplementation.Avx512 => Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n),
+            SimdJsonImplementation.Avx512 => StreamStage1(utf8Json, out n),
             SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n),
             SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier>(utf8Json, _structurals, out n),
             _ => Stage1.Run<ScalarClassifier>(utf8Json, _structurals, out n),
@@ -315,6 +327,46 @@ public sealed class SimdJsonParser
         }
         return new SimdJsonDocumentStream(this, utf8Json, version, n, bound, SimdJsonError.None);
     }
+
+    /// <summary>
+    /// Stage 1 of <see cref="ParseMany"/> with AVX-512. Each per-block branch whose outcomes the last measured input
+    /// mixed (see <see cref="Mixed"/>) runs branch-free for the next <see cref="BranchFreeInputs"/> inputs; the input
+    /// after them, run with branches, measures again.
+    /// </summary>
+    /// <remarks>
+    /// The inputs of a stream are alike: slices of one file, records of one kind. Records of 160 bytes that each have
+    /// an escaped string (the compressed-JSON demo's) put a backslash in half the blocks, and more than 16 structurals
+    /// in a third of them, both in no order the CPU can learn: branch-free, they parse 4% faster. Where most blocks take
+    /// the same way, the branches cost nothing and the branch-free code is extra work (Bluesky posts: 3% slower).
+    /// </remarks>
+    private SimdJsonError StreamStage1(ReadOnlySpan<byte> utf8Json, out int n)
+    {
+        if (_branchFreeInputsLeft > 0)
+        {
+            _branchFreeInputsLeft--;
+            return _branchFreeEscapes
+                ? _branchFreeDense
+                    ? Stage1.Run<Avx512Classifier, BranchFree, BranchFree>(utf8Json, _structurals, out n, out _)
+                    : Stage1.Run<Avx512Classifier, BranchFree, Branching>(utf8Json, _structurals, out n, out _)
+                : Stage1.Run<Avx512Classifier, Branching, BranchFree>(utf8Json, _structurals, out n, out _);
+        }
+
+        SimdJsonError error = Stage1.Run<Avx512Classifier, Branching, Branching>(utf8Json, _structurals, out n, out BlockCounts counts);
+        _branchFreeEscapes = Mixed(counts.Escapes, counts.Blocks);
+        _branchFreeDense = Mixed(counts.Dense, counts.Blocks);
+        _branchFreeInputsLeft = _branchFreeEscapes || _branchFreeDense ? BranchFreeInputs : 0;
+        return error;
+    }
+
+    /// <summary>The branch-free choices of the next stage 1 of <see cref="ParseMany"/> with AVX-512 (tests).</summary>
+    internal (bool Escapes, bool Dense) NextStreamStage1 =>
+        _branchFreeInputsLeft > 0 ? (_branchFreeEscapes, _branchFreeDense) : (false, false);
+
+    /// <summary>
+    /// Whether a branch taken by <paramref name="taken"/> of <paramref name="blocks"/> blocks mixes its outcomes enough to
+    /// be mispredicted often: between 1/8 and 7/8 of at least 64 blocks.
+    /// </summary>
+    private static bool Mixed(int taken, int blocks) => blocks >= 64 && 8L * taken >= blocks && 8L * taken <= 7L * blocks;
 
     /// <summary>
     /// Parses the document of a stream that starts at structural <paramref name="next"/>, and moves

@@ -187,25 +187,51 @@ public class ConformanceTests
             }
 
             SimdJsonError expectedError = Stage1.Run(new ScalarClassifier(true), input, expected, out int expectedCount);
+            // Each kernel with every choice of branches (branch-free escapes, branch-free dense blocks).
             foreach (SimdJsonImplementation kernel in Kernels.Supported)
             {
-                int count;
-                SimdJsonError error = kernel switch
+                for (int choices = 0; choices < 4; choices++)
                 {
-                    SimdJsonImplementation.Avx512 => Stage1.Run(new Avx512Classifier(), input, actual, out count),
-                    SimdJsonImplementation.Avx2 => Stage1.Run(new Avx2Classifier(), input, actual, out count),
-                    SimdJsonImplementation.Vector128 => Stage1.Run(new Vector128Classifier(), input, actual, out count),
-                    _ => Stage1.Run(new ScalarClassifier(true), input, actual, out count),
-                };
-                // The alphabet contains "é" split arbitrarily, so UTF-8 errors are expected; compare the rest.
-                if (error != SimdJsonError.InvalidUtf8)
-                {
-                    Assert.True(expectedError == error, $"{kernel}: {error} vs {expectedError}");
+                    Array.Fill(actual, uint.MaxValue); // nothing left from the previous run
+                    int count;
+                    BlockCounts counts;
+                    SimdJsonError error = kernel switch
+                    {
+                        SimdJsonImplementation.Avx512 => RunWithChoices(new Avx512Classifier(), choices, input, actual, out count, out counts),
+                        SimdJsonImplementation.Avx2 => RunWithChoices(new Avx2Classifier(), choices, input, actual, out count, out counts),
+                        SimdJsonImplementation.Vector128 => RunWithChoices(new Vector128Classifier(), choices, input, actual, out count, out counts),
+                        _ => RunWithChoices(new ScalarClassifier(true), choices, input, actual, out count, out counts),
+                    };
+                    string context = $"{kernel}, choices {choices}";
+                    // The alphabet contains "é" split arbitrarily, so UTF-8 errors are expected; compare the rest.
+                    if (error != SimdJsonError.InvalidUtf8)
+                    {
+                        Assert.True(expectedError == error, $"{context}: {error} vs {expectedError}");
+                    }
+                    Assert.Equal(expectedCount, count);
+                    Assert.True(expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count)), $"{context}: indices differ for {Encoding.UTF8.GetString(input)}");
+
+                    // What the blocks showed, counted for the choices that branch.
+                    int blocks = (len + 63) / 64;
+                    Assert.Equal(blocks, counts.Blocks);
+                    int escapes = Enumerable.Range(0, blocks).Count(b => input.AsSpan(64 * b, Math.Min(64, len - 64 * b)).Contains((byte)'\\'));
+                    Assert.Equal((choices & 1) == 0 ? escapes : 0, counts.Escapes);
+                    int dense = expected.Take(count).GroupBy(i => i / 64).Count(g => g.Count() > 16);
+                    bool countsDense = (choices & 2) == 0 && kernel == SimdJsonImplementation.Avx512 && Avx512Classifier.UsesCompressFlatten;
+                    Assert.Equal(countsDense ? dense : 0, counts.Dense);
                 }
-                Assert.Equal(expectedCount, count);
-                Assert.True(expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count)), $"{kernel}: indices differ for {Encoding.UTF8.GetString(input)}");
             }
         }
+
+        static SimdJsonError RunWithChoices<T>(T classifier, int choices, byte[] input, uint[] indices, out int count, out BlockCounts counts)
+            where T : struct, IBlockClassifier<T>
+            => choices switch
+            {
+                0 => Stage1.Run<T, Branching, Branching>(classifier, input, indices, out count, out counts),
+                1 => Stage1.Run<T, BranchFree, Branching>(classifier, input, indices, out count, out counts),
+                2 => Stage1.Run<T, Branching, BranchFree>(classifier, input, indices, out count, out counts),
+                _ => Stage1.Run<T, BranchFree, BranchFree>(classifier, input, indices, out count, out counts),
+            };
     }
 
     /// <summary>The SIMD UTF-8 validation agrees with <see cref="System.Text.Unicode.Utf8.IsValid"/>.</summary>

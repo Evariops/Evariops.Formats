@@ -27,12 +27,52 @@ internal interface IBlockClassifier<TSelf>
 }
 
 /// <summary>
+/// How stage 1 makes one of its per-block choices: with a branch (<see cref="Branching"/>) or with branch-free code
+/// that does the work of both outcomes (<see cref="BranchFree"/>). The branch costs nothing where most blocks take
+/// the same way, and a misprediction in every few blocks where they mix, as in records that each have an escaped
+/// string.
+/// </summary>
+internal interface IBlockChoice
+{
+    static abstract bool IsBranchFree { get; }
+}
+
+/// <summary>A branch per block: the default.</summary>
+internal struct Branching : IBlockChoice
+{
+    public static bool IsBranchFree => false;
+}
+
+/// <summary>Branch-free code: for blocks that mix the outcomes of the branch.</summary>
+internal struct BranchFree : IBlockChoice
+{
+    public static bool IsBranchFree => true;
+}
+
+/// <summary>
+/// What stage 1 saw of the blocks, for the choice of <see cref="IBlockChoice"/> on the next input; counted where the
+/// choice is <see cref="Branching"/> only.
+/// </summary>
+internal struct BlockCounts
+{
+    /// <summary>The 64-byte blocks, the last partial one included.</summary>
+    public int Blocks;
+
+    /// <summary>Blocks with a backslash.</summary>
+    public int Escapes;
+
+    /// <summary>Blocks of more than 16 structurals (AVX-512 VBMI2 flattening only).</summary>
+    public int Dense;
+}
+
+/// <summary>
 /// Scalar part of stage 1, shared by all kernels: escape detection, string mask (prefix XOR),
 /// scalar-start detection. Works on 64-bit masks and carries state from block to block.
 /// </summary>
 internal struct StructuralScanner
 {
     private const ulong EvenBits = 0x5555555555555555UL;
+    private const ulong OddBits = 0xAAAAAAAAAAAAAAAAUL;
 
     private ulong _prevEscaped;   // 1 if the first byte of the next block is escaped
     private ulong _prevInString;  // all ones if the next block starts inside a string
@@ -41,18 +81,31 @@ internal struct StructuralScanner
 
     public readonly bool EndsInsideString => _prevInString != 0;
 
+    /// <summary>The structurals of the next block; <paramref name="escapeBlocks"/> counts the blocks with a backslash
+    /// (with <see cref="Branching"/> only).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ulong Next(ulong backslash, ulong quote, ulong whitespace, ulong op, ulong control)
+    public ulong Next<TEscapes>(ulong backslash, ulong quote, ulong whitespace, ulong op, ulong control, ref int escapeBlocks)
+        where TEscapes : struct, IBlockChoice
     {
         // 1. Escaped characters: the character after an odd-length run of backslashes.
         ulong escaped;
-        if (backslash == 0)
+        if (TEscapes.IsBranchFree)
+        {
+            // simdjson's json_escape_scanner: in a run of backslashes, the subtraction carries from its start, and the
+            // odd bits tell the escapes from the escaped bytes; code has both.
+            ulong potentialEscape = backslash & ~_prevEscaped;
+            ulong code = (((potentialEscape << 1) | OddBits) - potentialEscape) ^ OddBits;
+            escaped = code ^ (backslash | _prevEscaped);
+            _prevEscaped = (code & backslash) >> 63;
+        }
+        else if (backslash == 0)
         {
             escaped = _prevEscaped;
             _prevEscaped = 0;
         }
         else
         {
+            escapeBlocks++;
             backslash &= ~_prevEscaped;
             ulong followsEscape = (backslash << 1) | _prevEscaped;
             ulong oddSequenceStarts = backslash & ~EvenBits & ~followsEscape;
@@ -118,23 +171,47 @@ internal static class Stage1
     /// local to zero on every parse (the AVX-512 state alone is 192 bytes).</remarks>
     public static SimdJsonError Run<T>(ReadOnlySpan<byte> input, Span<uint> indices, out int count)
         where T : struct, IBlockClassifier<T>
-        => Run(T.Create(input), input, indices, out count);
+        => Run<T, Branching, Branching>(T.Create(input), input, indices, out count, out _);
+
+    /// <summary>
+    /// Same as <see cref="Run{T}(ReadOnlySpan{byte}, Span{uint}, out int)"/>, with a choice of branches: for the escapes
+    /// (<typeparamref name="TEscapes"/>) and for blocks of more than 16 structurals (<typeparamref name="TDense"/>,
+    /// AVX-512 VBMI2 flattening only). <paramref name="counts"/> tells what the blocks showed, for the branches of
+    /// choice <see cref="Branching"/>.
+    /// </summary>
+    public static SimdJsonError Run<T, TEscapes, TDense>(ReadOnlySpan<byte> input, Span<uint> indices, out int count, out BlockCounts counts)
+        where T : struct, IBlockClassifier<T>
+        where TEscapes : struct, IBlockChoice
+        where TDense : struct, IBlockChoice
+        => Run<T, TEscapes, TDense>(T.Create(input), input, indices, out count, out counts);
 
     /// <summary>Same as <see cref="Run{T}(ReadOnlySpan{byte}, Span{uint}, out int)"/> with a given kernel state (tests).</summary>
     public static SimdJsonError Run<T>(T classifier, ReadOnlySpan<byte> input, Span<uint> indices, out int count)
         where T : struct, IBlockClassifier<T>
+        => Run<T, Branching, Branching>(classifier, input, indices, out count, out _);
+
+    /// <summary>
+    /// Same as <see cref="Run{T, TEscapes, TDense}(ReadOnlySpan{byte}, Span{uint}, out int, out BlockCounts)"/> with a
+    /// given kernel state (tests).
+    /// </summary>
+    public static SimdJsonError Run<T, TEscapes, TDense>(T classifier, ReadOnlySpan<byte> input, Span<uint> indices, out int count, out BlockCounts counts)
+        where T : struct, IBlockClassifier<T>
+        where TEscapes : struct, IBlockChoice
+        where TDense : struct, IBlockChoice
     {
         StructuralScanner scanner = default;
         int tail = 0;
         int len = input.Length;
         int idx = 0;
+        int escapeBlocks = 0;
+        int denseBlocks = 0;
 
         for (; idx <= len - 64; idx += 64)
         {
             classifier.Classify(input.Slice(idx, 64), out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
-            ulong structurals = scanner.Next(backslash, quote, whitespace, op, control);
+            ulong structurals = scanner.Next<TEscapes>(backslash, quote, whitespace, op, control, ref escapeBlocks);
             tail = T.UsesCompressFlatten
-                ? FlattenCompress(indices, tail, (uint)idx, structurals)
+                ? FlattenCompress<TDense>(indices, tail, (uint)idx, structurals, ref denseBlocks)
                 : Flatten(indices, tail, (uint)idx, structurals);
         }
 
@@ -146,13 +223,14 @@ internal static class Stage1
             block.Fill((byte)' ');
             input.Slice(idx).CopyTo(block);
             classifier.Classify(block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
-            ulong structurals = scanner.Next(backslash, quote, whitespace, op, control);
+            ulong structurals = scanner.Next<TEscapes>(backslash, quote, whitespace, op, control, ref escapeBlocks);
             tail = T.UsesCompressFlatten
-                ? FlattenCompress(indices, tail, (uint)idx, structurals)
+                ? FlattenCompress<TDense>(indices, tail, (uint)idx, structurals, ref denseBlocks)
                 : Flatten(indices, tail, (uint)idx, structurals);
         }
 
         count = tail;
+        counts = new BlockCounts { Blocks = (len + 63) >> 6, Escapes = escapeBlocks, Dense = denseBlocks };
 
         if (classifier.HasUtf8Error())
         {
@@ -220,10 +298,13 @@ internal static class Stage1
 
     /// <summary>
     /// AVX-512 VBMI2 version: packs the positions of the set bits with <c>vpcompressb</c>, widens them to 32 bits
-    /// and stores 16 entries at a time. Blocks with up to 16 structurals take a single branch-free path.
+    /// and stores 16 entries at a time. Blocks with up to 16 structurals take a single branch-free path; with
+    /// <see cref="BranchFree"/>, blocks with up to 32, the first 32 entries being always written. With
+    /// <see cref="Branching"/>, <paramref name="denseBlocks"/> counts the blocks of more than 16 structurals.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int FlattenCompress(Span<uint> indices, int tail, uint idx, ulong bits)
+    private static int FlattenCompress<TDense>(Span<uint> indices, int tail, uint idx, ulong bits, ref int denseBlocks)
+        where TDense : struct, IBlockChoice
     {
         if (bits == 0)
         {
@@ -246,8 +327,18 @@ internal static class Stage1
         Span<uint> dst = indices.Slice(tail, 64);
         Vector512<uint> start = Vector512.Create(idx);
         (Avx512F.ConvertToVector512UInt32(positions.GetLower().GetLower()) + start).CopyTo(dst);
-        if (cnt > 16)
+        if (TDense.IsBranchFree)
         {
+            (Avx512F.ConvertToVector512UInt32(positions.GetLower().GetUpper()) + start).CopyTo(dst.Slice(16));
+            if (cnt > 32)
+            {
+                (Avx512F.ConvertToVector512UInt32(positions.GetUpper().GetLower()) + start).CopyTo(dst.Slice(32));
+                (Avx512F.ConvertToVector512UInt32(positions.GetUpper().GetUpper()) + start).CopyTo(dst.Slice(48));
+            }
+        }
+        else if (cnt > 16)
+        {
+            denseBlocks++;
             (Avx512F.ConvertToVector512UInt32(positions.GetLower().GetUpper()) + start).CopyTo(dst.Slice(16));
             if (cnt > 32)
             {

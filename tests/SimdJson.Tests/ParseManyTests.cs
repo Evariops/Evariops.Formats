@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using SimdJson.Internal;
 
 namespace SimdJson.Tests;
 
@@ -333,6 +334,43 @@ public class ParseManyTests
             },
             _ => element.ToJsonString(),
         };
+    }
+
+    /// <summary>
+    /// Records with an escaped string each mix the outcomes of stage 1's branches from block to block: the stream's
+    /// stage 1 goes branch-free for the next inputs, and back once the inputs no longer mix them. The documents are the
+    /// same throughout.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Kernels.All), MemberType = typeof(Kernels))]
+    public void Stage1_choices_follow_the_inputs(string kernel)
+    {
+        var rng = new Random(79);
+        byte[] mixed = Utf8(string.Concat(Enumerable.Range(0, 300).Select(i =>
+            $"{{\"id\":{i},\"active\":{(rng.Next(3) == 0 ? "false" : "true")},\"user\":{{\"name\":\"user_{i}\",\"tags\":[\"guest\"{(rng.Next(2) == 0 ? ",\"admin\"" : "")}]}}," +
+            $"\"score\":{rng.Next(-9999, 9999)},\"note\":\"tricky }},{{ \\\"quoted\\\" ]\\n{{\\n {new string('x', rng.Next(60))}\"}}\n")));
+        byte[] plain = Utf8(string.Concat(Enumerable.Range(0, 300).Select(i => $"{{\"id\":{i},\"name\":\"{new string('n', 40 + rng.Next(80))}\"}}\n")));
+
+        var single = new SimdJsonParser();
+        string[] Expected(byte[] input) => Encoding.UTF8.GetString(input).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => single.Parse(Utf8(line)).ToJsonString()).ToArray();
+        string[] mixedDocuments = Expected(mixed);
+        string[] plainDocuments = Expected(plain);
+
+        SimdJsonParser parser = Kernels.CreateParser(kernel);
+        bool adapts = parser.Implementation == SimdJsonImplementation.Avx512;
+        for (int i = 0; i < 40; i++)
+        {
+            bool isMixed = i < 20;
+            List<(string Json, int Offset)> documents = ReadAll(parser, isMixed ? mixed : plain, out SimdJsonError error);
+            Assert.Equal(SimdJsonError.None, error);
+            Assert.Equal(isMixed ? mixedDocuments : plainDocuments, documents.Select(d => d.Json));
+            if (i == 0 && adapts)
+            {
+                Assert.Equal((true, Avx512Classifier.UsesCompressFlatten), parser.NextStreamStage1);
+            }
+        }
+        Assert.Equal((false, false), parser.NextStreamStage1);
     }
 
     /// <summary>The real-world files joined into one stream: the same values as parsed one by one.</summary>
