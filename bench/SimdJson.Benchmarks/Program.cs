@@ -14,7 +14,7 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        if (args.Length > 0 && args[0] is "quick" or "walk" or "stage1" or "numbers" or "strings" or "phases" or "ndjson")
+        if (args.Length > 0 && args[0] is "quick" or "walk" or "stage1" or "numbers" or "strings" or "phases" or "ndjson" or "deserialize" or "serialize")
         {
             // Less noise for the Stopwatch modes: one core, high priority.
             using var process = Process.GetCurrentProcess();
@@ -54,6 +54,14 @@ internal static class Program
         if (args.Length > 0 && args[0] == "phases")
         {
             return QuickBench.Phases(args.Skip(1).ToArray());
+        }
+        if (args.Length > 0 && args[0] == "deserialize")
+        {
+            return SerializationBench.Deserialize(args.Skip(1).ToArray());
+        }
+        if (args.Length > 0 && args[0] == "serialize")
+        {
+            return SerializationBench.Serialize(args.Skip(1).ToArray());
         }
 
         IConfig config = DefaultConfig.Instance
