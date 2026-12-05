@@ -105,6 +105,60 @@ public class ParserTests
         }
     }
 
+    /// <summary>
+    /// Literals and near-literals, followed by 0 to 11 bytes before the end of the input (the 8 bytes read at once, or
+    /// the end near): accepted exactly as System.Text.Json accepts them, alone and in a stream, with the same values.
+    /// </summary>
+    [Fact]
+    public void Literals_are_validated_at_any_distance_from_the_end()
+    {
+        string[] tokens =
+        [
+            "true", "false", "null", "tru", "fals", "nul", "t", "f", "n", "truex", "falsex", "nullx", "true1", "false-",
+            "null0", "trUe", "falsE", "nulL", "fale", "ttrue", "true\"", "false\"\"", "nulll",
+        ];
+        string[] shapes = ["[{0}]", "[{0},1]", "{{\"a\":{0}}}", "[ {0} ]", "[{0}\n]", "[{0},{0}]"];
+        foreach (string token in tokens)
+        {
+            foreach (string shape in shapes)
+            {
+                for (int padding = 0; padding < 12; padding++)
+                {
+                    string json = string.Format(System.Globalization.CultureInfo.InvariantCulture, shape, token) + new string(' ', padding);
+                    string? expected;
+                    try
+                    {
+                        using var document = System.Text.Json.JsonDocument.Parse(json);
+                        expected = System.Text.Json.JsonSerializer.Serialize(document.RootElement);
+                    }
+                    catch (System.Text.Json.JsonException)
+                    {
+                        expected = null;
+                    }
+
+                    foreach (SimdJsonImplementation kernel in Kernels.Supported)
+                    {
+                        var parser = new SimdJsonParser(kernel);
+                        SimdJsonError error = parser.TryParse(Encoding.UTF8.GetBytes(json), out SimdJsonElement root);
+                        Assert.True((error == SimdJsonError.None) == (expected is not null), $"{kernel}: {error} for {json}");
+                        if (expected is not null)
+                        {
+                            Assert.Equal(expected, root.ToJsonString());
+                        }
+
+                        SimdJsonDocumentStream stream = parser.ParseMany(Encoding.UTF8.GetBytes(json));
+                        bool moved = stream.TryMoveNext(out error);
+                        Assert.True(moved == (expected is not null), $"{kernel}, stream: {error} for {json}");
+                        if (moved)
+                        {
+                            Assert.Equal(expected, stream.Current.ToJsonString());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     [Fact]
     public void Rejects_invalid_utf8_with_every_kernel()
     {
