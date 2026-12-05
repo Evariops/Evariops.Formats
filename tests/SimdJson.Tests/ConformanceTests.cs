@@ -75,6 +75,7 @@ public class ConformanceTests
             SimdJsonElement root = parser.Parse(json);
             DomComparer.AssertEqual(root, expected.RootElement);
             Assert.True(parser.Document.TapeLength <= json.Length + 3);
+            TapeChecks.AssertNumberOffsets(parser, json);
         }
     }
 
@@ -100,6 +101,7 @@ public class ConformanceTests
                 Assert.True(error == SimdJsonError.None, $"{parser.Implementation}: {error} on {Encoding.UTF8.GetString(json)}");
                 DomComparer.AssertEqual(root, expected.RootElement);
                 Assert.True(parser.Document.TapeLength <= json.Length + 3);
+                TapeChecks.AssertNumberOffsets(parser, json);
             }
         }
     }

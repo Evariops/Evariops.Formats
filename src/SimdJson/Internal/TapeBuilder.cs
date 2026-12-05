@@ -19,6 +19,28 @@ internal readonly struct TapeCounts(int tapeLength, int numbers)
 }
 
 /// <summary>
+/// Whether the type words of numbers keep the input offset of their text (see <see cref="TapeType"/>): only typed reads
+/// (<see cref="SimdJsonParser.Deserialize{T}"/>) need it, for exact <c>decimal</c> and <c>float</c>. A type argument
+/// rather than a flag, so that plain parsing runs the code it ran before (measured: 1% to 2% on small documents).
+/// </summary>
+internal interface INumberOffsets
+{
+    static abstract bool Keep { get; }
+}
+
+/// <summary>Numbers without their input offset: plain parsing.</summary>
+internal struct NoNumberOffsets : INumberOffsets
+{
+    public static bool Keep => false;
+}
+
+/// <summary>Numbers with their input offset: typed reads.</summary>
+internal struct KeepNumberOffsets : INumberOffsets
+{
+    public static bool Keep => true;
+}
+
+/// <summary>
 /// Stage 2: walks the structural indices and builds the tape (iterative state machine, simdjson's tape_builder).
 /// </summary>
 /// <remarks>
@@ -72,7 +94,8 @@ internal static class TapeBuilder
     /// the memory round trip costs mesh 6%: the depth stays a local.
     /// </para>
     /// </remarks>
-    public static SimdJsonError Build(ReadOnlySpan<byte> buf, uint[] idx, int n, ulong[] tape, byte[] strings, int maxDepth, out int tapeLength)
+    public static SimdJsonError Build<TOffsets>(ReadOnlySpan<byte> buf, uint[] idx, int n, ulong[] tape, byte[] strings, int maxDepth, out int tapeLength)
+        where TOffsets : struct, INumberOffsets
     {
         int tp = 1; // tape[0] is the root word, written last; until then it holds the depth (DepthInTape)
         int sp = 0;
@@ -249,7 +272,7 @@ internal static class TapeBuilder
                 return error;
             }
             Span<ulong> two = tape.AsSpan(tp, 2);
-            two[0] = typeWord;
+            two[0] = TOffsets.Keep ? typeWord | (uint)at : typeWord;
             two[1] = value;
             tp += 2;
         }
@@ -387,12 +410,13 @@ internal static class TapeBuilder
     /// array or an object (left to <see cref="BuildScalarDocument"/>); otherwise the error, negated.
     /// </returns>
     /// <remarks>
-    /// A copy of <see cref="Build"/> rather than parameters added to it: the register allocator is sensitive to any
-    /// change of the method (a start structural and an end position as parameters cost twitter 1% to 3%). Numbers are
-    /// parsed in place, without <see cref="NumberBatch"/>: the documents of a stream are mostly small, and their
+    /// A copy of <see cref="Build{TOffsets}"/> rather than parameters added to it: the register allocator is sensitive to
+    /// any change of the method (a start structural and an end position as parameters cost twitter 1% to 3%). Numbers
+    /// are parsed in place, without <see cref="NumberBatch"/>: the documents of a stream are mostly small, and their
     /// structurals are not counted before their tape is built.
     /// </remarks>
-    public static int BuildNext(ReadOnlySpan<byte> buf, uint[] idx, int root, int bound, ulong[] tape, byte[] strings, int maxDepth)
+    public static int BuildNext<TOffsets>(ReadOnlySpan<byte> buf, uint[] idx, int root, int bound, ulong[] tape, byte[] strings, int maxDepth)
+        where TOffsets : struct, INumberOffsets
     {
         int tp = 1; // tape[0] is the root word, written last; until then it holds the depth (DepthInTape)
         int sp = 0;
@@ -565,7 +589,7 @@ internal static class TapeBuilder
             if ((frame & ArrayBit) != 0)
             {
                 // The numbers of an array, with the ones that follow, in one call.
-                int count = NumberParser.ParseRun(buf, idx, pos - 1, tape, tp);
+                int count = NumberParser.ParseRun<TOffsets>(buf, idx, pos - 1, tape, tp);
                 if (count < 0)
                 {
                     return -(int)SimdJsonError.InvalidNumber;
@@ -586,7 +610,7 @@ internal static class TapeBuilder
                     }
                 }
                 Span<ulong> two = tape.AsSpan(tp, 2);
-                two[0] = typeWord;
+                two[0] = TOffsets.Keep ? typeWord | (uint)at : typeWord;
                 two[1] = value;
                 tp += 2;
             }
@@ -1070,7 +1094,8 @@ internal static class TapeBuilder
             {
                 return error;
             }
-            tape[1] = word0;
+            // A number keeps the input offset of its text (see TapeType), not the offset in the scratch copy.
+            tape[1] = words == 2 ? word0 | idx[0] : word0;
             tape[2] = word1;
         }
 

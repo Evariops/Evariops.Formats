@@ -1,0 +1,515 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.Unicode;
+using SimdJson.Internal;
+
+namespace SimdJson;
+
+/// <summary>
+/// Writes minified UTF-8 JSON. It is what the code generated for <see cref="ISimdJsonSerializable{TSelf}"/> writes
+/// with, and what <see cref="SimdJsonElement.WriteTo(System.Buffers.IBufferWriter{byte})"/> uses.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The writer keeps no separator state: the caller writes the commas and colons. Generated code writes them with the
+/// property names, as UTF-8 literals (<c>,"name":</c>), which is one copy per property. <see cref="WriteStartObject"/>
+/// and <see cref="WriteStartArray"/> count the depth, so that a cycle in an object graph ends with an exception rather
+/// than a stack overflow.
+/// </para>
+/// <para>
+/// Strings are escaped minimally: <c>"</c>, <c>\</c> and the control characters below U+0020 (as <c>\n</c>, <c>\t</c>...
+/// or <c>\u00XX</c>). Everything else, non-ASCII text included, is written as UTF-8. This differs from the default of
+/// System.Text.Json, which also escapes non-ASCII and HTML-sensitive characters: the output is smaller and parses to
+/// the same values.
+/// </para>
+/// <para>
+/// A writer created on an <see cref="IBufferWriter{T}"/> writes into the spans it gets from it, and commits them as it
+/// goes: call <see cref="Flush"/> at the end to commit the last one.
+/// </para>
+/// </remarks>
+public ref struct SimdJsonWriter
+{
+    private const int MinimumChunk = 256;
+
+    private Span<byte> _buffer;
+    private int _position;
+    private readonly IBufferWriter<byte>? _output;
+    private readonly SimdJsonSerializer? _owner;
+    private readonly int _maxDepth;
+    private int _depth;
+
+    /// <summary>Creates a writer that writes into <paramref name="output"/>.</summary>
+    /// <param name="output">Where the JSON goes. Call <see cref="Flush"/> at the end.</param>
+    /// <param name="maxDepth">Maximum nesting depth of objects and arrays (the parser's default).</param>
+    public SimdJsonWriter(IBufferWriter<byte> output, int maxDepth = SimdJsonParser.DefaultMaxDepth)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
+        _output = output;
+        _maxDepth = maxDepth;
+    }
+
+    /// <summary>A writer into the buffer of a <see cref="SimdJsonSerializer"/>, which grows it on demand.</summary>
+    internal SimdJsonWriter(SimdJsonSerializer owner, byte[] buffer, int maxDepth)
+    {
+        _owner = owner;
+        _maxDepth = maxDepth;
+        _buffer = buffer;
+    }
+
+    /// <summary>Bytes written and not committed yet: the whole output for a serializer's writer.</summary>
+    public readonly int BytesPending => _position;
+
+    /// <summary>Objects and arrays open at the current position.</summary>
+    public readonly int CurrentDepth => _depth;
+
+    /// <summary>The bytes written into the buffer of a serializer.</summary>
+    internal readonly ReadOnlySpan<byte> Written => _buffer.Slice(0, _position);
+
+    /// <summary>Commits the bytes written to the <see cref="IBufferWriter{T}"/> (does nothing for a serializer's writer).</summary>
+    public void Flush()
+    {
+        if (_output is not null && _position != 0)
+        {
+            _output.Advance(_position);
+            _buffer = default;
+            _position = 0;
+        }
+    }
+
+    // ------------------------------------------------------------------ structure
+
+    /// <summary>Writes the raw UTF-8 bytes of <paramref name="utf8Json"/>, without validation or escaping.</summary>
+    /// <remarks>For JSON known to be valid, such as the <c>,"name":</c> literals of generated code.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteRaw(scoped ReadOnlySpan<byte> utf8Json)
+    {
+        if (utf8Json.Length > _buffer.Length - _position)
+        {
+            Grow(utf8Json.Length);
+        }
+        utf8Json.CopyTo(_buffer.Slice(_position));
+        _position += utf8Json.Length;
+    }
+
+    /// <summary>Writes <c>{</c>.</summary>
+    /// <exception cref="SimdJsonException">The depth exceeds the maximum (<see cref="SimdJsonError.DepthExceeded"/>): often a cycle.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteStartObject()
+    {
+        if (++_depth > _maxDepth)
+        {
+            ThrowDepthExceeded();
+        }
+        WriteByte((byte)'{');
+    }
+
+    /// <summary>Writes <c>}</c>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteEndObject()
+    {
+        _depth--;
+        WriteByte((byte)'}');
+    }
+
+    /// <summary>Writes <c>[</c>.</summary>
+    /// <exception cref="SimdJsonException">The depth exceeds the maximum (<see cref="SimdJsonError.DepthExceeded"/>): often a cycle.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteStartArray()
+    {
+        if (++_depth > _maxDepth)
+        {
+            ThrowDepthExceeded();
+        }
+        WriteByte((byte)'[');
+    }
+
+    /// <summary>Writes <c>]</c>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteEndArray()
+    {
+        _depth--;
+        WriteByte((byte)']');
+    }
+
+    /// <summary>Writes a property name and its colon (<c>"name":</c>), escaped.</summary>
+    public void WritePropertyName(scoped ReadOnlySpan<char> name)
+    {
+        WriteString(name);
+        WriteByte((byte)':');
+    }
+
+    /// <summary>Writes a property name given in UTF-8 and its colon (<c>"name":</c>), escaped.</summary>
+    /// <exception cref="ArgumentException"><paramref name="utf8Name"/> is not valid UTF-8.</exception>
+    public void WritePropertyName(scoped ReadOnlySpan<byte> utf8Name)
+    {
+        WriteString(utf8Name);
+        WriteByte((byte)':');
+    }
+
+    // ------------------------------------------------------------------ literals and numbers
+
+    /// <summary>Writes <c>null</c>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteNull() => WriteRaw("null"u8);
+
+    /// <summary>Writes <c>true</c> or <c>false</c>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteBoolean(bool value) => WriteRaw(value ? "true"u8 : "false"u8);
+
+    /// <summary>Writes an integer.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteNumber(int value)
+    {
+        if (_buffer.Length - _position < 11)
+        {
+            Grow(11);
+        }
+        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
+        _position += written;
+    }
+
+    /// <summary>Writes an integer.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteNumber(uint value)
+    {
+        if (_buffer.Length - _position < 10)
+        {
+            Grow(10);
+        }
+        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
+        _position += written;
+    }
+
+    /// <summary>Writes an integer.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteNumber(long value)
+    {
+        if (_buffer.Length - _position < 20)
+        {
+            Grow(20);
+        }
+        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
+        _position += written;
+    }
+
+    /// <summary>Writes an integer.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteNumber(ulong value)
+    {
+        if (_buffer.Length - _position < 20)
+        {
+            Grow(20);
+        }
+        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
+        _position += written;
+    }
+
+    /// <summary>Writes a number in its shortest form that parses back to the same <see cref="double"/>.</summary>
+    /// <exception cref="ArgumentException"><paramref name="value"/> is NaN or infinite: JSON has no such numbers.</exception>
+    public void WriteNumber(double value)
+    {
+        if (!double.IsFinite(value))
+        {
+            ThrowNotFinite();
+        }
+        if (_buffer.Length - _position < DoubleFormatter.MaxLength)
+        {
+            Grow(DoubleFormatter.MaxLength);
+        }
+        _position += DoubleFormatter.Format(value, _buffer.Slice(_position));
+    }
+
+    /// <summary>Writes a number in its shortest form that parses back to the same <see cref="float"/>.</summary>
+    /// <exception cref="ArgumentException"><paramref name="value"/> is NaN or infinite: JSON has no such numbers.</exception>
+    public void WriteNumber(float value)
+    {
+        if (!float.IsFinite(value))
+        {
+            ThrowNotFinite();
+        }
+        if (_buffer.Length - _position < 32)
+        {
+            Grow(32);
+        }
+        value.TryFormat(_buffer.Slice(_position), out int written, default, CultureInfo.InvariantCulture);
+        _position += written;
+    }
+
+    /// <summary>Writes a decimal with its scale (<c>12.50</c> stays <c>12.50</c>).</summary>
+    public void WriteNumber(decimal value)
+    {
+        if (_buffer.Length - _position < 32)
+        {
+            Grow(32);
+        }
+        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
+        _position += written;
+    }
+
+    // ------------------------------------------------------------------ strings
+
+    /// <summary>Writes a string, escaped, or <c>null</c>.</summary>
+    /// <remarks>A lone surrogate, which UTF-8 cannot encode, is written as U+FFFD, as System.Text.Json writes it.</remarks>
+    public void WriteString(string? value)
+    {
+        if (value is null)
+        {
+            WriteNull();
+            return;
+        }
+        WriteString(value.AsSpan());
+    }
+
+    /// <summary>Writes a string, escaped.</summary>
+    /// <remarks>A lone surrogate, which UTF-8 cannot encode, is written as U+FFFD, as System.Text.Json writes it.</remarks>
+    public void WriteString(scoped ReadOnlySpan<char> value)
+    {
+        // The common case in one reservation: transcoding takes at most 3 bytes per UTF-16 unit, plus the quotes.
+        if ((long)value.Length * 3 + 2 > _buffer.Length - _position && value.Length <= 1 << 24)
+        {
+            Grow(value.Length * 3 + 2);
+        }
+        WriteByte((byte)'"');
+        while (!value.IsEmpty)
+        {
+            int special = value.IndexOfAny(Escaping.Utf16);
+            if (special < 0)
+            {
+                WriteUtf16(value);
+                break;
+            }
+            if (special != 0)
+            {
+                WriteUtf16(value.Slice(0, special));
+            }
+            WriteEscape(value[special]);
+            value = value.Slice(special + 1);
+        }
+        WriteByte((byte)'"');
+    }
+
+    /// <summary>Writes a string given in UTF-8, escaped.</summary>
+    /// <exception cref="ArgumentException"><paramref name="utf8Value"/> is not valid UTF-8.</exception>
+    public void WriteString(scoped ReadOnlySpan<byte> utf8Value)
+    {
+        if (!Utf8.IsValid(utf8Value))
+        {
+            ThrowInvalidUtf8();
+        }
+        WriteValidUtf8String(utf8Value);
+    }
+
+    /// <summary>Writes a one-character string (a surrogate, invalid alone, as U+FFFD).</summary>
+    public void WriteString(char value) => WriteString(new ReadOnlySpan<char>(in value));
+
+    /// <summary>Writes a <see cref="Guid"/> as a string (<c>"D"</c> format, as System.Text.Json).</summary>
+    public void WriteString(Guid value)
+    {
+        Span<byte> span = Reserve(38);
+        span[0] = (byte)'"';
+        Utf8Formatter.TryFormat(value, span.Slice(1), out int written, 'D');
+        span[1 + written] = (byte)'"';
+        _position += written + 2;
+    }
+
+    /// <summary>Writes a <see cref="DateTime"/> in ISO 8601 (round-trip format, trailing zeros of the fraction dropped, as System.Text.Json).</summary>
+    public void WriteString(DateTime value)
+    {
+        Span<byte> span = Reserve(35);
+        span[0] = (byte)'"';
+        value.TryFormat(span.Slice(1), out int written, "O", CultureInfo.InvariantCulture);
+        written = Iso8601.TrimFraction(span.Slice(1, written));
+        span[1 + written] = (byte)'"';
+        _position += written + 2;
+    }
+
+    /// <summary>Writes a <see cref="DateTimeOffset"/> in ISO 8601 (round-trip format, trailing zeros of the fraction dropped, as System.Text.Json).</summary>
+    public void WriteString(DateTimeOffset value)
+    {
+        Span<byte> span = Reserve(35);
+        span[0] = (byte)'"';
+        value.TryFormat(span.Slice(1), out int written, "O", CultureInfo.InvariantCulture);
+        written = Iso8601.TrimFraction(span.Slice(1, written));
+        span[1 + written] = (byte)'"';
+        _position += written + 2;
+    }
+
+    /// <summary>Writes a <see cref="DateOnly"/> as <c>"yyyy-MM-dd"</c>.</summary>
+    public void WriteString(DateOnly value)
+    {
+        Span<byte> span = Reserve(12);
+        span[0] = (byte)'"';
+        value.TryFormat(span.Slice(1), out int written, "O", CultureInfo.InvariantCulture);
+        span[1 + written] = (byte)'"';
+        _position += written + 2;
+    }
+
+    /// <summary>Writes a <see cref="TimeOnly"/> as <c>"HH:mm:ss[.fffffff]"</c> (as System.Text.Json).</summary>
+    public void WriteString(TimeOnly value) => WriteString(value.ToTimeSpan());
+
+    /// <summary>Writes a <see cref="TimeSpan"/> in the constant format, <c>"[-][d.]hh:mm:ss[.fffffff]"</c> (as System.Text.Json).</summary>
+    public void WriteString(TimeSpan value)
+    {
+        Span<byte> span = Reserve(28);
+        span[0] = (byte)'"';
+        Utf8Formatter.TryFormat(value, span.Slice(1), out int written, 'c');
+        span[1 + written] = (byte)'"';
+        _position += written + 2;
+    }
+
+    /// <summary>Writes the original string of a <see cref="Uri"/>, or <c>null</c>.</summary>
+    public void WriteString(Uri? value)
+    {
+        if (value is null)
+        {
+            WriteNull();
+            return;
+        }
+        WriteString(value.OriginalString);
+    }
+
+    /// <summary>Writes bytes as a Base64 string (standard alphabet, with padding).</summary>
+    public void WriteBase64String(scoped ReadOnlySpan<byte> bytes)
+    {
+        int length = Base64.GetMaxEncodedToUtf8Length(bytes.Length);
+        Span<byte> span = Reserve(length + 2);
+        span[0] = (byte)'"';
+        Base64.EncodeToUtf8(bytes, span.Slice(1), out _, out int written);
+        span[1 + written] = (byte)'"';
+        _position += written + 2;
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    /// <summary>Writes a string that is valid UTF-8 (from a parsed document), escaped.</summary>
+    internal void WriteValidUtf8String(scoped ReadOnlySpan<byte> value)
+    {
+        WriteByte((byte)'"');
+        while (true)
+        {
+            int special = value.IndexOfAny(Escaping.Utf8);
+            if (special < 0)
+            {
+                WriteRaw(value);
+                break;
+            }
+            WriteRaw(value.Slice(0, special));
+            WriteEscape((char)value[special]);
+            value = value.Slice(special + 1);
+        }
+        WriteByte((byte)'"');
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteByte(byte value)
+    {
+        if (_position >= _buffer.Length)
+        {
+            Grow(1);
+        }
+        _buffer[_position++] = value;
+    }
+
+    /// <summary>At least <paramref name="count"/> free bytes at the current position.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Span<byte> Reserve(int count)
+    {
+        if (count > _buffer.Length - _position)
+        {
+            Grow(count);
+        }
+        return _buffer.Slice(_position);
+    }
+
+    /// <summary>Transcodes text without characters to escape (lone surrogates become U+FFFD).</summary>
+    private void WriteUtf16(scoped ReadOnlySpan<char> text)
+    {
+        while (true)
+        {
+            OperationStatus status = Utf8.FromUtf16(text, _buffer.Slice(_position), out int read, out int written, replaceInvalidSequences: true);
+            _position += written;
+            if (status == OperationStatus.Done)
+            {
+                return;
+            }
+            // Destination too small (only for strings beyond the first reservation): make room for the next part.
+            text = text.Slice(read);
+            Grow((int)Math.Min((long)text.Length * 3, 1 << 20) + 4);
+        }
+    }
+
+    private void WriteEscape(char c)
+    {
+        Span<byte> span = Reserve(6);
+        byte shortForm = Escaping.ShortForm(c);
+        span[0] = (byte)'\\';
+        if (shortForm != 0)
+        {
+            span[1] = shortForm;
+            _position += 2;
+            return;
+        }
+        // Control characters: \u00XX, uppercase hex as System.Text.Json writes it.
+        span[1] = (byte)'u';
+        span[2] = (byte)'0';
+        span[3] = (byte)'0';
+        span[4] = "0123456789ABCDEF"u8[c >> 4];
+        span[5] = "0123456789ABCDEF"u8[c & 0xF];
+        _position += 6;
+    }
+
+    /// <summary>Makes room for at least <paramref name="count"/> bytes after the current position.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Grow(int count)
+    {
+        if (_owner is not null)
+        {
+            _buffer = _owner.Grow(_buffer.Slice(0, _position), count);
+            return;
+        }
+        if (_output is null)
+        {
+            ThrowNotInitialized();
+        }
+        if (_position != 0)
+        {
+            _output.Advance(_position);
+            _position = 0;
+        }
+        _buffer = _output.GetSpan(Math.Max(count, MinimumChunk));
+        if (_buffer.Length < count)
+        {
+            ThrowBufferWriterTooSmall();
+        }
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly void ThrowDepthExceeded() =>
+        throw new SimdJsonException(SimdJsonError.DepthExceeded, null,
+            $"The object graph is deeper than the maximum depth of {_maxDepth}, which usually means that it has a cycle.");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNotFinite() =>
+        throw new ArgumentException("NaN and infinities are not valid JSON numbers.", "value");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidUtf8() =>
+        throw new ArgumentException("The bytes are not valid UTF-8.", "utf8Value");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNotInitialized() =>
+        throw new InvalidOperationException("The writer is not initialized: create it with an IBufferWriter<byte>.");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowBufferWriterTooSmall() =>
+        throw new InvalidOperationException("The IBufferWriter<byte> returned a span smaller than requested.");
+}

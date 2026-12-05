@@ -12,7 +12,8 @@ namespace SimdJson.Internal;
 /// <item><c>"</c> (string value) / <c>k</c> (property name): bits 0-30 = offset of the unescaped UTF-8 bytes in the
 /// string buffer, bits 31-55 = length. A length of <see cref="LongString"/> (32 MiB or more) means that the length
 /// is in the 4 bytes before the content. Distinct types make every word self-describing: a forward reader needs no stack.</item>
-/// <item><c>l</c> / <c>u</c> / <c>d</c>: the next word holds the int64 / uint64 / double bits.</item>
+/// <item><c>l</c> / <c>u</c> / <c>d</c>: bits 0-29 = input offset of the number's first byte (its text, for the exact
+/// readers of <c>decimal</c> and <c>float</c>); the next word holds the int64 / uint64 / double bits.</item>
 /// <item><c>t</c> / <c>f</c> / <c>n</c>: literals.</item>
 /// </list>
 /// </remarks>
@@ -33,6 +34,9 @@ internal static class TapeType
     public const byte Null = (byte)'n';
 
     public const ulong PayloadMask = (1UL << 56) - 1;
+
+    /// <summary>The input offset in the type word of a number (inputs are below 2^30 bytes).</summary>
+    public const uint NumberOffsetMask = (1u << 30) - 1;
 
     /// <summary>Position of the length in a string word.</summary>
     public const int StringLengthShift = 31;

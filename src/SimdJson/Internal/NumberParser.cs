@@ -141,7 +141,8 @@ internal static partial class NumberParser
     /// in one call: in a tape builder's whole state machine, the register allocator spills around every number.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public static int ParseRun(ReadOnlySpan<byte> buf, uint[] idx, int pos, ulong[] tape, int tp)
+    public static int ParseRun<TOffsets>(ReadOnlySpan<byte> buf, uint[] idx, int pos, ulong[] tape, int tp)
+        where TOffsets : struct, INumberOffsets
     {
         int count = 0;
         while (true)
@@ -154,7 +155,7 @@ internal static partial class NumberParser
                 return -1;
             }
             Span<ulong> two = tape.AsSpan(tp, 2);
-            two[0] = typeWord;
+            two[0] = TOffsets.Keep ? typeWord | (uint)at : typeWord;
             two[1] = value;
             count++;
             tp += 2;

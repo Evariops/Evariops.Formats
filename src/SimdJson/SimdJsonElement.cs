@@ -583,7 +583,16 @@ public readonly struct SimdJsonElement
     {
         ArgumentNullException.ThrowIfNull(writer);
         SimdJsonDocument doc = CheckedDocument();
-        TapeJsonWriter.Write(doc, _index, writer);
+        var json = new SimdJsonWriter(writer);
+        TapeJsonWriter.Write(doc, _index, ref json);
+        json.Flush();
+    }
+
+    /// <summary>Writes this value as minified JSON with <paramref name="writer"/>, for code that writes a larger document.</summary>
+    public void WriteTo(ref SimdJsonWriter writer)
+    {
+        SimdJsonDocument doc = CheckedDocument();
+        TapeJsonWriter.Write(doc, _index, ref writer);
     }
 
     /// <summary>This value as minified JSON (allocates).</summary>
@@ -681,21 +690,26 @@ public readonly struct SimdJsonElement
         return new ReadOnlySpan<byte>(strings, offset, length);
     }
 
-    private static int ContainerCount(SimdJsonDocument doc, int index, ulong word)
+    private static int ContainerCount(SimdJsonDocument doc, int index, ulong word) => ContainerCount(doc.Tape, index, word);
+
+    /// <summary>Elements of the array, or properties of the object, that opens at <paramref name="index"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int ContainerCount(ulong[] tape, int index, ulong word)
     {
         int count = (int)((word >> 32) & TapeType.MaxCount);
-        if (count < TapeType.MaxCount)
-        {
-            return count;
-        }
+        return count < TapeType.MaxCount ? count : CountByWalking(tape, index, word);
+    }
 
-        // Saturated: count by walking.
+    /// <summary>The count of a container of 2^24 - 1 children or more (saturated in its tape word).</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CountByWalking(ulong[] tape, int index, ulong word)
+    {
         int end = (int)(uint)word - 1;
         bool isObject = TypeOf(word) == TapeType.StartObject;
-        count = 0;
+        int count = 0;
         for (int i = index + 1; i < end; count++)
         {
-            i = isObject ? NextIndex(doc, i + 1) : NextIndex(doc, i);
+            i = isObject ? NextIndex(tape, i + 1) : NextIndex(tape, i);
         }
         return count;
     }

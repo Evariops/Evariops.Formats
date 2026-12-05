@@ -2,6 +2,9 @@
 const SimdJson.SimdJsonParser.DefaultMaxDepth = 1024 -> int
 override SimdJson.SimdJsonElement.ToString() -> string!
 override SimdJson.SimdJsonProperty.ToString() -> string!
+SimdJson.ISimdJsonSerializable<TSelf>
+SimdJson.ISimdJsonSerializable<TSelf>.TryReadJson(ref SimdJson.SimdJsonReader reader, out TSelf? value) -> bool
+SimdJson.ISimdJsonSerializable<TSelf>.WriteJson(ref SimdJson.SimdJsonWriter writer, TSelf? value) -> void
 SimdJson.SimdJsonArrayEnumerator
 SimdJson.SimdJsonArrayEnumerator.Current.get -> SimdJson.SimdJsonElement
 SimdJson.SimdJsonArrayEnumerator.Dispose() -> void
@@ -9,6 +12,13 @@ SimdJson.SimdJsonArrayEnumerator.GetEnumerator() -> SimdJson.SimdJsonArrayEnumer
 SimdJson.SimdJsonArrayEnumerator.MoveNext() -> bool
 SimdJson.SimdJsonArrayEnumerator.Reset() -> void
 SimdJson.SimdJsonArrayEnumerator.SimdJsonArrayEnumerator() -> void
+SimdJson.SimdJsonDocumentStream<T>
+SimdJson.SimdJsonDocumentStream<T>.Current.get -> T?
+SimdJson.SimdJsonDocumentStream<T>.CurrentOffset.get -> int
+SimdJson.SimdJsonDocumentStream<T>.GetEnumerator() -> SimdJson.SimdJsonDocumentStream<T>
+SimdJson.SimdJsonDocumentStream<T>.MoveNext() -> bool
+SimdJson.SimdJsonDocumentStream<T>.SimdJsonDocumentStream() -> void
+SimdJson.SimdJsonDocumentStream<T>.TryMoveNext(out SimdJson.SimdJsonError error) -> bool
 SimdJson.SimdJsonElement
 SimdJson.SimdJsonElement.AtPointer(System.ReadOnlySpan<byte> utf8JsonPointer) -> SimdJson.SimdJsonElement
 SimdJson.SimdJsonElement.CreateReader() -> SimdJson.SimdJsonReader
@@ -47,6 +57,7 @@ SimdJson.SimdJsonElement.TryGetUtf8String(out System.ReadOnlySpan<byte> value) -
 SimdJson.SimdJsonElement.ValueEquals(System.ReadOnlySpan<byte> utf8Text) -> bool
 SimdJson.SimdJsonElement.ValueEquals(System.ReadOnlySpan<char> text) -> bool
 SimdJson.SimdJsonElement.ValueKind.get -> SimdJson.SimdJsonValueKind
+SimdJson.SimdJsonElement.WriteTo(ref SimdJson.SimdJsonWriter writer) -> void
 SimdJson.SimdJsonElement.WriteTo(System.Buffers.IBufferWriter<byte>! writer) -> void
 SimdJson.SimdJsonError
 SimdJson.SimdJsonError.DepthExceeded = 3 -> SimdJson.SimdJsonError
@@ -58,12 +69,18 @@ SimdJson.SimdJsonError.InvalidLiteral = 9 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.InvalidNumber = 10 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.InvalidStructure = 7 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.InvalidUtf8 = 6 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.InvalidValue = 15 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.MissingRequiredProperty = 16 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.None = 0 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.NumberOutOfRange = 14 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.TrailingContent = 11 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.UnclosedString = 4 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonError.UnescapedControlCharacter = 5 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.UnexpectedType = 13 -> SimdJson.SimdJsonError
+SimdJson.SimdJsonError.UnknownProperty = 17 -> SimdJson.SimdJsonError
 SimdJson.SimdJsonException
 SimdJson.SimdJsonException.Error.get -> SimdJson.SimdJsonError
+SimdJson.SimdJsonException.Path.get -> string?
 SimdJson.SimdJsonNumberType
 SimdJson.SimdJsonNumberType.Double = 3 -> SimdJson.SimdJsonNumberType
 SimdJson.SimdJsonNumberType.Int64 = 1 -> SimdJson.SimdJsonNumberType
@@ -77,10 +94,15 @@ SimdJson.SimdJsonObjectEnumerator.MoveNext() -> bool
 SimdJson.SimdJsonObjectEnumerator.Reset() -> void
 SimdJson.SimdJsonObjectEnumerator.SimdJsonObjectEnumerator() -> void
 SimdJson.SimdJsonParser
+SimdJson.SimdJsonParser.Deserialize<T>(System.ReadOnlySpan<byte> utf8Json) -> T?
+SimdJson.SimdJsonParser.DeserializeArray<T>(System.ReadOnlySpan<byte> utf8Json) -> T?[]?
+SimdJson.SimdJsonParser.DeserializeList<T>(System.ReadOnlySpan<byte> utf8Json) -> System.Collections.Generic.List<T?>?
+SimdJson.SimdJsonParser.DeserializeMany<T>(System.ReadOnlySpan<byte> utf8Json) -> SimdJson.SimdJsonDocumentStream<T>
 SimdJson.SimdJsonParser.EnsureCapacity(int maxLength) -> void
 SimdJson.SimdJsonParser.MaxDepth.get -> int
 SimdJson.SimdJsonParser.Parse(System.ReadOnlySpan<byte> utf8Json) -> SimdJson.SimdJsonElement
 SimdJson.SimdJsonParser.SimdJsonParser(int maxDepth = 1024) -> void
+SimdJson.SimdJsonParser.TryDeserialize<T>(System.ReadOnlySpan<byte> utf8Json, out T? value) -> SimdJson.SimdJsonError
 SimdJson.SimdJsonParser.TryParse(System.ReadOnlySpan<byte> utf8Json, out SimdJson.SimdJsonElement root) -> SimdJson.SimdJsonError
 SimdJson.SimdJsonProperty
 SimdJson.SimdJsonProperty.Deconstruct(out System.ReadOnlySpan<byte> utf8Name, out SimdJson.SimdJsonElement value) -> void
@@ -91,10 +113,14 @@ SimdJson.SimdJsonProperty.SimdJsonProperty() -> void
 SimdJson.SimdJsonProperty.Utf8Name.get -> System.ReadOnlySpan<byte>
 SimdJson.SimdJsonProperty.Value.get -> SimdJson.SimdJsonElement
 SimdJson.SimdJsonReader
+SimdJson.SimdJsonReader.Fail(SimdJson.SimdJsonError error, string? detail) -> bool
+SimdJson.SimdJsonReader.Fail(SimdJson.SimdJsonValueKind expected, string! targetType) -> bool
+SimdJson.SimdJsonReader.GetArrayLength() -> int
 SimdJson.SimdJsonReader.GetBoolean() -> bool
 SimdJson.SimdJsonReader.GetDouble() -> double
 SimdJson.SimdJsonReader.GetElement() -> SimdJson.SimdJsonElement
 SimdJson.SimdJsonReader.GetInt64() -> long
+SimdJson.SimdJsonReader.GetPropertyCount() -> int
 SimdJson.SimdJsonReader.GetString() -> string!
 SimdJson.SimdJsonReader.GetUInt64() -> ulong
 SimdJson.SimdJsonReader.GetUtf8String() -> System.ReadOnlySpan<byte>
@@ -103,9 +129,41 @@ SimdJson.SimdJsonReader.Read() -> bool
 SimdJson.SimdJsonReader.SimdJsonReader() -> void
 SimdJson.SimdJsonReader.Skip() -> void
 SimdJson.SimdJsonReader.TokenType.get -> SimdJson.SimdJsonTokenType
+SimdJson.SimdJsonReader.TryGetBoolean(out bool value) -> bool
+SimdJson.SimdJsonReader.TryGetByte(out byte value) -> bool
+SimdJson.SimdJsonReader.TryGetBytesFromBase64(out byte[]? value) -> bool
+SimdJson.SimdJsonReader.TryGetChar(out char value) -> bool
+SimdJson.SimdJsonReader.TryGetDateOnly(out System.DateOnly value) -> bool
+SimdJson.SimdJsonReader.TryGetDateTime(out System.DateTime value) -> bool
+SimdJson.SimdJsonReader.TryGetDateTimeOffset(out System.DateTimeOffset value) -> bool
+SimdJson.SimdJsonReader.TryGetDecimal(out decimal value) -> bool
+SimdJson.SimdJsonReader.TryGetDouble(out double value) -> bool
+SimdJson.SimdJsonReader.TryGetGuid(out System.Guid value) -> bool
+SimdJson.SimdJsonReader.TryGetInt16(out short value) -> bool
+SimdJson.SimdJsonReader.TryGetInt32(out int value) -> bool
 SimdJson.SimdJsonReader.TryGetInt64(out long value) -> bool
+SimdJson.SimdJsonReader.TryGetSByte(out sbyte value) -> bool
+SimdJson.SimdJsonReader.TryGetSingle(out float value) -> bool
+SimdJson.SimdJsonReader.TryGetString(out string? value) -> bool
+SimdJson.SimdJsonReader.TryGetTimeOnly(out System.TimeOnly value) -> bool
+SimdJson.SimdJsonReader.TryGetTimeSpan(out System.TimeSpan value) -> bool
+SimdJson.SimdJsonReader.TryGetUInt16(out ushort value) -> bool
+SimdJson.SimdJsonReader.TryGetUInt32(out uint value) -> bool
 SimdJson.SimdJsonReader.TryGetUInt64(out ulong value) -> bool
+SimdJson.SimdJsonReader.TryGetUri(out System.Uri? value) -> bool
 SimdJson.SimdJsonReader.ValueEquals(System.ReadOnlySpan<byte> utf8Text) -> bool
+SimdJson.SimdJsonSerializableAttribute
+SimdJson.SimdJsonSerializableAttribute.PropertyNamingPolicy.get -> System.Text.Json.Serialization.JsonKnownNamingPolicy
+SimdJson.SimdJsonSerializableAttribute.PropertyNamingPolicy.set -> void
+SimdJson.SimdJsonSerializableAttribute.SimdJsonSerializableAttribute() -> void
+SimdJson.SimdJsonSerializer
+SimdJson.SimdJsonSerializer.EnsureCapacity(int bytes) -> void
+SimdJson.SimdJsonSerializer.MaxDepth.get -> int
+SimdJson.SimdJsonSerializer.Serialize<T>(System.Collections.Generic.IEnumerable<T>? values) -> System.ReadOnlySpan<byte>
+SimdJson.SimdJsonSerializer.Serialize<T>(System.ReadOnlySpan<T> values) -> System.ReadOnlySpan<byte>
+SimdJson.SimdJsonSerializer.Serialize<T>(T? value) -> System.ReadOnlySpan<byte>
+SimdJson.SimdJsonSerializer.Serialize<T>(T? value, System.Buffers.IBufferWriter<byte>! output) -> void
+SimdJson.SimdJsonSerializer.SimdJsonSerializer(int maxDepth = 1024) -> void
 SimdJson.SimdJsonTokenType
 SimdJson.SimdJsonTokenType.EndArray = 4 -> SimdJson.SimdJsonTokenType
 SimdJson.SimdJsonTokenType.EndObject = 2 -> SimdJson.SimdJsonTokenType
@@ -135,3 +193,40 @@ SimdJson.SimdJsonDocumentStream.MoveNext() -> bool
 SimdJson.SimdJsonDocumentStream.SimdJsonDocumentStream() -> void
 SimdJson.SimdJsonDocumentStream.TryMoveNext(out SimdJson.SimdJsonError error) -> bool
 SimdJson.SimdJsonParser.ParseMany(System.ReadOnlySpan<byte> utf8Json) -> SimdJson.SimdJsonDocumentStream
+SimdJson.SimdJsonWriter
+SimdJson.SimdJsonWriter.BytesPending.get -> int
+SimdJson.SimdJsonWriter.CurrentDepth.get -> int
+SimdJson.SimdJsonWriter.Flush() -> void
+SimdJson.SimdJsonWriter.SimdJsonWriter() -> void
+SimdJson.SimdJsonWriter.SimdJsonWriter(System.Buffers.IBufferWriter<byte>! output, int maxDepth = 1024) -> void
+SimdJson.SimdJsonWriter.WriteBase64String(scoped System.ReadOnlySpan<byte> bytes) -> void
+SimdJson.SimdJsonWriter.WriteBoolean(bool value) -> void
+SimdJson.SimdJsonWriter.WriteEndArray() -> void
+SimdJson.SimdJsonWriter.WriteEndObject() -> void
+SimdJson.SimdJsonWriter.WriteNull() -> void
+SimdJson.SimdJsonWriter.WriteNumber(decimal value) -> void
+SimdJson.SimdJsonWriter.WriteNumber(double value) -> void
+SimdJson.SimdJsonWriter.WriteNumber(float value) -> void
+SimdJson.SimdJsonWriter.WriteNumber(int value) -> void
+SimdJson.SimdJsonWriter.WriteNumber(long value) -> void
+SimdJson.SimdJsonWriter.WriteNumber(uint value) -> void
+SimdJson.SimdJsonWriter.WriteNumber(ulong value) -> void
+SimdJson.SimdJsonWriter.WritePropertyName(scoped System.ReadOnlySpan<byte> utf8Name) -> void
+SimdJson.SimdJsonWriter.WritePropertyName(scoped System.ReadOnlySpan<char> name) -> void
+SimdJson.SimdJsonWriter.WriteRaw(scoped System.ReadOnlySpan<byte> utf8Json) -> void
+SimdJson.SimdJsonWriter.WriteStartArray() -> void
+SimdJson.SimdJsonWriter.WriteStartObject() -> void
+SimdJson.SimdJsonWriter.WriteString(char value) -> void
+SimdJson.SimdJsonWriter.WriteString(scoped System.ReadOnlySpan<byte> utf8Value) -> void
+SimdJson.SimdJsonWriter.WriteString(scoped System.ReadOnlySpan<char> value) -> void
+SimdJson.SimdJsonWriter.WriteString(string? value) -> void
+SimdJson.SimdJsonWriter.WriteString(System.DateOnly value) -> void
+SimdJson.SimdJsonWriter.WriteString(System.DateTime value) -> void
+SimdJson.SimdJsonWriter.WriteString(System.DateTimeOffset value) -> void
+SimdJson.SimdJsonWriter.WriteString(System.Guid value) -> void
+SimdJson.SimdJsonWriter.WriteString(System.TimeOnly value) -> void
+SimdJson.SimdJsonWriter.WriteString(System.TimeSpan value) -> void
+SimdJson.SimdJsonWriter.WriteString(System.Uri? value) -> void
+static SimdJson.SimdJsonSerializer.Deserialize<T>(System.ReadOnlySpan<byte> utf8Json) -> T?
+static SimdJson.SimdJsonSerializer.SerializeToString<T>(T? value) -> string!
+static SimdJson.SimdJsonSerializer.SerializeToUtf8Bytes<T>(T? value) -> byte[]!

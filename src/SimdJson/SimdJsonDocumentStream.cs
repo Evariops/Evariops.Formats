@@ -1,3 +1,5 @@
+using SimdJson.Internal;
+
 namespace SimdJson;
 
 /// <summary>
@@ -25,6 +27,7 @@ public ref struct SimdJsonDocumentStream
     private int _root;
     private int _generation;
     private int _offset;
+    private bool _keepNumberOffsets; // for typed reads (see INumberOffsets)
 
     internal SimdJsonDocumentStream(SimdJsonParser parser, ReadOnlySpan<byte> utf8Json, int version, int count, int bound, SimdJsonError error)
     {
@@ -35,6 +38,15 @@ public ref struct SimdJsonDocumentStream
         _bound = bound;
         _error = error;
     }
+
+    /// <summary>The input, after its byte order mark: where the offsets of the documents' numbers point.</summary>
+    internal readonly ReadOnlySpan<byte> Input => _utf8Json;
+
+    /// <summary>Makes the next documents keep the input offsets of their numbers, for typed reads.</summary>
+    internal void KeepNumberOffsets() => _keepNumberOffsets = true;
+
+    /// <summary>The current document's tape, generation and root, for a typed read.</summary>
+    internal readonly SimdJsonDocument? CurrentDocument => _current;
 
     /// <summary>The current document.</summary>
     /// <remarks>
@@ -97,7 +109,9 @@ public ref struct SimdJsonDocumentStream
         }
 
         int start = _next;
-        error = _parser.ParseNext(_utf8Json, _version, ref _next, _count, _bound);
+        error = _keepNumberOffsets
+            ? _parser.ParseNext<KeepNumberOffsets>(_utf8Json, _version, ref _next, _count, _bound)
+            : _parser.ParseNext<NoNumberOffsets>(_utf8Json, _version, ref _next, _count, _bound);
         _offset = _parser.StructuralOffset(start);
         if (error != SimdJsonError.None)
         {

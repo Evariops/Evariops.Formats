@@ -1,6 +1,9 @@
 namespace SimdJson;
 
-/// <summary>Error codes reported by <see cref="SimdJsonParser"/>. Parsing never allocates to report an error.</summary>
+/// <summary>
+/// Error codes: invalid JSON, reported by <see cref="SimdJsonParser"/> without allocating, then the errors of typed
+/// reads (<see cref="SimdJsonParser.Deserialize{T}"/>), where valid JSON does not fit the target type.
+/// </summary>
 public enum SimdJsonError
 {
     /// <summary>No error.</summary>
@@ -12,7 +15,10 @@ public enum SimdJsonError
     /// <summary>The input is larger than the parser supports (2^30 - 1 bytes).</summary>
     InputTooLarge,
 
-    /// <summary>The document nests objects/arrays deeper than the configured maximum depth.</summary>
+    /// <summary>
+    /// The document nests objects/arrays deeper than the configured maximum depth; when writing, the object graph is
+    /// deeper than the maximum (usually a cycle).
+    /// </summary>
     DepthExceeded,
 
     /// <summary>A string is opened but never closed.</summary>
@@ -41,20 +47,49 @@ public enum SimdJsonError
 
     /// <summary>The document ends before an array or object is closed.</summary>
     IncompleteArrayOrObject,
+
+    /// <summary>Typed read: the JSON value is of another kind than the target expects (a string for an <c>int</c>, <c>null</c> for a struct...).</summary>
+    UnexpectedType,
+
+    /// <summary>Typed read: the number does not fit the target type (out of range, or not an integer for an integer type).</summary>
+    NumberOutOfRange,
+
+    /// <summary>Typed read: the string is not a valid value of the target type (a date, a <see cref="Guid"/>, Base64, an enum name...).</summary>
+    InvalidValue,
+
+    /// <summary>Typed read: a required property (C# <c>required</c>, or <c>[JsonRequired]</c>) is missing.</summary>
+    MissingRequiredProperty,
+
+    /// <summary>Typed read: the object has a property the type does not have, and the type disallows them.</summary>
+    UnknownProperty,
 }
 
-/// <summary>Exception thrown by the throwing parse methods.</summary>
+/// <summary>Exception thrown by the throwing parse, read and write methods.</summary>
 public sealed class SimdJsonException : Exception
 {
-    /// <summary>Creates an exception for the given error code (only the parser throws this exception).</summary>
+    /// <summary>Creates an exception for the given error code (only the library throws this exception).</summary>
     internal SimdJsonException(SimdJsonError error)
         : base(GetMessage(error))
     {
         Error = error;
     }
 
+    /// <summary>An exception with the JSON path of the value at fault and a message of its own.</summary>
+    internal SimdJsonException(SimdJsonError error, string? path, string message)
+        : base(message)
+    {
+        Error = error;
+        Path = path;
+    }
+
     /// <summary>The error code.</summary>
     public SimdJsonError Error { get; }
+
+    /// <summary>
+    /// For a typed read, the JSON path of the value at fault (<c>$.statuses[3].user.id</c>); <c>null</c> for invalid
+    /// JSON, which has no tree to point into.
+    /// </summary>
+    public string? Path { get; }
 
     internal static string GetMessage(SimdJsonError error) => error switch
     {
@@ -71,6 +106,11 @@ public sealed class SimdJsonException : Exception
         SimdJsonError.InvalidNumber => "Invalid number.",
         SimdJsonError.TrailingContent => "Unexpected content after the root value.",
         SimdJsonError.IncompleteArrayOrObject => "The document ends inside an array or object.",
+        SimdJsonError.UnexpectedType => "The JSON value is of another kind than the target type expects.",
+        SimdJsonError.NumberOutOfRange => "The number does not fit the target type.",
+        SimdJsonError.InvalidValue => "The JSON string is not a valid value of the target type.",
+        SimdJsonError.MissingRequiredProperty => "A required property is missing.",
+        SimdJsonError.UnknownProperty => "The object has a property that the target type does not have.",
         _ => "Unknown error.",
     };
 }

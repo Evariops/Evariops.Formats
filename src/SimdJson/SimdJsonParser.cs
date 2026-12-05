@@ -18,7 +18,7 @@ namespace SimdJson;
 /// <see cref="InvalidOperationException"/>. A parser is not thread-safe: use one parser per thread.
 /// </para>
 /// </remarks>
-public sealed class SimdJsonParser
+public sealed partial class SimdJsonParser
 {
     /// <summary>Default maximum nesting depth.</summary>
     public const int DefaultMaxDepth = 1024;
@@ -154,15 +154,20 @@ public sealed class SimdJsonParser
     /// </param>
     /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
     public SimdJsonError TryParse(ReadOnlySpan<byte> utf8Json, out SimdJsonElement root)
+        => TryParseCore<NoNumberOffsets>(utf8Json, out root);
+
+    /// <summary>
+    /// <see cref="TryParse"/>, with the input offset of each number kept on the tape (<see cref="INumberOffsets"/>) when
+    /// <typeparamref name="TOffsets"/> says so: typed reads use it.
+    /// </summary>
+    private SimdJsonError TryParseCore<TOffsets>(ReadOnlySpan<byte> utf8Json, out SimdJsonElement root)
+        where TOffsets : struct, INumberOffsets
     {
         root = default;
         _document.Invalidate();
         _inputVersion++;
 
-        if (utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF)
-        {
-            utf8Json = utf8Json.Slice(3);
-        }
+        utf8Json = SkipByteOrderMark(utf8Json);
 
         int len = utf8Json.Length;
         if (len == 0)
@@ -210,8 +215,8 @@ public sealed class SimdJsonParser
                     if (counts.Numbers != 0)
                     {
                         error = _avx512Batches
-                            ? NumberBatch.Parse(utf8Json, idx.AsSpan(0, 2 * counts.Numbers), _document.Tape)
-                            : NumberBatchAvx2.Parse(utf8Json, idx.AsSpan(0, 2 * counts.Numbers), _document.Tape);
+                            ? NumberBatch.Parse<TOffsets>(utf8Json, idx.AsSpan(0, 2 * counts.Numbers), _document.Tape)
+                            : NumberBatchAvx2.Parse<TOffsets>(utf8Json, idx.AsSpan(0, 2 * counts.Numbers), _document.Tape);
                     }
                 }
                 else
@@ -222,12 +227,12 @@ public sealed class SimdJsonParser
                     _ = _implementation == SimdJsonImplementation.Avx512
                         ? Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n)
                         : Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n);
-                    error = TapeBuilder.Build(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
+                    error = TapeBuilder.Build<TOffsets>(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
                 }
             }
             else
             {
-                error = TapeBuilder.Build(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
+                error = TapeBuilder.Build<TOffsets>(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
             }
         }
         else
@@ -281,10 +286,7 @@ public sealed class SimdJsonParser
         _document.Invalidate();
         int version = ++_inputVersion;
 
-        if (utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF)
-        {
-            utf8Json = utf8Json.Slice(3);
-        }
+        utf8Json = SkipByteOrderMark(utf8Json);
 
         int len = utf8Json.Length;
         if (len == 0)
@@ -372,7 +374,8 @@ public sealed class SimdJsonParser
     /// Parses the document of a stream that starts at structural <paramref name="next"/>, and moves
     /// <paramref name="next"/> past it. On success, the document is the root of <see cref="Document"/> (tape index 1).
     /// </summary>
-    internal SimdJsonError ParseNext(ReadOnlySpan<byte> utf8Json, int version, ref int next, int count, int bound)
+    internal SimdJsonError ParseNext<TOffsets>(ReadOnlySpan<byte> utf8Json, int version, ref int next, int count, int bound)
+        where TOffsets : struct, INumberOffsets
     {
         if (version != _inputVersion)
         {
@@ -382,7 +385,7 @@ public sealed class SimdJsonParser
 
         uint[] idx = _structurals;
         int start = next;
-        int end = TapeBuilder.BuildNext(utf8Json, idx, start, bound, _document.Tape, _document.Strings, _maxDepth);
+        int end = TapeBuilder.BuildNext<TOffsets>(utf8Json, idx, start, bound, _document.Tape, _document.Strings, _maxDepth);
         if (end > 0)
         {
             next = end;

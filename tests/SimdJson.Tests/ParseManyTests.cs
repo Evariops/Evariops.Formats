@@ -255,11 +255,23 @@ public class ParseManyTests
             }
 
             int k = 0;
-            foreach (SimdJsonElement document in parser.ParseMany(input.ToArray()))
+            byte[] bytes = input.ToArray();
+            foreach (SimdJsonElement document in parser.ParseMany(bytes))
             {
                 using var expected = JsonDocument.Parse(documents[k], new JsonDocumentOptions { MaxDepth = 2048 });
                 DomComparer.AssertEqual(document, expected.RootElement);
+                TapeChecks.AssertNoNumberOffsets(parser, 1, SimdJsonElement.NextIndex(parser.Document, 1));
                 Assert.Equal(single.Parse(documents[k]).ToJsonString(), document.ToJsonString());
+                k++;
+            }
+            Assert.Equal(count, k);
+
+            // With the offsets kept (typed reads), numbers point to their text in the whole input.
+            k = 0;
+            foreach (SimdJsonElement document in parser.ParseManyKeepingNumberOffsets(bytes))
+            {
+                Assert.Equal(single.Parse(documents[k]).ToJsonString(), document.ToJsonString());
+                TapeChecks.AssertNumberOffsets(parser, bytes, 1, SimdJsonElement.NextIndex(parser.Document, 1));
                 k++;
             }
             Assert.Equal(count, k);

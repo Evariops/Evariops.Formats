@@ -346,7 +346,7 @@ internal static class QuickBench
             {
                 ReadOnlySpan<byte> line = json.AsSpan(start, length);
                 Internal.Stage1.Run<Internal.Avx512Classifier>(line, indices, out int n);
-                Internal.TapeBuilder.Build(line, indices, n, tape, strings, 1024, out _);
+                Internal.TapeBuilder.Build<Internal.NoNumberOffsets>(line, indices, n, tape, strings, 1024, out _);
             }
         }));
         double f = Ns(Measure(json, () =>
@@ -576,7 +576,7 @@ internal static class QuickBench
                     'i' => Microseconds(Measure(json, () =>
                     {
                         Index();
-                        Internal.TapeBuilder.Build(json, indices, n, tape, strings, 1024, out _);
+                        Internal.TapeBuilder.Build<Internal.NoNumberOffsets>(json, indices, n, tape, strings, 1024, out _);
                     })),
                     'd' => Microseconds(Measure(json, () =>
                     {

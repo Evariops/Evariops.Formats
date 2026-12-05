@@ -51,6 +51,91 @@ internal static class Kernels
     public static SimdJsonParser CreateParser(string kernel) => new(Enum.Parse<SimdJsonImplementation>(kernel));
 }
 
+internal static class TapeChecks
+{
+    /// <summary>
+    /// Parses <paramref name="utf8Json"/> again with the number offsets kept, as typed reads do, and checks them; checks
+    /// first that the plain parse left the number words as they were (no offset).
+    /// </summary>
+    public static void AssertNumberOffsets(SimdJsonParser parser, byte[] utf8Json)
+    {
+        AssertNoNumberOffsets(parser);
+        Assert.Equal(SimdJsonError.None, parser.TryParseKeepingNumberOffsets(utf8Json, out _));
+        AssertNumberOffsets(parser, utf8Json, 1, -1);
+    }
+
+    /// <summary>
+    /// Asserts that the number words of the last parse hold no input offset (plain parsing), except a root scalar, which
+    /// always keeps it (a cold path, with no cost to save).
+    /// </summary>
+    public static void AssertNoNumberOffsets(SimdJsonParser parser, int start = 1, int end = -1)
+    {
+        ulong[] tape = parser.Document.Tape;
+        if (end < 0)
+        {
+            end = parser.Document.TapeLength;
+        }
+        byte root = (byte)(tape[start] >> 56);
+        if (root is not ((byte)'{' or (byte)'['))
+        {
+            return;
+        }
+        for (int i = start; i < end; i++)
+        {
+            byte type = (byte)(tape[i] >> 56);
+            if (type is (byte)'l' or (byte)'u' or (byte)'d')
+            {
+                Assert.Equal(0UL, tape[i] & Internal.TapeType.PayloadMask);
+                i++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Asserts that every number on the tape of the last parse points to its own text: the type word holds the input
+    /// offset of the number's first byte, and the text from there parses to the value on the tape.
+    /// </summary>
+    public static void AssertNumberOffsets(SimdJsonParser parser, ReadOnlySpan<byte> utf8Json, int start, int end)
+    {
+        ulong[] tape = parser.Document.Tape;
+        if (end < 0)
+        {
+            end = parser.Document.TapeLength;
+        }
+        for (int i = start; i < end; i++)
+        {
+            ulong word = tape[i];
+            byte type = (byte)(word >> 56);
+            if (type is not ((byte)'l' or (byte)'u' or (byte)'d'))
+            {
+                continue;
+            }
+            int offset = (int)(word & Internal.TapeType.NumberOffsetMask);
+            int length = 0;
+            while (offset + length < utf8Json.Length && "+-.0123456789eE"u8.Contains(utf8Json[offset + length]))
+            {
+                length++;
+            }
+            ReadOnlySpan<byte> text = utf8Json.Slice(offset, length);
+            Assert.True(length > 0 && (text[0] == (byte)'-' || char.IsAsciiDigit((char)text[0])), $"tape {i}: offset {offset} is not the start of a number");
+            ulong bits = tape[i + 1];
+            switch (type)
+            {
+                case (byte)'l':
+                    Assert.Equal(long.Parse(text, CultureInfo.InvariantCulture), (long)bits);
+                    break;
+                case (byte)'u':
+                    Assert.Equal(ulong.Parse(text, CultureInfo.InvariantCulture), bits);
+                    break;
+                default:
+                    Assert.Equal(BitConverter.DoubleToUInt64Bits(double.Parse(text, CultureInfo.InvariantCulture)), bits);
+                    break;
+            }
+            i++;
+        }
+    }
+}
+
 internal static class DomComparer
 {
     /// <summary>Asserts that a SimdJson element and a System.Text.Json element hold the same value.</summary>

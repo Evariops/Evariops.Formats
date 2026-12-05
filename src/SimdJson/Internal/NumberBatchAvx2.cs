@@ -49,13 +49,14 @@ internal static class NumberBatchAvx2
     /// per number, in document order: its tape position, then its input offset. Writes their type and value words.
     /// </summary>
     /// <returns><see cref="SimdJsonError.None"/>, or <see cref="SimdJsonError.InvalidNumber"/> when one of them is invalid.</returns>
-    public static SimdJsonError Parse(ReadOnlySpan<byte> buf, ReadOnlySpan<uint> records, ulong[] tape)
+    public static SimdJsonError Parse<TOffsets>(ReadOnlySpan<byte> buf, ReadOnlySpan<uint> records, ulong[] tape)
+        where TOffsets : struct, INumberOffsets
     {
         int n = records.Length / 2;
         int k = 0;
         if (n >= 8)
         {
-            k = ParseBatches(buf, records, tape);
+            k = ParseBatches<TOffsets>(buf, records, tape);
             if (k < 0)
             {
                 return SimdJsonError.InvalidNumber;
@@ -64,7 +65,7 @@ internal static class NumberBatchAvx2
         for (; k < n; k++)
         {
             ReadOnlySpan<uint> record = records.Slice(2 * k, 2);
-            if (!NumberBatch.ParseOne(buf, (int)record[1], tape, (int)record[0]))
+            if (!NumberBatch.ParseOne<TOffsets>(buf, (int)record[1], tape, (int)record[0]))
             {
                 return SimdJsonError.InvalidNumber;
             }
@@ -76,7 +77,8 @@ internal static class NumberBatchAvx2
     /// The vector passes over chunks of 64 numbers (the last ones of a document, without a whole window, are left to the
     /// caller). Returns the number of numbers parsed, or -1 when one of them is invalid.
     /// </summary>
-    private static int ParseBatches(ReadOnlySpan<byte> buf, ReadOnlySpan<uint> records, ulong[] tape)
+    private static int ParseBatches<TOffsets>(ReadOnlySpan<byte> buf, ReadOnlySpan<uint> records, ulong[] tape)
+        where TOffsets : struct, INumberOffsets
     {
         Span<uint> positions = stackalloc uint[Chunk];   // tape positions
         Span<uint> offsets = stackalloc uint[Chunk];     // input offsets
@@ -111,7 +113,7 @@ internal static class NumberBatchAvx2
             }
             fit = StructurePass(buf, offsets, digits, windows, redo, wide, batches, fit);
             DigitsPass(digits, windows, mantissas, wide, batches);
-            if (!ConvertPass(buf, offsets, mantissas, windows, redo, positions, tape, batches))
+            if (!ConvertPass<TOffsets>(buf, offsets, mantissas, windows, redo, positions, tape, batches))
             {
                 return -1;
             }
@@ -166,8 +168,9 @@ internal static class NumberBatchAvx2
 
     /// <summary>Pass 3 over the batches of a chunk, then the scalar parser for the lanes to redo; false on an invalid number.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool ConvertPass(ReadOnlySpan<byte> buf, ReadOnlySpan<uint> offsets, ReadOnlySpan<ulong> mantissas, ReadOnlySpan<uint> windows,
+    private static bool ConvertPass<TOffsets>(ReadOnlySpan<byte> buf, ReadOnlySpan<uint> offsets, ReadOnlySpan<ulong> mantissas, ReadOnlySpan<uint> windows,
         ReadOnlySpan<byte> redo, ReadOnlySpan<uint> positions, ulong[] tape, int batches)
+        where TOffsets : struct, INumberOffsets
     {
         for (int b = 0; b < batches; b++)
         {
@@ -188,12 +191,12 @@ internal static class NumberBatchAvx2
                     * Avx.ConvertToVector256Double(sixteens.GetUpper());
             }
             uint bad = redo[b]
-                | Convert(mantissas.Slice(i, 4), fraction.GetLower(), negative.GetLower(), scaleLow, positions.Slice(i, 4), tape)
-                | (Convert(mantissas.Slice(i + 4, 4), fraction.GetUpper(), negative.GetUpper(), scaleHigh, positions.Slice(i + 4, 4), tape) << 4);
+                | Convert<TOffsets>(mantissas.Slice(i, 4), fraction.GetLower(), negative.GetLower(), scaleLow, positions.Slice(i, 4), offsets.Slice(i, 4), tape)
+                | (Convert<TOffsets>(mantissas.Slice(i + 4, 4), fraction.GetUpper(), negative.GetUpper(), scaleHigh, positions.Slice(i + 4, 4), offsets.Slice(i + 4, 4), tape) << 4);
             while (bad != 0)
             {
                 int lane = BitOperations.TrailingZeroCount(bad);
-                if (!NumberBatch.ParseOne(buf, (int)offsets[i + lane], tape, (int)positions[i + lane]))
+                if (!NumberBatch.ParseOne<TOffsets>(buf, (int)offsets[i + lane], tape, (int)positions[i + lane]))
                 {
                     return false;
                 }
@@ -513,8 +516,9 @@ internal static class NumberBatchAvx2
     /// <paramref name="scale"/> is 10^<paramref name="fraction"/> where the numbers are floats.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint Convert(ReadOnlySpan<ulong> mantissaSpan, Vector128<int> fraction, Vector128<uint> negative32, Vector256<double> scale,
-        ReadOnlySpan<uint> at, ulong[] tape)
+    private static uint Convert<TOffsets>(ReadOnlySpan<ulong> mantissaSpan, Vector128<int> fraction, Vector128<uint> negative32, Vector256<double> scale,
+        ReadOnlySpan<uint> at, ReadOnlySpan<uint> offsetSpan, ulong[] tape)
+        where TOffsets : struct, INumberOffsets
     {
         Vector256<ulong> mantissa = Vector256.Create(mantissaSpan);
         Vector256<ulong> negative = Avx2.ConvertToVector256Int64(negative32).AsUInt64();
@@ -557,6 +561,11 @@ internal static class NumberBatchAvx2
             }
             values = Vector256.ConditionalSelect(floats, bits.AsUInt64() | (negative << 63), values);
             types = Vector256.ConditionalSelect(floats, Vector256.Create(TapeType.Make(TapeType.Double, 0)), types);
+        }
+        if (TOffsets.Keep)
+        {
+            // The type words carry the input offset of each number's text (see TapeType).
+            types |= Avx2.ConvertToVector256Int64(Vector128.Create(offsetSpan)).AsUInt64();
         }
 
         // Each number takes two consecutive tape words: [type, value].
