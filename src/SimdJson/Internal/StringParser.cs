@@ -157,8 +157,9 @@ internal static class StringParser
     /// </para>
     /// <para>
     /// One escape at a time costs about 5 ns on Zen 4: records of 160 bytes with four escapes in one string (the
-    /// compressed-JSON demo's) parse 24% slower than without escapes; with escape blocks, 11% to 16% slower. On the
-    /// usual files, -1% (twitterescaped, where a string that starts with \u skips the blocks) to +3% (github_events).
+    /// compressed-JSON demo's) parse 24% slower than without escapes; with escape blocks, 11% to 16% slower, and 7%
+    /// once the end of the string costs no branch (the strings' lengths vary). On the usual files, -1% (twitterescaped,
+    /// where a string that starts with \u skips the blocks) to +3% (github_events).
     /// </para>
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -184,83 +185,117 @@ internal static class StringParser
             return ParseGeneral256(buf, src, dst, d);
         }
 
-        while (buf.Length - src >= 64)
+        if (buf.Length - src >= 64)
         {
             Vector512<byte> v = Vector512.Create(buf.Slice(src, 64));
             ulong backslash = Vector512.Equals(v, Vector512.Create((byte)'\\')).ExtractMostSignificantBits();
             ulong quote = Vector512.Equals(v, Vector512.Create((byte)'"')).ExtractMostSignificantBits();
-            if (backslash == 0)
+            while (true)
             {
-                v.CopyTo(dst.Slice(d, 64));
-                if (quote != 0)
+                if (backslash == 0)
                 {
-                    return d + BitOperations.TrailingZeroCount(quote);
+                    v.CopyTo(dst.Slice(d, 64));
+                    if (quote != 0)
+                    {
+                        return d + BitOperations.TrailingZeroCount(quote);
+                    }
                 }
+                else
+                {
+                    // In a run of backslashes, the first one escapes the second, the third the fourth, and so on: the
+                    // subtraction carries through each run from its start, and the odd bits tell the escapes from the
+                    // escaped bytes.
+                    ulong code = (((backslash << 1) | OddBits) - backslash) ^ OddBits;
+                    ulong escaped = code ^ backslash;
+                    ulong escape = code & backslash;
+                    ulong end = quote & ~escaped;
+
+                    // The same when the first escape of a block is a \u: the bytes before it have no escape.
+                    int first = BitOperations.TrailingZeroCount(escape);
+                    if (first < 63 && first < BitOperations.TrailingZeroCount(end) && buf[src + first + 1] == (byte)'u')
+                    {
+                        v.CopyTo(dst.Slice(d, 64));
+                        src += first;
+                        d += first;
+                        break;
+                    }
+
+                    // The bytes of the string in this block: those before its end, else all of them (a last
+                    // backslash that escapes is not kept: its escape goes to the next block, which starts there).
+                    // Without a branch on whether the string ends in this block, which strings of mixed lengths would
+                    // mispredict.
+                    ulong range = (end - 1) & ~end;
+                    // But a branch for where the next block starts (a last escape is rare: predicted), not
+                    // arithmetic: the next block is then read without waiting for this one's masks, which long strings
+                    // of many escape blocks would otherwise pay at each block (+60% on those of github_events).
+                    int consumed = 64;
+                    if ((long)escape < 0)
+                    {
+                        consumed = 63;
+                    }
+
+                    Vector512<byte> decoded = Avx512Vbmi.PermuteVar64x8x2(lower, v, upper);
+                    // The lookup ignores the high bit of the index: an escaped byte of 0x80 or more is not a short
+                    // escape.
+                    ulong other = (Vector512.Equals(decoded, Vector512<byte>.Zero) | v).ExtractMostSignificantBits()
+                        & escaped & range;
+                    int resume = -1;
+                    if (other != 0)
+                    {
+                        // A \u or an invalid escape: the block up to its backslash, then one escape at a time from
+                        // there.
+                        resume = BitOperations.TrailingZeroCount(other) - 1;
+                        range = (1UL << resume) - 1;
+                    }
+                    Vector512<byte> unescaped = Vector512.ConditionalSelect(MaskFromBits(escaped), decoded, v);
+                    ulong keep = range & ~escape;
+                    Avx512Vbmi2.Compress(Vector512<byte>.Zero, MaskFromBits(keep), unescaped).CopyTo(dst.Slice(d, 64));
+                    d += BitOperations.PopCount(keep);
+                    if (resume >= 0)
+                    {
+                        src += resume;
+                        break;
+                    }
+                    src += consumed;
+                    if (buf.Length - src < 64)
+                    {
+                        if (end != 0)
+                        {
+                            return d;
+                        }
+                        break;
+                    }
+
+                    // The string ends in this block, or in the next one before any backslash (most strings shorter than
+                    // two blocks): one branch for both, the next block being read and copied in either case (when the
+                    // string ends here, the copy goes to the slack after it). A branch on which, as above, would be
+                    // mispredicted. Otherwise the next block is the current one of the next turn, or, without a
+                    // backslash (nor a quote, then), a block of the string already copied.
+                    v = Vector512.Create(buf.Slice(src, 64));
+                    backslash = Vector512.Equals(v, Vector512.Create((byte)'\\')).ExtractMostSignificantBits();
+                    quote = Vector512.Equals(v, Vector512.Create((byte)'"')).ExtractMostSignificantBits();
+                    v.CopyTo(dst.Slice(d, 64));
+                    if ((end | ((backslash - 1) & quote)) != 0)
+                    {
+                        int endsHere = end != 0 ? 1 : 0;
+                        return d + (BitOperations.TrailingZeroCount(quote) & (endsHere - 1));
+                    }
+                    if (backslash != 0)
+                    {
+                        continue;
+                    }
+                }
+
                 src += 64;
                 d += 64;
-                continue;
+                if (buf.Length - src < 64)
+                {
+                    break;
+                }
+                v = Vector512.Create(buf.Slice(src, 64));
+                backslash = Vector512.Equals(v, Vector512.Create((byte)'\\')).ExtractMostSignificantBits();
+                quote = Vector512.Equals(v, Vector512.Create((byte)'"')).ExtractMostSignificantBits();
             }
-
-            // In a run of backslashes, the first one escapes the second, the third the fourth, and so on: the
-            // subtraction carries through each run from its start, and the odd bits tell the escapes from the
-            // escaped bytes.
-            ulong code = (((backslash << 1) | OddBits) - backslash) ^ OddBits;
-            ulong escaped = code ^ backslash;
-            ulong escape = code & backslash;
-            ulong end = quote & ~escaped;
-
-            // The same when the first escape of a block is a \u: the bytes before it have no escape.
-            int first = BitOperations.TrailingZeroCount(escape);
-            if (first < 63 && first < BitOperations.TrailingZeroCount(end) && buf[src + first + 1] == (byte)'u')
-            {
-                v.CopyTo(dst.Slice(d, 64));
-                src += first;
-                d += first;
-                break;
-            }
-
-            ulong range;
-            int consumed;
-            if (end != 0)
-            {
-                range = (1UL << BitOperations.TrailingZeroCount(end)) - 1;
-                consumed = 0;
-            }
-            else if ((long)escape < 0)
-            {
-                range = ulong.MaxValue >> 1;
-                consumed = 63;
-            }
-            else
-            {
-                range = ulong.MaxValue;
-                consumed = 64;
-            }
-
-            Vector512<byte> decoded = Avx512Vbmi.PermuteVar64x8x2(lower, v, upper);
-            // The lookup ignores the high bit of the index: an escaped byte of 0x80 or more is not a short escape.
-            ulong other = (Vector512.Equals(decoded, Vector512<byte>.Zero) | v).ExtractMostSignificantBits() & escaped & range;
-            int resume = -1;
-            if (other != 0)
-            {
-                // A \u or an invalid escape: the block up to its backslash, then one escape at a time from there.
-                resume = BitOperations.TrailingZeroCount(other) - 1;
-                range = (1UL << resume) - 1;
-            }
-            Vector512<byte> unescaped = Vector512.ConditionalSelect(MaskFromBits(escaped), decoded, v);
-            ulong keep = range & ~escape;
-            Avx512Vbmi2.Compress(Vector512<byte>.Zero, MaskFromBits(keep), unescaped).CopyTo(dst.Slice(d, 64));
-            d += BitOperations.PopCount(keep);
-            if (resume >= 0)
-            {
-                src += resume;
-                break;
-            }
-            if (end != 0)
-            {
-                return d;
-            }
-            src += consumed;
         }
 
         // The only call of the loop, after it: with a call inside, the JIT keeps the block on the stack and reads it

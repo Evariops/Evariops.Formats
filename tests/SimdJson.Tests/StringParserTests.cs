@@ -95,6 +95,7 @@ public class StringParserTests
 
             foreach ((string name, ParseFn fn) in variants)
             {
+                Array.Fill(output, (byte)0xEE); // nothing left from the previous variant
                 int end = fn(input, 1, output, 0);
                 Assert.True(end >= 0, $"{name}: rejected {sb}");
                 string actual = Encoding.UTF8.GetString(output, 0, end);
@@ -156,6 +157,7 @@ public class StringParserTests
 
             foreach ((string name, ParseFn fn) in variants)
             {
+                Array.Fill(output, (byte)0xEE); // nothing left from the previous variant
                 int end = fn(input, 1, output, 0);
                 Assert.True(end < 0, $"{name}: accepted {sb}");
             }
@@ -198,6 +200,7 @@ public class StringParserTests
 
             foreach ((string name, ParseFn fn) in variants)
             {
+                Array.Fill(output, (byte)0xEE); // nothing left from the previous variant
                 int end = fn(input, 1, output, 0);
                 Assert.True(end >= 0, $"{name}: rejected {sb}");
                 string actual = Encoding.UTF8.GetString(output, 0, end);
@@ -284,6 +287,7 @@ public class StringParserTests
 
             foreach ((string name, ParseFn fn) in variants)
             {
+                Array.Fill(output, (byte)0xEE); // nothing left from the previous variant
                 int end = fn(padded, pad + 1, output, 0);
                 if (expected is null)
                 {
