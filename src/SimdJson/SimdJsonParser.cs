@@ -382,20 +382,15 @@ public sealed class SimdJsonParser
 
         uint[] idx = _structurals;
         int start = next;
-        byte first = utf8Json[(int)idx[start]];
-        if (first == (byte)'{' || first == (byte)'[')
+        int end = TapeBuilder.BuildNext(utf8Json, idx, start, bound, _document.Tape, _document.Strings, _maxDepth);
+        if (end > 0)
         {
-            if (start >= bound)
-            {
-                return SimdJsonError.IncompleteArrayOrObject; // no closing bracket after it
-            }
-            int end = TapeBuilder.BuildNext(utf8Json, idx, start, bound, _document.Tape, _document.Strings, _maxDepth);
-            if (end < 0)
-            {
-                return (SimdJsonError)(-end);
-            }
             next = end;
             return SimdJsonError.None;
+        }
+        if (end < 0)
+        {
+            return (SimdJsonError)(-end);
         }
 
         // A scalar, or a misplaced ',', ':', '}' or ']': a document of one structural, read up to the next one.

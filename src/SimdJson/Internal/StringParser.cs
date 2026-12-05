@@ -163,8 +163,10 @@ internal static class StringParser
     /// </para>
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal static int ParseEscapes512(ReadOnlySpan<byte> buf, int src, Span<byte> dst, int d)
+    internal static int ParseEscapes512(ReadOnlySpan<byte> buf, int src, byte[] strings, int d)
     {
+        // The array rather than a span from the tape builder: a span argument goes through the stack.
+        Span<byte> dst = strings;
         // The decoded byte of each short escape, at the index of its escaped byte (0: not a short escape).
         Vector512<byte> lower = Vector512.Create(
             (byte)0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

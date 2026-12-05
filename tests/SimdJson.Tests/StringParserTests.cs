@@ -8,6 +8,15 @@ public class StringParserTests
 {
     private delegate int ParseFn(ReadOnlySpan<byte> buf, int src, Span<byte> dst, int d);
 
+    /// <summary><see cref="StringParser.ParseEscapes512"/>, which takes the string buffer itself, into any span.</summary>
+    private static int EscapeBlocks(ReadOnlySpan<byte> buf, int src, Span<byte> dst, int d)
+    {
+        byte[] array = dst.ToArray();
+        int end = StringParser.ParseEscapes512(buf, src, array, d);
+        array.CopyTo(dst);
+        return end;
+    }
+
     private static List<(string Name, ParseFn Fn)> Variants()
     {
         var variants = new List<(string Name, ParseFn Fn)>
@@ -25,7 +34,7 @@ public class StringParserTests
             variants.Add(("512", StringParser.ParseGeneral512));
             if (StringParser.UsesEscapeBlocks)
             {
-                variants.Add(("512 escape blocks", StringParser.ParseEscapes512));
+                variants.Add(("512 escape blocks", EscapeBlocks));
             }
         }
         return variants;
@@ -182,7 +191,7 @@ public class StringParserTests
             variants.Add(("512", StringParser.ParseGeneral512));
             if (StringParser.UsesEscapeBlocks)
             {
-                variants.Add(("512 escape blocks", StringParser.ParseEscapes512));
+                variants.Add(("512 escape blocks", EscapeBlocks));
             }
         }
 

@@ -383,7 +383,8 @@ internal static class TapeBuilder
     /// <param name="strings">The string buffer; at least <c>buf.Length + 128</c> bytes.</param>
     /// <param name="maxDepth">Maximum nesting depth.</param>
     /// <returns>
-    /// On success, the structural after the one that closes the document (at least 1); otherwise the error, negated.
+    /// On success, the structural after the one that closes the document (at least 1); 0 when the document is not an
+    /// array or an object (left to <see cref="BuildScalarDocument"/>); otherwise the error, negated.
     /// </returns>
     /// <remarks>
     /// A copy of <see cref="Build"/> rather than parameters added to it: the register allocator is sensitive to any
@@ -404,9 +405,22 @@ internal static class TapeBuilder
 
         tape[0] = 0;
 
-        if (buf[(int)idx[root]] == (byte)'{')
+        c = buf[(int)idx[root]];
+        if (c == (byte)'{')
         {
+            if (root >= bound)
+            {
+                return -(int)SimdJsonError.IncompleteArrayOrObject; // no closing bracket after it
+            }
             goto ObjectBegin;
+        }
+        if (c != (byte)'[')
+        {
+            return 0; // a scalar document
+        }
+        if (root >= bound)
+        {
+            return -(int)SimdJsonError.IncompleteArrayOrObject;
         }
         goto ArrayBegin;
 
