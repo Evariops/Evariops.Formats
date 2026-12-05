@@ -378,12 +378,10 @@ public sealed class SimdJsonParser
         {
             ThrowStreamReplaced();
         }
-        _document.Invalidate();
+        _document.Generation++; // no tape length: nothing reads it for the documents of a stream
 
         uint[] idx = _structurals;
         int start = next;
-        int tapeLength;
-        SimdJsonError error;
         byte first = utf8Json[(int)idx[start]];
         if (first == (byte)'{' || first == (byte)'[')
         {
@@ -391,27 +389,24 @@ public sealed class SimdJsonParser
             {
                 return SimdJsonError.IncompleteArrayOrObject; // no closing bracket after it
             }
-            error = TapeBuilder.BuildNext(utf8Json, idx, start, bound, _document.Tape, _document.Strings, _maxDepth, out tapeLength, out next);
-        }
-        else
-        {
-            // A scalar, or a misplaced ',', ':', '}' or ']': a document of one structural, read up to the next one.
-            int end = start + 1 < count ? (int)idx[start + 1] : utf8Json.Length;
-            int needed = end - (int)idx[start] + 64;
-            if (_scratch.Length < needed)
+            int end = TapeBuilder.BuildNext(utf8Json, idx, start, bound, _document.Tape, _document.Strings, _maxDepth);
+            if (end < 0)
             {
-                _scratch = new byte[Math.Max(needed, 256)];
+                return (SimdJsonError)(-end);
             }
-            error = TapeBuilder.BuildScalarDocument(utf8Json.Slice(0, end), idx.AsSpan(start, 1), _document.Tape, _document.Strings, _scratch, out tapeLength);
-            next = start + 1;
-        }
-        if (error != SimdJsonError.None)
-        {
-            return error;
+            next = end;
+            return SimdJsonError.None;
         }
 
-        _document.SetParsed(tapeLength);
-        return SimdJsonError.None;
+        // A scalar, or a misplaced ',', ':', '}' or ']': a document of one structural, read up to the next one.
+        int limit = start + 1 < count ? (int)idx[start + 1] : utf8Json.Length;
+        int needed = limit - (int)idx[start] + 64;
+        if (_scratch.Length < needed)
+        {
+            _scratch = new byte[Math.Max(needed, 256)];
+        }
+        next = start + 1;
+        return TapeBuilder.BuildScalarDocument(utf8Json.Slice(0, limit), idx.AsSpan(start, 1), _document.Tape, _document.Strings, _scratch, out _);
     }
 
     /// <summary>The input offset of structural <paramref name="k"/> of the current input.</summary>

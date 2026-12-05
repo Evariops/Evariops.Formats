@@ -382,15 +382,16 @@ internal static class TapeBuilder
     /// <param name="tape">The tape; at least <c>min(buf.Length + 3, 2 * bound + 2)</c> words plus 8.</param>
     /// <param name="strings">The string buffer; at least <c>buf.Length + 128</c> bytes.</param>
     /// <param name="maxDepth">Maximum nesting depth.</param>
-    /// <param name="tapeLength">Number of tape words written.</param>
-    /// <param name="next">On success, the structural after the one that closes the document.</param>
+    /// <returns>
+    /// On success, the structural after the one that closes the document (at least 1); otherwise the error, negated.
+    /// </returns>
     /// <remarks>
     /// A copy of <see cref="Build"/> rather than parameters added to it: the register allocator is sensitive to any
     /// change of the method (a start structural and an end position as parameters cost twitter 1% to 3%). Numbers are
     /// parsed in place, without <see cref="NumberBatch"/>: the documents of a stream are mostly small, and their
     /// structurals are not counted before their tape is built.
     /// </remarks>
-    public static SimdJsonError BuildNext(ReadOnlySpan<byte> buf, uint[] idx, int root, int bound, ulong[] tape, byte[] strings, int maxDepth, out int tapeLength, out int next)
+    public static int BuildNext(ReadOnlySpan<byte> buf, uint[] idx, int root, int bound, ulong[] tape, byte[] strings, int maxDepth)
     {
         int tp = 1; // tape[0] is the root word, written last; until then it holds the depth (DepthInTape)
         int sp = 0;
@@ -401,9 +402,7 @@ internal static class TapeBuilder
         byte c;
         ReadOnlySpan<uint> pair;
 
-        tapeLength = 0;
         tape[0] = 0;
-        next = 0;
 
         if (buf[(int)idx[root]] == (byte)'{')
         {
@@ -416,7 +415,7 @@ internal static class TapeBuilder
         {
             if (tape[0] >= (uint)maxDepth)
             {
-                return SimdJsonError.DepthExceeded;
+                return -(int)SimdJsonError.DepthExceeded;
             }
             tape[0]++;
         }
@@ -424,7 +423,7 @@ internal static class TapeBuilder
         {
             if (depth >= maxDepth)
             {
-                return SimdJsonError.DepthExceeded;
+                return -(int)SimdJsonError.DepthExceeded;
             }
             depth++;
         }
@@ -441,14 +440,14 @@ internal static class TapeBuilder
         {
             goto ObjectEnd;
         }
-        return SimdJsonError.InvalidStructure;
+        return -(int)SimdJsonError.InvalidStructure;
 
     ObjectKey:
         {
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.InvalidEscape;
+                return -(int)SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -466,7 +465,7 @@ internal static class TapeBuilder
         pair = new ReadOnlySpan<uint>(idx, pos, 2);
         if (buf[(int)pair[0]] != (byte)':')
         {
-            return SimdJsonError.InvalidStructure;
+            return -(int)SimdJsonError.InvalidStructure;
         }
         at = (int)pair[1];
         pos += 2;
@@ -481,7 +480,7 @@ internal static class TapeBuilder
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.InvalidEscape;
+                return -(int)SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -508,14 +507,14 @@ internal static class TapeBuilder
             pos += 2;
             if (buf[at] != (byte)'"')
             {
-                return SimdJsonError.InvalidStructure;
+                return -(int)SimdJsonError.InvalidStructure;
             }
             goto ObjectKey;
         }
         pos++;
         if (c != (byte)'}')
         {
-            return SimdJsonError.InvalidStructure;
+            return -(int)SimdJsonError.InvalidStructure;
         }
         goto ObjectEnd;
 
@@ -525,7 +524,7 @@ internal static class TapeBuilder
             int end = StringParser.Parse(buf, at + 1, strings, sp);
             if (end < 0)
             {
-                return SimdJsonError.InvalidEscape;
+                return -(int)SimdJsonError.InvalidEscape;
             }
             int length = end - sp;
             if ((uint)length < TapeType.LongString)
@@ -555,7 +554,7 @@ internal static class TapeBuilder
                 int count = NumberParser.ParseRun(buf, idx, pos - 1, tape, tp);
                 if (count < 0)
                 {
-                    return SimdJsonError.InvalidNumber;
+                    return -(int)SimdJsonError.InvalidNumber;
                 }
                 tp += 2 * count;
                 pos += 2 * (count - 1);
@@ -569,7 +568,7 @@ internal static class TapeBuilder
                     SimdJsonError error = NumberParser.Parse(buf, at, out typeWord, out value);
                     if (error != SimdJsonError.None)
                     {
-                        return error;
+                        return -(int)error;
                     }
                 }
                 Span<ulong> two = tape.AsSpan(tp, 2);
@@ -583,7 +582,7 @@ internal static class TapeBuilder
             SimdJsonError error = ParseLiteral(c, buf, at, out ulong word);
             if (error != SimdJsonError.None)
             {
-                return error;
+                return -(int)error;
             }
             tape[tp++] = word;
         }
@@ -606,7 +605,7 @@ internal static class TapeBuilder
         pos++;
         if (c != (byte)']')
         {
-            return SimdJsonError.InvalidStructure;
+            return -(int)SimdJsonError.InvalidStructure;
         }
         goto ArrayEnd;
 
@@ -626,7 +625,7 @@ internal static class TapeBuilder
         {
             if (tape[0] >= (uint)maxDepth)
             {
-                return SimdJsonError.DepthExceeded;
+                return -(int)SimdJsonError.DepthExceeded;
             }
             tape[0]++;
         }
@@ -634,7 +633,7 @@ internal static class TapeBuilder
         {
             if (depth >= maxDepth)
             {
-                return SimdJsonError.DepthExceeded;
+                return -(int)SimdJsonError.DepthExceeded;
             }
             depth++;
         }
@@ -678,16 +677,14 @@ internal static class TapeBuilder
         }
         if (pos >= bound)
         {
-            return SimdJsonError.IncompleteArrayOrObject;
+            return -(int)SimdJsonError.IncompleteArrayOrObject;
         }
         goto Continue;
 
     DocumentEnd:
-        next = pos;
         tape[0] = TapeType.Make(TapeType.Root, (uint)(tp + 1));
-        tape[tp++] = TapeType.Make(TapeType.Root, 0);
-        tapeLength = tp;
-        return SimdJsonError.None;
+        tape[tp] = TapeType.Make(TapeType.Root, 0);
+        return pos;
     }
 
     /// <summary>

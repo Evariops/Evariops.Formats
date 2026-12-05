@@ -11,6 +11,7 @@ internal sealed class SimdJsonDocument
 {
     internal ulong[] Tape = [];
     internal byte[] Strings = [];
+    /// <summary>The tape words of the last single-document parse; not kept for the documents of a stream.</summary>
     internal int TapeLength;
     internal int Generation;
 
