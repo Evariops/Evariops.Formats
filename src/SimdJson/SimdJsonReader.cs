@@ -360,7 +360,8 @@ public ref struct SimdJsonReader
         value = SimdJsonElement.TypeOf(_word) switch
         {
             TapeType.Double => BitConverter.UInt64BitsToDouble(raw),
-            TapeType.Int64 => (long)raw,
+            // "-0" is the integer 0 on the tape; read as a double it is -0.0 (when the reader has the text).
+            TapeType.Int64 => raw != 0 || !IsNegativeZero() ? (long)raw : -0.0,
             _ => raw,
         };
         return true;
@@ -451,13 +452,17 @@ public ref struct SimdJsonReader
     }
 
     /// <summary>The current number, if it is a non-negative integer that fits in a <see cref="ulong"/>.</summary>
+    /// <remarks>
+    /// <c>-0</c> does not fit an unsigned type, as System.Text.Json reads it, when the reader has the text (see the remarks
+    /// of <see cref="SimdJsonReader"/>); otherwise it is 0. The same holds for the smaller unsigned types.
+    /// </remarks>
     public readonly bool TryGetUInt64(out ulong value)
     {
         if (_tokenType == SimdJsonTokenType.Number)
         {
             byte type = SimdJsonElement.TypeOf(_word);
             ulong raw = _tape[_current + 1];
-            if (type == TapeType.UInt64 || (type == TapeType.Int64 && (long)raw >= 0))
+            if (type == TapeType.UInt64 || (type == TapeType.Int64 && (long)raw > 0) || (raw == 0 && type == TapeType.Int64 && !IsNegativeZero()))
             {
                 value = raw;
                 return true;
@@ -491,10 +496,10 @@ public ref struct SimdJsonReader
         return false;
     }
 
-    /// <summary>The current number, if it is an integer that fits in a <see cref="uint"/>.</summary>
+    /// <summary>The current number, if it is an integer that fits in a <see cref="uint"/> (see <see cref="TryGetUInt64"/> for <c>-0</c>).</summary>
     public readonly bool TryGetUInt32(out uint value)
     {
-        if (TryGetInt64(out long l) && (ulong)l <= uint.MaxValue)
+        if (TryGetInt64(out long l) && (ulong)l <= uint.MaxValue && (l != 0 || !IsNegativeZero()))
         {
             value = (uint)l;
             return true;
@@ -515,10 +520,10 @@ public ref struct SimdJsonReader
         return false;
     }
 
-    /// <summary>The current number, if it is an integer that fits in a <see cref="ushort"/>.</summary>
+    /// <summary>The current number, if it is an integer that fits in a <see cref="ushort"/> (see <see cref="TryGetUInt64"/> for <c>-0</c>).</summary>
     public readonly bool TryGetUInt16(out ushort value)
     {
-        if (TryGetInt64(out long l) && (ulong)l <= ushort.MaxValue)
+        if (TryGetInt64(out long l) && (ulong)l <= ushort.MaxValue && (l != 0 || !IsNegativeZero()))
         {
             value = (ushort)l;
             return true;
@@ -527,10 +532,10 @@ public ref struct SimdJsonReader
         return false;
     }
 
-    /// <summary>The current number, if it is an integer that fits in a <see cref="byte"/>.</summary>
+    /// <summary>The current number, if it is an integer that fits in a <see cref="byte"/> (see <see cref="TryGetUInt64"/> for <c>-0</c>).</summary>
     public readonly bool TryGetByte(out byte value)
     {
-        if (TryGetInt64(out long l) && (ulong)l <= byte.MaxValue)
+        if (TryGetInt64(out long l) && (ulong)l <= byte.MaxValue && (l != 0 || !IsNegativeZero()))
         {
             value = (byte)l;
             return true;
@@ -699,6 +704,10 @@ public ref struct SimdJsonReader
 
         static bool IsNumberByte(byte c) => (uint)(c - '0') <= 9 || c is (byte)'-' or (byte)'+' or (byte)'.' or (byte)'e' or (byte)'E';
     }
+
+    /// <summary>Whether the current number, an integer 0 on the tape, was written <c>-0</c> (false without the text).</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly bool IsNegativeZero() => TryGetNumberText(out ReadOnlySpan<byte> text) && text.Length > 0 && text[0] == (byte)'-';
 
     /// <summary>Whether <paramref name="d"/>, which rounds to <paramref name="f"/>, lies exactly halfway between two floats.</summary>
     private static bool IsFloatMidpoint(double d, float f)

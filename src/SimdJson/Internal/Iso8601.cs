@@ -275,17 +275,36 @@ internal static class Iso8601
         {
             return false;
         }
-        if ((uint)parts.Hour > 23 || (uint)parts.Minute > 59 || (uint)parts.Second > 59)
+        int hour = parts.Hour;
+#if NET11_0_OR_GREATER
+        // System.Text.Json 11 reads 24:00 (ISO 8601's end of the day, nothing after the hour) as midnight of the next day.
+        bool endOfDay = hour == 24 && parts.Minute == 0 && parts.Second == 0 && parts.Fraction == 0;
+        if (endOfDay)
+        {
+            hour = 0;
+        }
+#else
+        bool endOfDay = false; // System.Text.Json 10 rejects hour 24
+#endif
+        if ((uint)hour > 23 || (uint)parts.Minute > 59 || (uint)parts.Second > 59)
         {
             return false;
         }
         ReadOnlySpan<int> days = DateTime.IsLeapYear(parts.Year) ? DaysToMonth366 : DaysToMonth365;
         int yearMinusOne = parts.Year - 1;
         int totalDays = (yearMinusOne * 365) + (yearMinusOne / 4) - (yearMinusOne / 100) + (yearMinusOne / 400) + days[parts.Month - 1] + parts.Day - 1;
+        if (endOfDay)
+        {
+            totalDays++;
+        }
         long ticks = totalDays * TimeSpan.TicksPerDay;
-        int totalSeconds = (parts.Hour * 3600) + (parts.Minute * 60) + parts.Second;
+        int totalSeconds = (hour * 3600) + (parts.Minute * 60) + parts.Second;
         ticks += totalSeconds * TimeSpan.TicksPerSecond;
         ticks += parts.Fraction;
+        if (ticks > DateTime.MaxValue.Ticks)
+        {
+            return false;
+        }
         value = new DateTime(ticks, kind);
         return true;
     }

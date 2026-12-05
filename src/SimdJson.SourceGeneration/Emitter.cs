@@ -507,8 +507,8 @@ internal sealed class Emitter
                     Line("return true;");
                     break;
                 }
-                // Names as System.Text.Json reads them: exact, then ignoring case, then Enum.TryParse (numbers in
-                // strings, comma-separated names, surrounding spaces); integers as numbers.
+                // Names as System.Text.Json reads them: the JSON names exactly, then Enum.TryParse on the C# names
+                // (ignoring case, numbers in strings, comma-separated names, surrounding spaces); integers as numbers.
                 Line($"if (reader.TokenType == {Token}.String)");
                 Open();
                 Line("global::System.ReadOnlySpan<byte> s = reader.GetUtf8String();");
@@ -530,13 +530,23 @@ internal sealed class Emitter
                     }
                     Close();
                 }
-                Line("string text = reader.GetString();");
-                Line("string trimmed = text.Trim();");
-                foreach (EnumMember member in e.Members)
+                EnumMember[] renamed = [.. e.Members.Where(m => m.JsonName != m.Name.TrimStart('@'))];
+                if (renamed.Length == 0)
                 {
-                    Line($"if (string.Equals(trimmed, {Literal(member.JsonName)}, global::System.StringComparison.OrdinalIgnoreCase)) {{ value = {shape.TypeName}.{member.Name}; return true; }}");
+                    Line($"if (global::System.Enum.TryParse<{shape.TypeName}>(reader.GetString(), true, out value)) return true;");
                 }
-                Line($"if (global::System.Enum.TryParse<{shape.TypeName}>(text, true, out value)) return true;");
+                else
+                {
+                    // A member with a JSON name of its own is not read by its C# name, alone or among others.
+                    Line("string text = reader.GetString();");
+                    Line("bool renamed = false;");
+                    Line("foreach (string part in text.Split(','))");
+                    Open();
+                    Line("string name = part.Trim();");
+                    Line($"renamed |= {string.Join(" || ", renamed.Select(m => $"string.Equals(name, {Literal(m.Name.TrimStart('@'))}, global::System.StringComparison.OrdinalIgnoreCase)"))};");
+                    Close();
+                    Line($"if (!renamed && global::System.Enum.TryParse<{shape.TypeName}>(text, true, out value)) return true;");
+                }
                 Line($"return reader.Fail({Kind}.String, {display});");
                 Close();
                 Line($"if (reader.{getter}(out {e.UnderlyingKeyword} n))");
