@@ -187,7 +187,8 @@ internal static class StringParser
             return ParseGeneral256(buf, src, dst, d);
         }
 
-        if (buf.Length - src >= 64)
+        // The length tests in the form of the slices' range checks, which the JIT then drops.
+        if ((ulong)(uint)src + 64 <= (ulong)(uint)buf.Length)
         {
             Vector512<byte> v = Vector512.Create(buf.Slice(src, 64));
             ulong backslash = Vector512.Equals(v, Vector512.Create((byte)'\\')).ExtractMostSignificantBits();
@@ -259,7 +260,7 @@ internal static class StringParser
                         break;
                     }
                     src += consumed;
-                    if (buf.Length - src < 64)
+                    if ((ulong)(uint)src + 64 > (ulong)(uint)buf.Length)
                     {
                         if (end != 0)
                         {
@@ -290,7 +291,7 @@ internal static class StringParser
 
                 src += 64;
                 d += 64;
-                if (buf.Length - src < 64)
+                if ((ulong)(uint)src + 64 > (ulong)(uint)buf.Length)
                 {
                     break;
                 }
