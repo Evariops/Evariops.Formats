@@ -155,7 +155,11 @@ internal static partial class NumberParser
                 return -1;
             }
             Span<ulong> two = tape.AsSpan(tp, 2);
-            two[0] = TOffsets.Keep ? typeWord | (uint)at : typeWord;
+            if (TOffsets.Keep)
+            {
+                typeWord |= (uint)at;
+            }
+            two[0] = typeWord;
             two[1] = value;
             count++;
             tp += 2;

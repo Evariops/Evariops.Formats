@@ -225,8 +225,11 @@ internal static class NumberBatch
         for (int b = 0; b < batches; b++)
         {
             ReadOnlySpan<uint> at = positions.Slice(b * 8, 8);
-            uint bad = redo[b] | Convert<TOffsets>(mantissas.Slice(b * 8, 8), windows.Slice(b * 8, 8), at, offsets.Slice(b * 8, 8), tape,
-                p10a, p10b, p10c, p10d, i10a, i10b, i10c, i10d);
+            uint bad = redo[b] | Convert(mantissas.Slice(b * 8, 8), windows.Slice(b * 8, 8), at, tape, p10a, p10b, p10c, p10d, i10a, i10b, i10c, i10d);
+            if (TOffsets.Keep)
+            {
+                KeepOffsets(at, offsets.Slice(b * 8, 8), tape);
+            }
             while (bad != 0)
             {
                 int lane = BitOperations.TrailingZeroCount(bad);
@@ -240,6 +243,19 @@ internal static class NumberBatch
         return true;
     }
 
+    /// <summary>
+    /// For typed reads: adds the input offsets of the numbers to their type words (see <see cref="TapeType"/>), after
+    /// <c>Convert</c>, which plain parsing runs alone and unchanged. The lanes parsed again by <see cref="ParseOne"/>
+    /// write their offset themselves.
+    /// </summary>
+    internal static void KeepOffsets(ReadOnlySpan<uint> positions, ReadOnlySpan<uint> offsets, ulong[] tape)
+    {
+        for (int lane = 0; lane < positions.Length; lane++)
+        {
+            tape[(int)positions[lane]] |= offsets[lane];
+        }
+    }
+
     /// <summary>Scalar parse of the number at input offset <paramref name="offset"/>, written at tape position <paramref name="t"/>.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static bool ParseOne<TOffsets>(ReadOnlySpan<byte> buf, int offset, ulong[] tape, int t)
@@ -250,7 +266,11 @@ internal static class NumberBatch
             return false;
         }
         Span<ulong> two = tape.AsSpan(t, 2);
-        two[0] = TOffsets.Keep ? type | (uint)offset : type;
+        if (TOffsets.Keep)
+        {
+            type |= (uint)offset;
+        }
+        two[0] = type;
         two[1] = value;
         return true;
     }
@@ -476,11 +496,9 @@ internal static class NumberBatch
 
     /// <summary>Pass 3: type and value words of eight numbers, written to the tape; returns the lanes to redo.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint Convert<TOffsets>(ReadOnlySpan<ulong> mantissaSpan, ReadOnlySpan<uint> windowSpan, ReadOnlySpan<uint> at,
-        ReadOnlySpan<uint> offsetSpan, ulong[] tape,
+    private static uint Convert(ReadOnlySpan<ulong> mantissaSpan, ReadOnlySpan<uint> windowSpan, ReadOnlySpan<uint> at, ulong[] tape,
         Vector512<double> p10a, Vector512<double> p10b, Vector512<double> p10c, Vector512<double> p10d,
         Vector512<double> i10a, Vector512<double> i10b, Vector512<double> i10c, Vector512<double> i10d)
-        where TOffsets : struct, INumberOffsets
     {
         Vector512<ulong> mantissa = Vector512.Create(mantissaSpan);
         Vector256<uint> w = Vector256.Create(windowSpan);
@@ -532,11 +550,6 @@ internal static class NumberBatch
             }
             values = Vector512.ConditionalSelect(floats64, bits.AsUInt64() | (negative << 63), values);
             types = Vector512.ConditionalSelect(floats64, Vector512.Create(TapeType.Make(TapeType.Double, 0)), types);
-        }
-        if (TOffsets.Keep)
-        {
-            // The type words carry the input offset of each number's text (see TapeType).
-            types |= Avx512F.ConvertToVector512UInt64(Vector256.Create(offsetSpan));
         }
 
         // Each number takes two consecutive tape words: [type, value].

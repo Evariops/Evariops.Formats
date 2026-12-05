@@ -191,8 +191,12 @@ internal static class NumberBatchAvx2
                     * Avx.ConvertToVector256Double(sixteens.GetUpper());
             }
             uint bad = redo[b]
-                | Convert<TOffsets>(mantissas.Slice(i, 4), fraction.GetLower(), negative.GetLower(), scaleLow, positions.Slice(i, 4), offsets.Slice(i, 4), tape)
-                | (Convert<TOffsets>(mantissas.Slice(i + 4, 4), fraction.GetUpper(), negative.GetUpper(), scaleHigh, positions.Slice(i + 4, 4), offsets.Slice(i + 4, 4), tape) << 4);
+                | Convert(mantissas.Slice(i, 4), fraction.GetLower(), negative.GetLower(), scaleLow, positions.Slice(i, 4), tape)
+                | (Convert(mantissas.Slice(i + 4, 4), fraction.GetUpper(), negative.GetUpper(), scaleHigh, positions.Slice(i + 4, 4), tape) << 4);
+            if (TOffsets.Keep)
+            {
+                NumberBatch.KeepOffsets(positions.Slice(i, 8), offsets.Slice(i, 8), tape);
+            }
             while (bad != 0)
             {
                 int lane = BitOperations.TrailingZeroCount(bad);
@@ -516,9 +520,8 @@ internal static class NumberBatchAvx2
     /// <paramref name="scale"/> is 10^<paramref name="fraction"/> where the numbers are floats.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint Convert<TOffsets>(ReadOnlySpan<ulong> mantissaSpan, Vector128<int> fraction, Vector128<uint> negative32, Vector256<double> scale,
-        ReadOnlySpan<uint> at, ReadOnlySpan<uint> offsetSpan, ulong[] tape)
-        where TOffsets : struct, INumberOffsets
+    private static uint Convert(ReadOnlySpan<ulong> mantissaSpan, Vector128<int> fraction, Vector128<uint> negative32, Vector256<double> scale,
+        ReadOnlySpan<uint> at, ulong[] tape)
     {
         Vector256<ulong> mantissa = Vector256.Create(mantissaSpan);
         Vector256<ulong> negative = Avx2.ConvertToVector256Int64(negative32).AsUInt64();
@@ -561,11 +564,6 @@ internal static class NumberBatchAvx2
             }
             values = Vector256.ConditionalSelect(floats, bits.AsUInt64() | (negative << 63), values);
             types = Vector256.ConditionalSelect(floats, Vector256.Create(TapeType.Make(TapeType.Double, 0)), types);
-        }
-        if (TOffsets.Keep)
-        {
-            // The type words carry the input offset of each number's text (see TapeType).
-            types |= Avx2.ConvertToVector256Int64(Vector128.Create(offsetSpan)).AsUInt64();
         }
 
         // Each number takes two consecutive tape words: [type, value].
