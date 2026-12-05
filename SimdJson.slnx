@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/SimdJson.SourceGeneration/SimdJson.SourceGeneration.csproj" />
     <Project Path="src/SimdJson/SimdJson.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/SimdJson.SourceGeneration.Tests/SimdJson.SourceGeneration.Tests.csproj" />
     <Project Path="tests/SimdJson.Tests/SimdJson.Tests.csproj" />
   </Folder>
   <Folder Name="/bench/">

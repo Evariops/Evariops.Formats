@@ -6,9 +6,18 @@
     <RootNamespace>SimdJson</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>SIMD JSON parser for .NET 10 and 11 (port of the simdjson algorithms): Span-based API, no allocation per parse.</Description>
-    <PackageTags>json;simd;simdjson;parser;avx512;avx2;neon;span;zero-allocation</PackageTags>
+    <Description>SIMD JSON parser for .NET 10 and 11 (port of the simdjson algorithms): Span-based API, no allocation per parse, and typed reads and writes generated at build time.</Description>
+    <PackageTags>json;simd;simdjson;parser;serializer;source-generator;avx512;avx2;neon;span;zero-allocation</PackageTags>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      The source generator of [SimdJsonSerializable] ships in this package, under analyzers/dotnet/cs, as
+      System.Text.Json's does: one package, no dependency. The reference only orders the builds.
+    -->
+    <ProjectReference Include="..\SimdJson.SourceGeneration\SimdJson.SourceGeneration.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="..\SimdJson.SourceGeneration\bin\$(Configuration)\netstandard2.0\SimdJson.SourceGeneration.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- The library is verifiable code: no unsafe blocks (AllowUnsafeBlocks is off) and none of these APIs. -->

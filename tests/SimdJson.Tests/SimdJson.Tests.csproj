@@ -12,7 +12,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SimdJson\SimdJson.csproj" />
+    <!-- The generator, as the package delivers it: an analyzer, not a reference. -->
+    <ProjectReference Include="..\..\src\SimdJson.SourceGeneration\SimdJson.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <!-- Keep the generated files on disk (obj/.../generated) to read them. -->
+    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+  </PropertyGroup>
 
   <ItemGroup>
     <AssemblyMetadata Include="SimdJsonDataDir" Value="$(SimdJsonDataDir)" />
