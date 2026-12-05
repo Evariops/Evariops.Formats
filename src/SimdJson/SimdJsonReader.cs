@@ -422,7 +422,7 @@ public ref struct SimdJsonReader
         {
             return decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
         }
-        Span<byte> shortest = stackalloc byte[DoubleFormatter.MaxLength];
+        Span<byte> shortest = stackalloc byte[DoubleFormatter.BufferLength];
         int length = DoubleFormatter.Format(BitConverter.UInt64BitsToDouble(raw), shortest);
         return decimal.TryParse(shortest.Slice(0, length), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
     }

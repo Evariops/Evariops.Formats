@@ -216,9 +216,9 @@ public ref struct SimdJsonWriter
         {
             ThrowNotFinite();
         }
-        if (_buffer.Length - _position < DoubleFormatter.MaxLength)
+        if (_buffer.Length - _position < DoubleFormatter.BufferLength)
         {
-            Grow(DoubleFormatter.MaxLength);
+            Grow(DoubleFormatter.BufferLength);
         }
         _position += DoubleFormatter.Format(value, _buffer.Slice(_position));
     }
