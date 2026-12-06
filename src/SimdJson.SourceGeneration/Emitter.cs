@@ -105,6 +105,11 @@ internal sealed class Emitter
             ? $"return reader.Fail({Kind}.Object, {Literal(_type.DisplayName)});"
             : $"return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Object, {Literal(_type.DisplayName)});");
         Close();
+        if (_type.Recursive)
+        {
+            // One call per level of the document: an error rather than a stack overflow, which would end the process.
+            Line($"if (!global::System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack()) return reader.Fail({Error}.DepthExceeded, {Literal(_type.DisplayName)});");
+        }
 
         MemberModel[] members = [.. _type.Members];
         bool withConstructor = _type.Parameters.Length > 0;

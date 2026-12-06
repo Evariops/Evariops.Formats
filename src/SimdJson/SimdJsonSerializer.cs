@@ -34,9 +34,21 @@ public sealed class SimdJsonSerializer
     private readonly int _maxDepth;
     private byte[] _buffer = [];
 
+    /// <summary>
+    /// Default maximum nesting depth of typed writes and reads (<see cref="MaxDepth"/>, <see cref="SimdJsonWriter"/>,
+    /// <see cref="SimdJsonParser.DeserializeMaxDepth"/>): 64, as System.Text.Json.
+    /// </summary>
+    /// <remarks>
+    /// Generated code calls itself once per level of a type that contains itself, so that its depth costs stack, unlike
+    /// <see cref="SimdJsonParser.Parse(ReadOnlySpan{byte})"/> (<see cref="SimdJsonParser.DefaultMaxDepth"/>, 1024).
+    /// </remarks>
+    public const int DefaultMaxDepth = 64;
+
     /// <summary>Creates a serializer.</summary>
-    /// <param name="maxDepth">Maximum nesting depth of the output: deeper object graphs (usually cycles) throw.</param>
-    public SimdJsonSerializer(int maxDepth = SimdJsonParser.DefaultMaxDepth)
+    /// <param name="maxDepth">
+    /// Maximum nesting depth of the output (<see cref="DefaultMaxDepth"/>): deeper object graphs, usually cycles, throw.
+    /// </param>
+    public SimdJsonSerializer(int maxDepth = DefaultMaxDepth)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
         _maxDepth = maxDepth;

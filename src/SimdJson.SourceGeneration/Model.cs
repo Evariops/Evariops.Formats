@@ -146,6 +146,10 @@ internal sealed record ParameterModel(int Member, string DefaultValue);
 /// <param name="ConstructorAccessor">The constructor is called through an <c>UnsafeAccessor</c> (required members it does not set).</param>
 /// <param name="ConstructorParameterTypes">The parameter types of the constructor, for the accessor.</param>
 /// <param name="CreateAsDefault">A struct without an explicit constructor to run: created as <c>default</c>.</param>
+/// <param name="Recursive">
+/// A value can contain another value of the type (through members, collections, other serializable types): the reader
+/// calls itself once per level of the document, and checks the stack.
+/// </param>
 /// <param name="Diagnostics">The errors found; no code is generated when there are any.</param>
 internal sealed record TypeModel(
     string? Namespace,
@@ -163,6 +167,7 @@ internal sealed record TypeModel(
     bool ConstructorAccessor,
     EquatableArray<string> ConstructorParameterTypes,
     bool CreateAsDefault,
+    bool Recursive,
     EquatableArray<DiagnosticInfo> Diagnostics);
 
 /// <summary>A source location without its syntax tree.</summary>

@@ -185,14 +185,14 @@ public class ApiTests
         Assert.Equal("{\"Id\":1,\"Next\":{\"Id\":2,\"Next\":null,\"Children\":null},\"Children\":null}", Encoding.UTF8.GetString(shallow.Serialize(new Node { Id = 1, Next = new Node { Id = 2 } })));
         Assert.Throws<SimdJsonException>(() => shallow.Serialize(new Node { Next = new Node { Next = new Node() } }));
 
-        // Deep documents read within the parser's maximum depth.
+        // Deep documents read within the maximum depth of typed reads, when it is raised.
         var deep = new StringBuilder();
         for (int i = 0; i < 500; i++)
         {
             deep.Append("{\"Next\":");
         }
         deep.Append("null").Append('}', 500);
-        Node? node = new SimdJsonParser().Deserialize<Node>(Encoding.UTF8.GetBytes(deep.ToString()));
+        Node? node = new SimdJsonParser { DeserializeMaxDepth = 500 }.Deserialize<Node>(Encoding.UTF8.GetBytes(deep.ToString()));
         int depth = 0;
         for (; node is not null; node = node.Next)
         {

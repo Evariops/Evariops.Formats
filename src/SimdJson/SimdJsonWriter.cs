@@ -16,8 +16,10 @@ namespace SimdJson;
 /// <para>
 /// The writer keeps no separator state: the caller writes the commas and colons. Generated code writes them with the
 /// property names, as UTF-8 literals (<c>,"name":</c>), which is one copy per property. <see cref="WriteStartObject"/>
-/// and <see cref="WriteStartArray"/> count the depth, so that a cycle in an object graph ends with an exception rather
-/// than a stack overflow.
+/// and <see cref="WriteStartArray"/> count the depth, 64 levels at most by default
+/// (<see cref="SimdJsonSerializer.DefaultMaxDepth"/>), and past 16 levels they also check that the thread has stack left:
+/// a cycle in an object graph, or a graph too deep for the stack, ends with a <see cref="SimdJsonException"/>
+/// (<see cref="SimdJsonError.DepthExceeded"/>) rather than a stack overflow.
 /// </para>
 /// <para>
 /// Strings are escaped minimally: <c>"</c>, <c>\</c> and the control characters below U+0020 (as <c>\n</c>, <c>\t</c>...
@@ -34,22 +36,27 @@ public ref struct SimdJsonWriter
 {
     private const int MinimumChunk = 256;
 
+    /// <summary>The depth past which opening an object or an array also checks the stack (see <see cref="CheckDepth"/>).</summary>
+    private const int StackCheckDepth = 16;
+
     private Span<byte> _buffer;
     private int _position;
     private readonly IBufferWriter<byte>? _output;
     private readonly SimdJsonSerializer? _owner;
     private readonly int _maxDepth;
+    private readonly int _checkDepth; // the smaller of _maxDepth and StackCheckDepth: one comparison per opening
     private int _depth;
 
     /// <summary>Creates a writer that writes into <paramref name="output"/>.</summary>
     /// <param name="output">Where the JSON goes. Call <see cref="Flush"/> at the end.</param>
-    /// <param name="maxDepth">Maximum nesting depth of objects and arrays (the parser's default).</param>
-    public SimdJsonWriter(IBufferWriter<byte> output, int maxDepth = SimdJsonParser.DefaultMaxDepth)
+    /// <param name="maxDepth">Maximum nesting depth of objects and arrays (<see cref="SimdJsonSerializer.DefaultMaxDepth"/>).</param>
+    public SimdJsonWriter(IBufferWriter<byte> output, int maxDepth = SimdJsonSerializer.DefaultMaxDepth)
     {
         ArgumentNullException.ThrowIfNull(output);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
         _output = output;
         _maxDepth = maxDepth;
+        _checkDepth = Math.Min(maxDepth, StackCheckDepth);
     }
 
     /// <summary>A writer into the buffer of a <see cref="SimdJsonSerializer"/>, which grows it on demand.</summary>
@@ -57,6 +64,7 @@ public ref struct SimdJsonWriter
     {
         _owner = owner;
         _maxDepth = maxDepth;
+        _checkDepth = Math.Min(maxDepth, StackCheckDepth);
         _buffer = buffer;
     }
 
@@ -100,9 +108,9 @@ public ref struct SimdJsonWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteStartObject()
     {
-        if (++_depth > _maxDepth)
+        if (++_depth > _checkDepth)
         {
-            ThrowDepthExceeded();
+            CheckDepth();
         }
         WriteByte((byte)'{');
     }
@@ -120,9 +128,9 @@ public ref struct SimdJsonWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteStartArray()
     {
-        if (++_depth > _maxDepth)
+        if (++_depth > _checkDepth)
         {
-            ThrowDepthExceeded();
+            CheckDepth();
         }
         WriteByte((byte)'[');
     }
@@ -484,6 +492,25 @@ public ref struct SimdJsonWriter
         if (_buffer.Length < count)
         {
             ThrowBufferWriterTooSmall();
+        }
+    }
+
+    /// <summary>
+    /// Past <see cref="StackCheckDepth"/> (or the maximum, if lower): throws if the depth exceeds the maximum or if the
+    /// thread is short of stack. Generated code calls itself once per level of a type that contains itself, and a
+    /// stack overflow ends the process, where this exception can be caught.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly void CheckDepth()
+    {
+        if (_depth > _maxDepth)
+        {
+            ThrowDepthExceeded();
+        }
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            throw new SimdJsonException(SimdJsonError.DepthExceeded, null,
+                $"The object graph is too deep for the stack of the current thread (depth {_depth}), which usually means that it has a cycle.");
         }
     }
 

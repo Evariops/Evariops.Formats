@@ -17,7 +17,8 @@ public enum SimdJsonError
 
     /// <summary>
     /// The document nests objects/arrays deeper than the configured maximum depth; when writing, the object graph is
-    /// deeper than the maximum (usually a cycle).
+    /// deeper than the maximum (usually a cycle). Typed reads and writes also report it when the thread is short of
+    /// stack, rather than overflow it.
     /// </summary>
     DepthExceeded,
 

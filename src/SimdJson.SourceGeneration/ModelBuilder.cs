@@ -147,6 +147,7 @@ internal static class ModelBuilder
             constructorAccessor,
             new EquatableArray<string>([.. parameterTypes]),
             type.IsValueType && constructor is null && !constructorAccessor,
+            !unsupportedType && CanContainItself(type, cancellationToken),
             new EquatableArray<DiagnosticInfo>([.. diagnostics]));
     }
 
@@ -352,6 +353,82 @@ internal static class ModelBuilder
         return new MemberBuilder(member, memberType, kind => new MemberModel(
             name, metadataName, jsonName, shape, canGet, kind == SetterKind.None ? setter : kind,
             declaringName, declaringIsValueType, required, condition, 0, location));
+    }
+
+    /// <summary>
+    /// Whether a value of <paramref name="type"/> can hold another one: through a member, an element of a collection, or
+    /// the members of the serializable types of the same assembly that it holds in turn. Every instance property and
+    /// field counts, in the contract or not: a type found recursive by mistake only checks the stack for nothing. A type
+    /// of the assembly that implements <c>ISimdJsonSerializable</c> by hand counts as recursive, its code being unknown.
+    /// </summary>
+    private static bool CanContainItself(INamedTypeSymbol type, CancellationToken cancellationToken)
+    {
+        var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default) { type };
+        var pending = new Stack<INamedTypeSymbol>();
+        pending.Push(type);
+        while (pending.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            INamedTypeSymbol current = pending.Pop();
+            for (INamedTypeSymbol? level = current; level is not null && level.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); level = level.BaseType)
+            {
+                foreach (ISymbol member in level.GetMembers())
+                {
+                    ITypeSymbol? memberType = member switch
+                    {
+                        IPropertySymbol { IsStatic: false, IsIndexer: false } property => property.Type,
+                        IFieldSymbol { IsStatic: false, IsConst: false } field => field.Type,
+                        _ => null,
+                    };
+                    if (memberType is not null && Reaches(memberType, type, visited, pending))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="memberType"/> is <paramref name="target"/> or holds it as an element or a type argument;
+    /// queues the serializable types of the assembly it holds, for <see cref="CanContainItself"/>.
+    /// </summary>
+    private static bool Reaches(ITypeSymbol memberType, INamedTypeSymbol target, HashSet<ITypeSymbol> visited, Stack<INamedTypeSymbol> pending)
+    {
+        switch (memberType)
+        {
+            case IArrayTypeSymbol array:
+                return Reaches(array.ElementType, target, visited, pending);
+            case INamedTypeSymbol named:
+                if (SymbolEqualityComparer.Default.Equals(named, target))
+                {
+                    return true;
+                }
+                foreach (ITypeSymbol argument in named.TypeArguments)
+                {
+                    if (Reaches(argument, target, visited, pending))
+                    {
+                        return true;
+                    }
+                }
+                if (named.TypeKind is TypeKind.Class or TypeKind.Struct
+                    && SymbolEqualityComparer.Default.Equals(named.ContainingAssembly, target.ContainingAssembly)
+                    && visited.Add(named))
+                {
+                    if (named.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == AttributeName))
+                    {
+                        pending.Push(named);
+                    }
+                    else if (named.AllInterfaces.Any(i => i.OriginalDefinition.ToDisplayString() == InterfaceName))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            default:
+                return false;
+        }
     }
 
     private static bool HasRequiredMembers(INamedTypeSymbol type)

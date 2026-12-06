@@ -48,6 +48,7 @@ public sealed partial class SimdJsonParser
     private readonly bool _numberBatches; // numbers parsed eight at a time after the tape builder
     private readonly bool _avx512Batches; // with NumberBatch (AVX-512 VBMI) rather than NumberBatchAvx2
     private readonly int _maxDepth;
+    private readonly int _deserializeMaxDepth = SimdJsonSerializer.DefaultMaxDepth;
     private readonly SimdJsonDocument _document;
 
     private uint[] _structurals = [];
@@ -97,8 +98,38 @@ public sealed partial class SimdJsonParser
     /// <summary>The kernel used by this parser.</summary>
     internal SimdJsonImplementation Implementation => _implementation;
 
-    /// <summary>Maximum nesting depth.</summary>
+    /// <summary>Maximum nesting depth of <see cref="Parse(ReadOnlySpan{byte})"/> and <see cref="ParseMany"/>.</summary>
     public int MaxDepth => _maxDepth;
+
+    /// <summary>
+    /// Maximum nesting depth of the documents that typed reads accept (<see cref="Deserialize{T}"/> and the other
+    /// <c>Deserialize</c> methods): 64 by default (<see cref="SimdJsonSerializer.DefaultMaxDepth"/>), as System.Text.Json.
+    /// It replaces <see cref="MaxDepth"/> for them.
+    /// </summary>
+    /// <remarks>
+    /// The parse itself needs no stack at any depth, but the code generated for a type that contains itself (a parent, a
+    /// manager, a reply) calls itself once per level. Past this depth the read fails with
+    /// <see cref="SimdJsonError.DepthExceeded"/>, as does a read that would leave too little stack to the thread.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is less than 1.</exception>
+    public int DeserializeMaxDepth
+    {
+        get => _deserializeMaxDepth;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            _deserializeMaxDepth = value;
+        }
+    }
+
+    /// <summary>
+    /// The depth limit of a parse: <see cref="DeserializeMaxDepth"/> for typed reads, which are the parses that keep the
+    /// number offsets, <see cref="MaxDepth"/> otherwise. Folded by the JIT, so that plain parses read <c>_maxDepth</c> as before.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int MaxDepthOf<TOffsets>()
+        where TOffsets : struct, INumberOffsets
+        => TOffsets.Keep ? _deserializeMaxDepth : _maxDepth;
 
     /// <summary>The tape and string buffers of the last parse (tests).</summary>
     internal SimdJsonDocument Document => _document;
@@ -208,7 +239,7 @@ public sealed partial class SimdJsonParser
         {
             if (_numberBatches && n >= MinBatchStructurals && ManyNumbers(utf8Json, idx, n))
             {
-                error = TapeBuilder.BuildDeferred(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out TapeCounts counts);
+                error = TapeBuilder.BuildDeferred(utf8Json, idx, n, _document.Tape, _document.Strings, MaxDepthOf<TOffsets>(), out TapeCounts counts);
                 tapeLength = counts.TapeLength;
                 if (error == SimdJsonError.None)
                 {
@@ -227,12 +258,12 @@ public sealed partial class SimdJsonParser
                     _ = _implementation == SimdJsonImplementation.Avx512
                         ? Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n)
                         : Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n);
-                    error = TapeBuilder.Build<TOffsets>(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
+                    error = TapeBuilder.Build<TOffsets>(utf8Json, idx, n, _document.Tape, _document.Strings, MaxDepthOf<TOffsets>(), out tapeLength);
                 }
             }
             else
             {
-                error = TapeBuilder.Build<TOffsets>(utf8Json, idx, n, _document.Tape, _document.Strings, _maxDepth, out tapeLength);
+                error = TapeBuilder.Build<TOffsets>(utf8Json, idx, n, _document.Tape, _document.Strings, MaxDepthOf<TOffsets>(), out tapeLength);
             }
         }
         else
@@ -385,7 +416,7 @@ public sealed partial class SimdJsonParser
 
         uint[] idx = _structurals;
         int start = next;
-        int end = TapeBuilder.BuildNext<TOffsets>(utf8Json, idx, start, bound, _document.Tape, _document.Strings, _maxDepth);
+        int end = TapeBuilder.BuildNext<TOffsets>(utf8Json, idx, start, bound, _document.Tape, _document.Strings, MaxDepthOf<TOffsets>());
         if (end > 0)
         {
             next = end;

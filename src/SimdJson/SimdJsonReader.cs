@@ -665,6 +665,7 @@ public ref struct SimdJsonReader
             SimdJsonError.InvalidValue => $"The JSON value is not a valid {detail}.",
             SimdJsonError.MissingRequiredProperty => $"The required property '{detail}' is missing.",
             SimdJsonError.UnknownProperty => $"The property is not a member of {detail}, which does not allow unknown properties.",
+            SimdJsonError.DepthExceeded => $"The document is nested too deeply for the stack of the current thread (reading {detail}).",
             _ => SimdJsonException.GetMessage(error),
         };
         return new SimdJsonException(error, path, $"{message} Path: {path}.");

@@ -163,7 +163,7 @@ SimdJson.SimdJsonSerializer.Serialize<T>(System.Collections.Generic.IEnumerable<
 SimdJson.SimdJsonSerializer.Serialize<T>(System.ReadOnlySpan<T> values) -> System.ReadOnlySpan<byte>
 SimdJson.SimdJsonSerializer.Serialize<T>(T? value) -> System.ReadOnlySpan<byte>
 SimdJson.SimdJsonSerializer.Serialize<T>(T? value, System.Buffers.IBufferWriter<byte>! output) -> void
-SimdJson.SimdJsonSerializer.SimdJsonSerializer(int maxDepth = 1024) -> void
+SimdJson.SimdJsonSerializer.SimdJsonSerializer(int maxDepth = 64) -> void
 SimdJson.SimdJsonTokenType
 SimdJson.SimdJsonTokenType.EndArray = 4 -> SimdJson.SimdJsonTokenType
 SimdJson.SimdJsonTokenType.EndObject = 2 -> SimdJson.SimdJsonTokenType
@@ -198,7 +198,7 @@ SimdJson.SimdJsonWriter.BytesPending.get -> int
 SimdJson.SimdJsonWriter.CurrentDepth.get -> int
 SimdJson.SimdJsonWriter.Flush() -> void
 SimdJson.SimdJsonWriter.SimdJsonWriter() -> void
-SimdJson.SimdJsonWriter.SimdJsonWriter(System.Buffers.IBufferWriter<byte>! output, int maxDepth = 1024) -> void
+SimdJson.SimdJsonWriter.SimdJsonWriter(System.Buffers.IBufferWriter<byte>! output, int maxDepth = 64) -> void
 SimdJson.SimdJsonWriter.WriteBase64String(scoped System.ReadOnlySpan<byte> bytes) -> void
 SimdJson.SimdJsonWriter.WriteBoolean(bool value) -> void
 SimdJson.SimdJsonWriter.WriteEndArray() -> void
@@ -230,3 +230,6 @@ SimdJson.SimdJsonWriter.WriteString(System.Uri? value) -> void
 static SimdJson.SimdJsonSerializer.Deserialize<T>(System.ReadOnlySpan<byte> utf8Json) -> T?
 static SimdJson.SimdJsonSerializer.SerializeToString<T>(T? value) -> string!
 static SimdJson.SimdJsonSerializer.SerializeToUtf8Bytes<T>(T? value) -> byte[]!
+const SimdJson.SimdJsonSerializer.DefaultMaxDepth = 64 -> int
+SimdJson.SimdJsonParser.DeserializeMaxDepth.get -> int
+SimdJson.SimdJsonParser.DeserializeMaxDepth.init -> void
