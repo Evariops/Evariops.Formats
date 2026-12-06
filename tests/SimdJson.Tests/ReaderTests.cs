@@ -185,4 +185,42 @@ public class ReaderTests
         {
         }
     }
+
+    [Fact]
+    public void A_reader_from_an_earlier_parse_throws_in_its_getters_too()
+    {
+        var parser = new SimdJsonParser();
+        SimdJsonReader reader = parser.Parse("{\"a\":\"x\",\"n\":1.5,\"l\":[1,2]}"u8).CreateReader();
+        reader.Read();
+        reader.Read(); // the name "a"
+        parser.Parse("[\"other\"]"u8);
+        AssertStale(ref reader, (ref SimdJsonReader r) => _ = r.GetUtf8String(), "GetUtf8String");
+        AssertStale(ref reader, (ref SimdJsonReader r) => _ = r.ValueEquals("a"u8), "ValueEquals");
+        AssertStale(ref reader, (ref SimdJsonReader r) => _ = r.GetString(), "GetString");
+        AssertStale(ref reader, (ref SimdJsonReader r) => r.Read(), "Read");
+
+        reader = parser.Parse("{\"n\":1.5,\"l\":[1,2]}"u8).CreateReader();
+        reader.Read();
+        reader.Read();
+        reader.Read(); // 1.5
+        parser.Parse("[2.5]"u8);
+        AssertStale(ref reader, (ref SimdJsonReader r) => _ = r.GetDouble(), "GetDouble");
+        AssertStale(ref reader, (ref SimdJsonReader r) => _ = r.TryGetDecimal(out _), "TryGetDecimal");
+    }
+
+    private delegate void ReaderCall(ref SimdJsonReader reader);
+
+    /// <summary>Asserts that <paramref name="call"/> throws, as a reader of a replaced document must.</summary>
+    private static void AssertStale(ref SimdJsonReader reader, ReaderCall call, string what)
+    {
+        try
+        {
+            call(ref reader);
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+        Assert.Fail($"{what} did not throw on a reader from an earlier parse");
+    }
 }

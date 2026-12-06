@@ -205,6 +205,46 @@ public class ParityTests
         }
     }
 
+    [Fact]
+    public void Decimals_round_a_29th_digit_as_System_Text_Json()
+    {
+        foreach (string number in new[] { "1.00000000000000000000000000005", "-1.00000000000000000000000000005", "1.000000000000000000000000000015", "0.000000000000000000000000000005", "1.5e-28", "12.50" })
+        {
+            byte[] json = Encoding.UTF8.GetBytes("{\"Decimal\":" + number + "}");
+            decimal expected = JsonSerializer.Deserialize<Primitives>(json)!.Decimal;
+            decimal actual = new SimdJsonParser().Deserialize<Primitives>(json)!.Decimal;
+            Assert.Equal(expected.ToString(System.Globalization.CultureInfo.InvariantCulture), actual.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Fact]
+    public void Times_accept_the_lengths_System_Text_Json_accepts()
+    {
+        var parser = new SimdJsonParser();
+        foreach ((string text, bool timeOnly) in new[]
+        {
+            ("019:43:33.7000414", true), (new string('0', 91) + "19:43", true), (new string('0', 92) + "19:43", true),
+            (new string('0', 148) + "01:02:03", false), (new string('0', 149) + "01:02:03", false), ("00000001.02:03:04.1234567", false),
+        })
+        {
+            byte[] json = Encoding.UTF8.GetBytes(timeOnly ? "{\"TimeOnly\":\"" + text + "\"}" : "{\"TimeSpan\":\"" + text + "\"}");
+            Primitives? expected = null;
+            try
+            {
+                expected = JsonSerializer.Deserialize<Primitives>(json);
+            }
+            catch (JsonException)
+            {
+            }
+            SimdJsonError error = parser.TryDeserialize(json, out Primitives? actual);
+            Assert.True((expected is null) == (error != SimdJsonError.None), $"{text.Length} characters: System.Text.Json {(expected is null ? "refuses" : "accepts")}, SimdJson {error}");
+            if (expected is not null)
+            {
+                Assert.Equal(timeOnly ? (object)expected.TimeOnly : expected.TimeSpan, timeOnly ? actual!.TimeOnly : actual!.TimeSpan);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ random instances
 
     [Fact]

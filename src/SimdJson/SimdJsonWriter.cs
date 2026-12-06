@@ -246,6 +246,29 @@ public ref struct SimdJsonWriter
         _position += DoubleFormatter.Format(value, _buffer.Slice(_position));
     }
 
+    /// <summary>
+    /// Writes a double of a parsed document so that it parses back as a double: the shortest form, with <c>.0</c> when that
+    /// form is an integer (<c>1.0</c>, <c>-0.0</c>, <c>1E+16</c> in full), which would otherwise parse back as an
+    /// integer and lose the sign of <c>-0.0</c>. The tape holds finite doubles only.
+    /// </summary>
+    internal void WriteDocumentDouble(double value)
+    {
+        if (_buffer.Length - _position < DoubleFormatter.BufferLength)
+        {
+            Grow(DoubleFormatter.BufferLength);
+        }
+        Span<byte> span = _buffer.Slice(_position);
+        int length = DoubleFormatter.Format(value, span);
+        if (span.Slice(0, length).IndexOfAny((byte)'.', (byte)'E') < 0)
+        {
+            // At most 18 characters (17 digits and a sign) in a buffer of BufferLength: room for two more.
+            span[length] = (byte)'.';
+            span[length + 1] = (byte)'0';
+            length += 2;
+        }
+        _position += length;
+    }
+
     /// <summary>Writes a number in its shortest form that parses back to the same <see cref="float"/>.</summary>
     /// <exception cref="ArgumentException"><paramref name="value"/> is NaN or infinite: JSON has no such numbers.</exception>
     public void WriteNumber(float value)

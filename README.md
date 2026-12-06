@@ -69,7 +69,7 @@ if (error != SimdJsonError.None)
 
 ### Lifetime rules
 
-- The root element returned by `Parse` reads the parser's buffers, which **the next parse overwrites**, successful or not (with `ParseMany`, the next document). A `SimdJsonElement` (16 bytes: buffers, index, generation), an enumerator or a `SimdJsonReader` from an earlier parse throws `InvalidOperationException`.
+- The root element returned by `Parse` reads the parser's buffers, which **the next parse overwrites**, successful or not (with `ParseMany`, the next document). A `SimdJsonElement` (16 bytes: buffers, index, generation), an enumerator or a `SimdJsonReader` from an earlier parse throws `InvalidOperationException` (for a reader: `Read` and the getters that read the parser's buffers).
 - Returned `ReadOnlySpan<byte>` values (strings, property names) point into the parser's buffers: copy them if you need them after the next parse.
 - A parser is not thread-safe: use one parser per thread.
 
@@ -97,12 +97,12 @@ Conventions of the API:
 - The static methods of `SimdJsonSerializer` use the default settings; a `SimdJsonParser` or a `SimdJsonSerializer` of your own has the others (depth, HTML escaping).
 - There is no `Stream` or `async` API: a document is parsed whole (the SIMD passes need all of it), so read it into memory first.
 
-Parsing and reading allocate nothing, except the methods that return a `string` (`GetString`, `Name`, `ToJsonString`, `ToString`) and typed reads, which allocate the objects they return. Typed writes into a reused buffer allocate nothing.
+Parsing and reading allocate nothing, except the methods that return a `string` (`GetString`, `Name`, `ToJsonString`, `ToString`) and typed reads, which allocate the objects they return. Typed writes into a reused buffer allocate nothing, collections declared as interfaces and root sequences included when they hold a `List<T>`, an array or a `Dictionary` (another implementation, such as a `HashSet<T>` or a LINQ query, allocates the enumerator it gives).
 
 ### Semantics
 
 - Strict JSON (RFC 8259). UTF-8 is fully validated. A leading UTF-8 BOM is skipped.
-- Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, and anything beyond as `Double`. `-0` is the integer 0. Out-of-range floats (`1e400`) are rejected (`InvalidNumber`), as in simdjson.
+- Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, and anything beyond as `Double`. `-0` is the integer 0. Out-of-range floats (`1e400`) are rejected (`InvalidNumber`), as in simdjson. `ToJsonString` and `WriteTo` write a double whose shortest form is an integer with `.0` (`1.0`, `-0.0`, `100.0` for `1e2`), so that it parses back as a double, with its sign.
 - Lone surrogates such as `\uD800` are rejected (`InvalidEscape`).
 - `ParseMany` reads documents separated by whitespace or by nothing (`{"a":1}{"b":2}`, `1 2`); a document may span lines. Each document is validated as by `Parse`, but stage 1 checks the whole input first: invalid UTF-8, a control character in a string or an unclosed string anywhere fails the stream before its first document. The stream ends at the first invalid document, and `CurrentOffset` tells where that document starts, so that a caller can skip its line and parse the rest.
 
@@ -163,14 +163,15 @@ The rest (custom converters, polymorphism, `[JsonExtensionData]`, `object` membe
 
 ### Behavior
 
-Values convert as System.Text.Json converts them, and the tests check it value by value: numbers into every numeric type (`"1.0"` does not fit an `int`, `float` beyond its range is an infinity, `decimal` keeps its scale: `12.50` stays `12.50`), ISO 8601 dates as System.Text.Json parses them (including .NET 11's `T24:00`), `Guid` in the `"D"` format, enum names ignoring case. Unknown properties are skipped, the last of duplicate properties wins, names are matched case-sensitively, `null` reads into reference types and `Nullable<T>`.
+Values convert as System.Text.Json converts them, and the tests check it value by value: numbers into every numeric type (`"1.0"` does not fit an `int`, `float` beyond its range is an infinity, `decimal` keeps its scale: `12.50` stays `12.50`), ISO 8601 dates as System.Text.Json parses them (including `T24:00`, read as the next midnight from .NET 11 on: the rule follows the runtime that runs the code, as System.Text.Json does), `Guid` in the `"D"` format, enum names ignoring case. Unknown properties are skipped, the last of duplicate properties wins, names are matched case-sensitively, `null` reads into reference types and `Nullable<T>`.
 
 Depth: typed reads and writes stop at 64 levels of nesting by default, as in System.Text.Json (`SimdJsonParser.DeserializeMaxDepth`, `SimdJsonSerializer.MaxDepth`). The generated code calls itself once per level of a type that contains itself, where `Parse` uses no stack at any depth and keeps its own `MaxDepth` (1024). Past the limit, and on a thread short of stack whatever the limit, the read or the write fails with `SimdJsonError.DepthExceeded`: a deep document or a cycle in an object graph ends with an error that can be caught, not with a stack overflow, which ends the process.
 
 Differences, all deliberate:
 
 - **Escaping**: strings are escaped minimally (`"`, `\`, controls), and non-ASCII text is written as UTF-8. System.Text.Json's default also escapes non-ASCII and HTML-sensitive characters; with `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` it writes the same bytes as SimdJson, except for the few characters that encoder still escapes (U+007F to U+009F, U+2028, U+2029, characters outside the BMP...). **Security**: JSON embedded in an HTML page or in a `<script>` element must not let a string end it. Set `EscapeHtml` on the serializer or the writer: it also escapes `<`, `>`, `&`, `'`, U+2028 and U+2029, as six-character escapes like System.Text.Json's, in strings, dictionary keys and the strings of elements. Property names and enum names come from the code and are written as declared.
-- **Strict input**: the JSON is validated as by `Parse`: no comments or trailing commas, numbers beyond the range of `double` (`1e400`) and lone surrogates (`\uD800`) are rejected.
+- **Strict input**: the JSON is validated as by `Parse`: no comments or trailing commas, numbers beyond the range of `double` (`1e400`) and lone surrogates (`\uD800`) are rejected, anywhere in the document, also in a property the type does not have (System.Text.Json skips such a value without reading it).
+- **`float` midpoints**: a number exactly halfway between two `float` values, written with more digits than a `double` keeps, rounds to the even one, as `float.Parse` and exact arithmetic do; System.Text.Json reads it with `Utf8Parser`, which rounds it up (about 2,000 of 300,000 numbers drawn at such midpoints). SimdJson is the correct one here.
 
 ### Errors
 

@@ -161,7 +161,7 @@ public ref struct SimdJsonReader
         {
             ThrowWrongToken("a string or a property name");
         }
-        return SimdJsonElement.StringAt(_strings, _word);
+        return CurrentString();
     }
 
     /// <summary>The current string or property name as a new <see cref="string"/> (allocates).</summary>
@@ -180,7 +180,7 @@ public ref struct SimdJsonReader
             value = null;
             return false;
         }
-        ReadOnlySpan<byte> utf8 = SimdJsonElement.StringAt(_strings, _word);
+        ReadOnlySpan<byte> utf8 = CurrentString();
         value = utf8.IsEmpty ? string.Empty : Encoding.UTF8.GetString(utf8);
         return true;
     }
@@ -188,7 +188,7 @@ public ref struct SimdJsonReader
     /// <summary>Whether the current string or property name equals <paramref name="utf8Text"/>.</summary>
     public readonly bool ValueEquals(ReadOnlySpan<byte> utf8Text)
         => _tokenType is SimdJsonTokenType.String or SimdJsonTokenType.PropertyName
-            && SimdJsonElement.StringAt(_strings, _word).SequenceEqual(utf8Text);
+            && CurrentString().SequenceEqual(utf8Text);
 
     /// <summary>The current string, if it is exactly one UTF-16 character.</summary>
     public readonly bool TryGetChar(out char value)
@@ -358,7 +358,7 @@ public ref struct SimdJsonReader
             value = 0;
             return false;
         }
-        ulong raw = _tape[_current + 1];
+        ulong raw = CurrentNumber();
         value = SimdJsonElement.TypeOf(_word) switch
         {
             TapeType.Double => BitConverter.UInt64BitsToDouble(raw),
@@ -410,7 +410,7 @@ public ref struct SimdJsonReader
             value = 0;
             return false;
         }
-        ulong raw = _tape[_current + 1];
+        ulong raw = CurrentNumber();
         switch (SimdJsonElement.TypeOf(_word))
         {
             case TapeType.Int64:
@@ -436,7 +436,7 @@ public ref struct SimdJsonReader
     {
         if (_tokenType == SimdJsonTokenType.Number && SimdJsonElement.TypeOf(_word) == TapeType.Int64)
         {
-            value = (long)_tape[_current + 1];
+            value = (long)CurrentNumber();
             return true;
         }
         value = 0;
@@ -464,7 +464,7 @@ public ref struct SimdJsonReader
         if (_tokenType == SimdJsonTokenType.Number)
         {
             byte type = SimdJsonElement.TypeOf(_word);
-            ulong raw = _tape[_current + 1];
+            ulong raw = CurrentNumber();
             if (type == TapeType.UInt64 || (type == TapeType.Int64 && (long)raw > 0) || (raw == 0 && type == TapeType.Int64 && !IsNegativeZero()))
             {
                 value = raw;
@@ -588,6 +588,7 @@ public ref struct SimdJsonReader
         {
             ThrowWrongToken("the start of an array");
         }
+        CheckGeneration();
         return SimdJsonElement.ContainerCount(_doc.Tape, _current, _word);
     }
 
@@ -599,6 +600,7 @@ public ref struct SimdJsonReader
         {
             ThrowWrongToken("the start of an object");
         }
+        CheckGeneration();
         return SimdJsonElement.ContainerCount(_doc.Tape, _current, _word);
     }
 
@@ -676,6 +678,36 @@ public ref struct SimdJsonReader
 
     // ------------------------------------------------------------------ internals
 
+    /// <summary>
+    /// Throws if the parser has parsed another document since this reader was created: its buffers then hold that other
+    /// document. <see cref="Read"/> checks it for every token, and the getters that read the buffers check it again,
+    /// since a parse can happen between a <see cref="Read"/> and a getter.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly void CheckGeneration()
+    {
+        if (_doc.Generation != _generation)
+        {
+            ThrowStale();
+        }
+    }
+
+    /// <summary>The bytes of the current string or property name, from the parser's buffers (checked: see <see cref="CheckGeneration"/>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly ReadOnlySpan<byte> CurrentString()
+    {
+        CheckGeneration();
+        return SimdJsonElement.StringAt(_strings, _word);
+    }
+
+    /// <summary>The value word of the current number, from the tape (checked: see <see cref="CheckGeneration"/>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly ulong CurrentNumber()
+    {
+        CheckGeneration();
+        return _tape[_current + 1];
+    }
+
     /// <summary>The bytes of the current string; false if the token is not a string.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private readonly bool TryGetStringBytes(out ReadOnlySpan<byte> utf8)
@@ -685,7 +717,7 @@ public ref struct SimdJsonReader
             utf8 = default;
             return false;
         }
-        utf8 = SimdJsonElement.StringAt(_strings, _word);
+        utf8 = CurrentString();
         return true;
     }
 

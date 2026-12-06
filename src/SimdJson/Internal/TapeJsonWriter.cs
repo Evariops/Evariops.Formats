@@ -74,7 +74,7 @@ internal static class TapeJsonWriter
                     i += 2;
                     break;
                 case TapeType.Double:
-                    writer.WriteNumber(BitConverter.UInt64BitsToDouble(tape[i + 1]));
+                    writer.WriteDocumentDouble(BitConverter.UInt64BitsToDouble(tape[i + 1]));
                     i += 2;
                     break;
                 case TapeType.True:

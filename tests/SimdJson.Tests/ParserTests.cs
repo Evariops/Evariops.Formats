@@ -369,4 +369,19 @@ public class ParserTests
         Assert.NotEqual(SimdJsonImplementation.Auto, SimdJsonParser.BestImplementation);
         Assert.Equal(SimdJsonParser.BestImplementation, new SimdJsonParser().Implementation);
     }
+
+    [Fact]
+    public void Elements_write_doubles_that_parse_back_as_doubles()
+    {
+        var parser = new SimdJsonParser();
+        string written = parser.Parse("[1.0,-0.0,1e2,0.5,1E16,1.5e300,12345678901234567890123,7]"u8).ToJsonString();
+        Assert.Equal("[1.0,-0.0,100.0,0.5,10000000000000000.0,1.5E+300,1.2345678901234568E+22,7]", written);
+        SimdJsonElement back = parser.Parse(Encoding.UTF8.GetBytes(written));
+        for (int i = 0; i < 7; i++)
+        {
+            Assert.Equal(SimdJsonNumberType.Double, back[i].NumberType);
+        }
+        Assert.True(double.IsNegative(back[1].GetDouble()));
+        Assert.Equal(SimdJsonNumberType.Int64, back[7].NumberType);
+    }
 }

@@ -15,6 +15,17 @@ internal static class Iso8601
     private const int KeptFractionDigits = 7; // DateTime resolution
     private const int MaxOffsetHours = 14;
 
+    /// <summary>
+    /// Whether 24:00 (ISO 8601's end of the day, nothing after the hour) reads as midnight of the next day, as
+    /// System.Text.Json reads it from version 11; version 10 rejects hour 24. The rule follows the runtime that runs the
+    /// code, whose System.Text.Json a build for .NET 10 also meets when it runs on .NET 11.
+    /// </summary>
+#if NET11_0_OR_GREATER
+    private const bool EndOfDayIsNextMidnight = true;
+#else
+    private static readonly bool EndOfDayIsNextMidnight = Environment.Version.Major >= 11;
+#endif
+
     private static ReadOnlySpan<int> DaysToMonth365 => [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
 
     private static ReadOnlySpan<int> DaysToMonth366 => [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366];
@@ -276,16 +287,11 @@ internal static class Iso8601
             return false;
         }
         int hour = parts.Hour;
-#if NET11_0_OR_GREATER
-        // System.Text.Json 11 reads 24:00 (ISO 8601's end of the day, nothing after the hour) as midnight of the next day.
-        bool endOfDay = hour == 24 && parts.Minute == 0 && parts.Second == 0 && parts.Fraction == 0;
+        bool endOfDay = EndOfDayIsNextMidnight && hour == 24 && parts.Minute == 0 && parts.Second == 0 && parts.Fraction == 0;
         if (endOfDay)
         {
             hour = 0;
         }
-#else
-        bool endOfDay = false; // System.Text.Json 10 rejects hour 24
-#endif
         if ((uint)hour > 23 || (uint)parts.Minute > 59 || (uint)parts.Second > 59)
         {
             return false;

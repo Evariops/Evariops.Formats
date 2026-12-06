@@ -9,6 +9,9 @@ namespace SimdJson.Internal;
 /// </summary>
 internal static class TapePath
 {
+    /// <summary>The longest property name written into a path, in UTF-16 characters.</summary>
+    private const int MaxNameLength = 64;
+
     /// <summary>The path from the root (tape index 1) to the value, property name or closing bracket at <paramref name="target"/>.</summary>
     public static string Build(ulong[] tape, byte[] strings, int target)
     {
@@ -82,14 +85,24 @@ internal static class TapePath
         return path.ToString();
     }
 
-    /// <summary><c>.name</c>, or <c>['name']</c> when the name has characters that would make the dotted form ambiguous.</summary>
+    /// <summary>
+    /// <c>.name</c>, or <c>['name']</c> when the name has characters that would make the dotted form ambiguous. The name
+    /// comes from the input and ends up in messages and logs: it is cut after <see cref="MaxNameLength"/> characters
+    /// (<c>...</c> marks the cut), and in the bracket form its quotes, backslashes and invisible characters (controls,
+    /// DEL, U+2028, U+2029) are escaped.
+    /// </summary>
     private static void AppendName(StringBuilder path, ReadOnlySpan<byte> utf8)
     {
         string name = Encoding.UTF8.GetString(utf8);
-        bool plain = name.Length > 0;
+        bool cut = name.Length > MaxNameLength;
+        if (cut)
+        {
+            name = name.Substring(0, char.IsHighSurrogate(name[MaxNameLength - 1]) ? MaxNameLength - 1 : MaxNameLength);
+        }
+        bool plain = name.Length > 0 && !cut;
         foreach (char c in name)
         {
-            if (c is '.' or ' ' or '\'' or '"' or '[' or ']' or '(' or ')' or '\\' or '/' or < ' ')
+            if (c is '.' or ' ' or '\'' or '"' or '[' or ']' or '(' or ')' or '\\' or '/' or < ' ' or (char)0x7F or (char)0x2028 or (char)0x2029)
             {
                 plain = false;
                 break;
@@ -98,10 +111,34 @@ internal static class TapePath
         if (plain)
         {
             path.Append('.').Append(name);
+            return;
         }
-        else
+        path.Append("['");
+        foreach (char c in name)
         {
-            path.Append("['").Append(name.Replace("'", "\\'", StringComparison.Ordinal)).Append("']");
+            switch (c)
+            {
+                case '\'': path.Append("\\'"); break;
+                case '\\': path.Append("\\\\"); break;
+                case '\n': path.Append("\\n"); break;
+                case '\r': path.Append("\\r"); break;
+                case '\t': path.Append("\\t"); break;
+                default:
+                    if (c < ' ' || c is (char)0x7F or (char)0x2028 or (char)0x2029)
+                    {
+                        path.Append('\\').Append('u').Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        path.Append(c);
+                    }
+                    break;
+            }
         }
+        if (cut)
+        {
+            path.Append("...");
+        }
+        path.Append("']");
     }
 }

@@ -258,6 +258,35 @@ public class ApiTests
         string deep = new string('[', 3000) + new string(']', 3000);
         Assert.Equal(deep, deepParser.Parse(Encoding.UTF8.GetBytes(deep)).ToJsonString());
     }
+
+    [Fact]
+    public void Typed_reads_skip_one_byte_order_mark_as_Parse_does()
+    {
+        byte[] one = [0xEF, 0xBB, 0xBF, .. "{\"Value\":\"a\"}"u8];
+        byte[] two = [0xEF, 0xBB, 0xBF, .. one];
+        var parser = new SimdJsonParser();
+        Assert.Equal("a", parser.Deserialize<StringHolder>(one)!.Value);
+        Assert.Equal(SimdJsonError.None, parser.TryParse(one, out _));
+
+        SimdJsonError expected = parser.TryParse(two, out _);
+        Assert.NotEqual(SimdJsonError.None, expected);
+        Assert.Equal(expected, parser.TryDeserialize<StringHolder>(two, out _));
+        Assert.Equal(expected, Assert.Throws<SimdJsonException>(() => parser.Deserialize<StringHolder>(two)).Error);
+        Assert.Throws<SimdJsonException>(() => parser.DeserializeArray<StringHolder>([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, .. "[]"u8]));
+    }
+
+    [Fact]
+    public void Names_from_the_input_are_escaped_and_cut_in_error_paths()
+    {
+        string name = "line\nbreak\t'quote' \\ " + new string('x', 80);
+        string json = "{\"Dictionary\":{" + JsonSerializer.Serialize(name) + ":\"not a number\"}}";
+        SimdJsonException e = Assert.Throws<SimdJsonException>(() => new SimdJsonParser().Deserialize<Collections>(Encoding.UTF8.GetBytes(json)));
+        Assert.Equal(SimdJsonError.UnexpectedType, e.Error);
+        Assert.StartsWith("$.Dictionary['line\\nbreak\\t\\'quote\\' \\\\ xxx", e.Path, StringComparison.Ordinal);
+        Assert.EndsWith("...']", e.Path, StringComparison.Ordinal);
+        Assert.DoesNotContain('\n', e.Message);
+        Assert.True(e.Path!.Length < 100, e.Path);
+    }
 }
 
 [SimdJsonSerializable]
