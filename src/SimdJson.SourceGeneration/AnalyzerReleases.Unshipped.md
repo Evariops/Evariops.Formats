@@ -11,3 +11,4 @@ SIMDJSON003 | SimdJson | Error | An attribute is not supported
 SIMDJSON004 | SimdJson | Error | No constructor can be used
 SIMDJSON005 | SimdJson | Error | Two members have the same JSON name
 SIMDJSON006 | SimdJson | Error | The kind of type is not supported
+SIMDJSON007 | SimdJson | Error | The generator failed on a type (a bug of the generator)

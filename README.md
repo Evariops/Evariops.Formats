@@ -85,7 +85,7 @@ if (error != SimdJsonError.None)
 | `SimdJsonReader` | Forward-only `ref struct` reader: `Read`, `TokenType` (`SimdJsonTokenType`), `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, `GetDouble`, `Get/TryGet{Int64, UInt64, Boolean}`, `NumberType`, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for typed reads, `TryGet` for every supported type (`Int32`, `Single`, `Decimal`, `DateTime`, `Guid`, `TimeSpan`, Base64...) and `Fail`. |
 | `SimdJsonSerializer` | Typed writes into a buffer it owns and reuses: `Serialize<T>(T)` (returns a span), `Serialize<T>(T, IBufferWriter<byte>)`, root arrays (`ReadOnlySpan<T>`, `IEnumerable<T>`), `EnsureCapacity`, `MaxDepth` (64 by default); static methods with one instance per thread: `Deserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
 | `SimdJsonWriter` | Minified UTF-8 `ref struct` writer: `WriteStartObject`... `WritePropertyName`, `WriteString` (string, UTF-8, dates, `Guid`...), `WriteNumber`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`. |
-| `SimdJsonSerializableAttribute` / `ISimdJsonSerializable<TSelf>` | The attribute that asks the source generator for an implementation of the interface (static `TryReadJson` and `WriteJson`), which can also be written by hand. |
+| `SimdJsonSerializableAttribute` / `ISimdJsonSerializable<TSelf>` | The attribute that asks the source generator for an implementation of the interface (static `TryReadJson` and `WriteJson`), which can also be written by hand. The generated implementation is explicit: it adds nothing to the public surface of the type, and calls internal methods that other generated types call directly. |
 | `SimdJsonError` / `SimdJsonException` | Error code returned by `TryParse`, `TryMoveNext` and `TryDeserialize`; exception thrown by `Parse`, `MoveNext`, `Deserialize` and `Serialize`, which carries the code in `Error`, and for typed reads the JSON path of the value at fault in `Path`. |
 
 Everything else is internal. The public API is listed in `src/SimdJson/PublicAPI.*.txt`, and the build fails when it changes without them.
@@ -152,7 +152,7 @@ The rules and attributes are those of System.Text.Json, so a type works with bot
 | Attributes | `[JsonPropertyName]`, `[JsonIgnore]` and its conditions (`WhenWritingNull`, `WhenWritingDefault`...), `[JsonInclude]`, `[JsonRequired]`, `[JsonPropertyOrder]`, `[JsonConstructor]`, `[JsonUnmappedMemberHandling(Disallow)]`, enums as names with `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` (on the enum or the member) and `[JsonStringEnumMemberName]` |
 | Naming | `PropertyNamingPolicy` on the attribute (camelCase, snake_case, kebab-case: System.Text.Json's algorithms, applied at build time), or on the assembly (`[assembly: SimdJsonSerializable(...)]`) for every type in it |
 
-The rest (custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, non-string dictionary keys, generic types) is a build error (`SIMDJSON001` to `SIMDJSON006`) that names the member and the reason, never a silent difference.
+The rest (custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, non-string dictionary keys, generic types) is a build error (`SIMDJSON001` to `SIMDJSON006`) that names the member and the reason, never a silent difference. A type with such an error still gets a generated part that throws, so that the code that uses it compiles and the build fails on that one error. `SIMDJSON007` would report a failure of the generator itself on one type, without losing the others.
 
 ### Behavior
 
@@ -233,7 +233,7 @@ src/SimdJson/
     TapePath.cs              the JSON path of a tape position, for the errors of typed reads
 src/SimdJson.SourceGeneration/   the incremental source generator (netstandard2.0, Roslyn 5.0), shipped in the
                              package under analyzers/dotnet/cs: ModelBuilder (System.Text.Json's rules), Emitter
-                             (the generated code), NamingPolicies, Diagnostics (SIMDJSON001-006)
+                             (the generated code), NamingPolicies, Diagnostics (SIMDJSON001-007)
 ```
 
 Stage 1 is generic over `IBlockClassifier<T>` (a struct), so the JIT specializes the loop for each kernel and inlines everything. The input is never copied: only the last partial block is copied to the stack and padded with spaces.
@@ -250,7 +250,7 @@ The library compiles without `AllowUnsafeBlocks` and uses only verifiable constr
 
 Bounds checks never fail in valid use: the buffer bounds are proven in comments, and the tests run 20,000 mutated documents through every kernel. If an invariant were ever wrong, the result would be an exception, not a memory corruption.
 
-The code the source generator writes into user assemblies follows the same rules (the generator tests check that it holds no `unsafe` code, pointer or banned API). Its one escape hatch is `[UnsafeAccessor]`, a type-checked call that C# would refuse: an `init` accessor outside an object initializer (so that a member the JSON lacks keeps its initial value) and a constructor that does not set the type's `required` members (the generated code checks them itself). It breaks encapsulation, not memory safety.
+The code the source generator writes into user assemblies follows the same rules (the generator tests check that it holds no `unsafe` code, pointer or banned API). Its one escape hatch is `[UnsafeAccessor]`, a type-checked call that C# would refuse: an `init` accessor outside an object initializer (so that a member the JSON lacks keeps its initial value; for an `init` member of a generic base class, the accessor is declared in a generic class over the same type parameters, as .NET 10 requires) and a constructor that does not set the type's `required` members (the generated code checks them itself). It breaks encapsulation, not memory safety.
 
 ## Test and benchmark data
 
@@ -556,6 +556,7 @@ first run, median of 3:
 - The parser is not thread-safe (like `simdjson::dom::parser`), and neither is the serializer: use one of each per thread, or the static methods of `SimdJsonSerializer`.
 - Typed reads and writes cover the subset described in [What it supports](#what-it-supports): no custom converters, polymorphism, extension data, `object` members, `[Flags]` enums as names, non-string dictionary keys or generic types (each is a build error). Root collections need an element type with generated code (`DeserializeArray<Tweet>`, not `Deserialize<List<int>>`). `Stream` and `async` APIs are not provided: read the input into memory first.
 - `decimal` is exact (with its scale) through `Deserialize`, which keeps the text of the numbers; a reader from `SimdJsonElement.CreateReader` has no text and reads a non-integer `decimal` from the shortest form of its `double`.
+- Naming policies are applied at build time, with the casing rules of the runtime that hosts the compiler (.NET Framework inside Visual Studio, .NET in the CLI), where System.Text.Json applies them at run time. ASCII names come out the same everywhere; a letter added to Unicode recently could be cased differently.
 
 ## Credits
 

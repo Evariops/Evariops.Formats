@@ -46,6 +46,12 @@ internal static class Diagnostics
         "The type '{0}' cannot be marked [SimdJsonSerializable]: {1}",
         Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor GeneratorFailure = new(
+        "SIMDJSON007",
+        "The generator failed on a type",
+        "The SimdJson generator failed on '{0}' and generated nothing for it: {1}",
+        Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
     public static DiagnosticDescriptor Get(string id) => id switch
     {
         "SIMDJSON001" => NotPartial,
@@ -53,6 +59,7 @@ internal static class Diagnostics
         "SIMDJSON003" => UnsupportedAttribute,
         "SIMDJSON004" => NoConstructor,
         "SIMDJSON005" => DuplicateName,
+        "SIMDJSON007" => GeneratorFailure,
         _ => UnsupportedType,
     };
 

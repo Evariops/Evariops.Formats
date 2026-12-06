@@ -55,17 +55,20 @@ internal static class ModelBuilder
         LocationInfo? location = LocationInfo.From(declaration.Identifier.GetLocation());
         string display = type.ToDisplayString(Short);
 
-        // The type and its containers: partial, not generic.
+        // The type and its containers: partial, not generic, not file-local; C# 11 for the generated code.
         bool partial = declaration.Modifiers.Any(SyntaxKind.PartialKeyword);
         bool generic = type.IsGenericType;
+        bool fileLocal = type.IsFileLocal;
         var containers = new List<string>();
         for (INamedTypeSymbol? container = type.ContainingType; container is not null; container = container.ContainingType)
         {
-            partial &= container.DeclaringSyntaxReferences.Any(r =>
-                r.GetSyntax(cancellationToken) is TypeDeclarationSyntax t && t.Modifiers.Any(SyntaxKind.PartialKeyword));
+            partial &= IsPartial(container, cancellationToken);
             generic |= container.IsGenericType;
+            fileLocal |= container.IsFileLocal;
             containers.Insert(0, Declaration(container));
         }
+        bool oldLanguage = compilation is CSharpCompilation { LanguageVersion: < LanguageVersion.CSharp11 };
+        string? reserved = ReservedName(type);
         if (!partial)
         {
             diagnostics.Add(Diagnostics.Create(Diagnostics.NotPartial, location, display));
@@ -81,9 +84,21 @@ internal static class ModelBuilder
                 : "abstract classes cannot be created";
             diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, reason));
         }
+        if (fileLocal)
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, "a file-local type cannot have a part in the generated file"));
+        }
+        if (oldLanguage)
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, "the generated code needs C# 11 or later (LangVersion)"));
+        }
+        if (reserved is not null)
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, $"its member '{reserved}' has a name that the generated code uses"));
+        }
 
         // Type attributes.
-        int? namingPolicy = NamingPolicy(context.Attributes[0]);
+        int namingPolicy = NamingPolicy(context.Attributes[0]) ?? AssemblyNamingPolicy(compilation);
         bool disallowUnmapped = false;
         foreach (AttributeData attribute in type.GetAttributes())
         {
@@ -100,25 +115,36 @@ internal static class ModelBuilder
         }
 
         // Members, then the constructor that binds some of them; nothing more to say about a type that cannot be generated.
-        bool unsupportedType = generic || type.IsStatic || type.IsRefLikeType || (type.IsAbstract && type.TypeKind == TypeKind.Class);
-        List<MemberBuilder> members = unsupportedType ? [] : CollectMembers(type, compilation, diagnostics, display);
+        bool unsupportedType = generic || type.IsStatic || type.IsRefLikeType || (type.IsAbstract && type.TypeKind == TypeKind.Class) || fileLocal;
+        var suppressions = new SortedSet<string>(StringComparer.Ordinal);
+        var memberContext = new MemberContext(type, compilation, diagnostics, display, namingPolicy, suppressions, cancellationToken);
+        List<MemberBuilder> members = unsupportedType ? [] : CollectMembers(memberContext);
         IMethodSymbol? constructor = unsupportedType ? null : ChooseConstructor(type, diagnostics, location, display);
         var parameters = new List<ParameterModel>();
         var parameterTypes = new List<string>();
         if (constructor is not null)
         {
+            CollectSuppressions(constructor, suppressions);
             foreach (IParameterSymbol parameter in constructor.Parameters)
             {
                 parameterTypes.Add(parameter.Type.ToDisplayString(FullyQualified));
+                CollectTypeSuppressions(parameter.Type, suppressions);
                 int index = members.FindIndex(m => string.Equals(m.Symbol.Name, parameter.Name, StringComparison.OrdinalIgnoreCase));
-                if (index < 0 || !SymbolEqualityComparer.Default.Equals(members[index].Type.WithNullableAnnotation(NullableAnnotation.None), parameter.Type.WithNullableAnnotation(NullableAnnotation.None)))
+                if (index >= 0 && SameType(members[index].Type, parameter.Type))
+                {
+                    members[index].Setter = SetterKind.Constructor;
+                    parameters.Add(new ParameterModel(index, DefaultValue(parameter)));
+                }
+                else if (index < 0 && IsIgnoredMember(type, parameter))
+                {
+                    // As System.Text.Json: a parameter bound to a member left out with [JsonIgnore] gets its default value.
+                    parameters.Add(new ParameterModel(-1, DefaultValue(parameter)));
+                }
+                else
                 {
                     diagnostics.Add(Diagnostics.Create(Diagnostics.NoConstructor, LocationInfo.From(parameter) ?? location, display,
                         $"the parameter '{parameter.Name}' of its constructor matches no property or field of the same type (the names are compared ignoring case)"));
-                    continue;
                 }
-                members[index].Setter = SetterKind.Constructor;
-                parameters.Add(new ParameterModel(index, DefaultValue(parameter)));
             }
         }
 
@@ -128,19 +154,34 @@ internal static class ModelBuilder
         bool implicitStructConstructor = type.IsValueType && (constructor is null || constructor.IsImplicitlyDeclared);
         bool constructorAccessor = hasRequired && !setsRequired && !implicitStructConstructor;
 
+        // Two members with one JSON name: reported here, with the member's location, so that the models keep none.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         MemberModel[] memberModels = members.Select(m => m.ToModel()).ToArray();
-        string hintName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "") + ".SimdJson.g.cs";
+        for (int i = 0; i < memberModels.Length; i++)
+        {
+            if (!seen.Add(memberModels[i].JsonName))
+            {
+                diagnostics.Add(Diagnostics.Create(Diagnostics.DuplicateName, LocationInfo.From(members[i].Symbol) ?? location, memberModels[i].JsonName, display));
+            }
+        }
+
+        // The type's own attributes and those of its containers matter too: the generated part names it.
+        for (INamedTypeSymbol? level = type; level is not null; level = level.ContainingType)
+        {
+            CollectSuppressions(level, suppressions);
+        }
+        CollectSuppressions(type.ContainingAssembly, suppressions);
+        CollectSuppressions(type.ContainingModule, suppressions);
 
         return new TypeModel(
-            type.ContainingNamespace.IsGlobalNamespace ? null : type.ContainingNamespace.ToDisplayString(),
+            type.ContainingNamespace.IsGlobalNamespace ? null : NamespaceName(type.ContainingNamespace),
             new EquatableArray<string>([.. containers]),
             Declaration(type),
             type.Name,
             display,
             type.ToDisplayString(FullyQualified),
-            hintName,
+            HintName(type),
             type.IsValueType,
-            namingPolicy,
             disallowUnmapped,
             new EquatableArray<MemberModel>(memberModels),
             new EquatableArray<ParameterModel>([.. parameters]),
@@ -148,10 +189,207 @@ internal static class ModelBuilder
             new EquatableArray<string>([.. parameterTypes]),
             type.IsValueType && constructor is null && !constructorAccessor,
             !unsupportedType && CanContainItself(type, cancellationToken),
+            new EquatableArray<string>([.. suppressions]),
+            partial && !generic && !type.IsStatic && !type.IsRefLikeType && !fileLocal && !oldLanguage && reserved is null,
             new EquatableArray<DiagnosticInfo>([.. diagnostics]));
     }
 
+    /// <summary>
+    /// Whether a type marked <c>[SimdJsonSerializable]</c> gets generated code, as far as the declaration says (the
+    /// errors on its members aside): the types that hold it call that code.
+    /// </summary>
+    private static bool CanImplement(INamedTypeSymbol type, CancellationToken cancellationToken)
+    {
+        for (INamedTypeSymbol? level = type; level is not null; level = level.ContainingType)
+        {
+            if (!IsPartial(level, cancellationToken) || level.IsGenericType || level.IsFileLocal)
+            {
+                return false;
+            }
+        }
+        return !type.IsStatic && !type.IsRefLikeType && ReservedName(type) is null;
+    }
+
+    private static bool IsPartial(INamedTypeSymbol type, CancellationToken cancellationToken)
+        => type.DeclaringSyntaxReferences.Any(r => r.GetSyntax(cancellationToken) is TypeDeclarationSyntax t && t.Modifiers.Any(SyntaxKind.PartialKeyword));
+
+    /// <summary>A member of the type whose name the generated code declares (helpers, accessors), or null.</summary>
+    private static string? ReservedName(INamedTypeSymbol type)
+    {
+        static bool Numbered(string name, string prefix)
+            => name.Length > prefix.Length && name.StartsWith(prefix, StringComparison.Ordinal) && name.Skip(prefix.Length).All(c => c is >= '0' and <= '9');
+
+        foreach (ISymbol member in type.GetMembers())
+        {
+            string name = member.Name;
+            if (name is "SimdJsonTryRead" or "SimdJsonWrite" or "SimdJsonCreate" or "SimdJsonReadGeneric" or "SimdJsonWriteGeneric"
+                || Numbered(name, "SimdJsonRead") || Numbered(name, "SimdJsonWrite") || Numbered(name, "SimdJsonInit"))
+            {
+                return name;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The name of the generated file: the metadata names (never an <c>@</c>), <c>+</c> between nested types as in
+    /// reflection, and <c>_</c> for any other character Roslyn could refuse.
+    /// </summary>
+    private static string HintName(INamedTypeSymbol type)
+    {
+        var name = new System.Text.StringBuilder();
+        var namespaces = new List<string>();
+        for (INamespaceSymbol? ns = type.ContainingNamespace; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
+        {
+            namespaces.Insert(0, ns.MetadataName);
+        }
+        var types = new List<string>();
+        for (INamedTypeSymbol? level = type; level is not null; level = level.ContainingType)
+        {
+            types.Insert(0, level.MetadataName);
+        }
+        name.Append(string.Join(".", namespaces));
+        if (namespaces.Count > 0)
+        {
+            name.Append('.');
+        }
+        name.Append(string.Join("+", types));
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (!char.IsLetterOrDigit(c) && c is not ('_' or '.' or '+'))
+            {
+                name[i] = '_';
+            }
+        }
+        return name.Append(".SimdJson.g.cs").ToString();
+    }
+
+    /// <summary>The namespace as C# writes it, keywords escaped (<c>Acme.@event.Models</c>).</summary>
+    private static string NamespaceName(INamespaceSymbol ns)
+    {
+        var segments = new List<string>();
+        for (INamespaceSymbol? level = ns; level is { IsGlobalNamespace: false }; level = level.ContainingNamespace)
+        {
+            segments.Insert(0, EscapeIdentifier(level.Name));
+        }
+        return string.Join(".", segments);
+    }
+
+    private static bool SameType(ITypeSymbol a, ITypeSymbol b)
+        => SymbolEqualityComparer.Default.Equals(a.WithNullableAnnotation(NullableAnnotation.None), b.WithNullableAnnotation(NullableAnnotation.None));
+
+    /// <summary>Whether <paramref name="parameter"/> matches a property or field left out with <c>[JsonIgnore]</c> (always).</summary>
+    private static bool IsIgnoredMember(INamedTypeSymbol type, IParameterSymbol parameter)
+    {
+        for (INamedTypeSymbol? level = type; level is not null; level = level.BaseType)
+        {
+            foreach (ISymbol member in level.GetMembers())
+            {
+                ITypeSymbol? memberType = member switch
+                {
+                    IPropertySymbol { IsStatic: false, IsIndexer: false } property => property.Type,
+                    IFieldSymbol { IsStatic: false, IsConst: false } field => field.Type,
+                    _ => null,
+                };
+                if (memberType is null || !string.Equals(member.Name, parameter.Name, StringComparison.OrdinalIgnoreCase) || !SameType(memberType, parameter.Type))
+                {
+                    continue;
+                }
+                foreach (AttributeData attribute in member.GetAttributes())
+                {
+                    if (attribute.AttributeClass?.ToDisplayString() == Stj + "JsonIgnoreAttribute"
+                        && !attribute.NamedArguments.Any(a => a.Key == "Condition" && a.Value.Value is int condition && condition != IgnoreAlways))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ attributes that the generated code must honor
+
+    /// <summary>
+    /// Adds the diagnostic IDs that using <paramref name="symbol"/> raises and that the generated file may disable: those of
+    /// <c>[Experimental]</c> and of <c>[Obsolete]</c> with a <c>DiagnosticId</c> (plain obsolete warnings are disabled
+    /// in every generated file). The user's own declarations already accepted them.
+    /// </summary>
+    private static void CollectSuppressions(ISymbol? symbol, SortedSet<string> ids)
+    {
+        if (symbol is null)
+        {
+            return;
+        }
+        foreach (AttributeData attribute in symbol.GetAttributes())
+        {
+            string? id = null;
+            switch (attribute.AttributeClass?.ToDisplayString())
+            {
+                case "System.Diagnostics.CodeAnalysis.ExperimentalAttribute":
+                    id = attribute.ConstructorArguments.Length >= 1 ? attribute.ConstructorArguments[0].Value as string : null;
+                    break;
+                case "System.ObsoleteAttribute":
+                    id = attribute.NamedArguments.FirstOrDefault(a => a.Key == "DiagnosticId").Value.Value as string;
+                    break;
+            }
+            if (id is { Length: > 0 } && id.All(c => c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_'))
+            {
+                ids.Add(id);
+            }
+        }
+    }
+
+    /// <summary><see cref="CollectSuppressions"/> for a type, its containers, its elements and its type arguments.</summary>
+    private static void CollectTypeSuppressions(ITypeSymbol type, SortedSet<string> ids)
+    {
+        switch (type)
+        {
+            case IArrayTypeSymbol array:
+                CollectTypeSuppressions(array.ElementType, ids);
+                break;
+            case INamedTypeSymbol named:
+                for (INamedTypeSymbol? level = named; level is not null; level = level.ContainingType)
+                {
+                    CollectSuppressions(level.OriginalDefinition, ids);
+                }
+                CollectSuppressions(named.ContainingAssembly, ids);
+                CollectSuppressions(named.ContainingModule, ids);
+                foreach (ITypeSymbol argument in named.TypeArguments)
+                {
+                    CollectTypeSuppressions(argument, ids);
+                }
+                break;
+        }
+    }
+
+    /// <summary>Whether <paramref name="symbol"/> is marked <c>[Obsolete(..., true)]</c>: using it is an error no pragma disables.</summary>
+    private static bool IsObsoleteError(ISymbol symbol)
+        => symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute"
+            && a.ConstructorArguments.Length == 2 && a.ConstructorArguments[1].Value is true);
+
+    /// <summary><see cref="IsObsoleteError"/> for a type, its containers, its elements and its type arguments.</summary>
+    private static bool UsesObsoleteError(ITypeSymbol type) => type switch
+    {
+        IArrayTypeSymbol array => UsesObsoleteError(array.ElementType),
+        INamedTypeSymbol named => IsObsoleteError(named.OriginalDefinition)
+            || (named.ContainingType is not null && UsesObsoleteError(named.ContainingType))
+            || named.TypeArguments.Any(UsesObsoleteError),
+        _ => false,
+    };
+
     // ------------------------------------------------------------------ members
+
+    /// <summary>What the analysis of the members needs to know about their type.</summary>
+    private sealed record MemberContext(
+        INamedTypeSymbol Type,
+        Compilation Compilation,
+        List<DiagnosticInfo> Diagnostics,
+        string Display,
+        int NamingPolicy,
+        SortedSet<string> Suppressions,
+        CancellationToken CancellationToken);
 
     /// <summary>A member while the model is built: its symbol, and its constructor binding once known.</summary>
     private sealed class MemberBuilder(ISymbol symbol, ITypeSymbol type, Func<SetterKind, MemberModel> model)
@@ -169,8 +407,9 @@ internal static class ModelBuilder
     /// The members of the JSON contract, in the order System.Text.Json writes them: the type's own members before those
     /// of its base types; at each level the properties, then the fields; then by <c>[JsonPropertyOrder]</c> (stable).
     /// </summary>
-    private static List<MemberBuilder> CollectMembers(INamedTypeSymbol type, Compilation compilation, List<DiagnosticInfo> diagnostics, string display)
+    private static List<MemberBuilder> CollectMembers(MemberContext context)
     {
+        INamedTypeSymbol type = context.Type;
         var result = new List<(MemberBuilder Member, int Order)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (INamedTypeSymbol? level = type; level is not null && level.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); level = level.BaseType)
@@ -199,7 +438,7 @@ internal static class ModelBuilder
                 {
                     continue;
                 }
-                MemberBuilder? builder = AnalyzeMember(member, type, compilation, diagnostics, display, out int order);
+                MemberBuilder? builder = AnalyzeMember(member, context, out int order);
                 if (builder is not null)
                 {
                     result.Add((builder, order));
@@ -209,8 +448,12 @@ internal static class ModelBuilder
         return [.. result.OrderBy(m => m.Order).Select(m => m.Member)];
     }
 
-    private static MemberBuilder? AnalyzeMember(ISymbol member, INamedTypeSymbol type, Compilation compilation, List<DiagnosticInfo> diagnostics, string display, out int order)
+    private static MemberBuilder? AnalyzeMember(ISymbol member, MemberContext context, out int order)
     {
+        INamedTypeSymbol type = context.Type;
+        Compilation compilation = context.Compilation;
+        List<DiagnosticInfo> diagnostics = context.Diagnostics;
+        string display = context.Display;
         order = 0;
         bool include = false, required = false, stringEnum = false, unsupported = false;
         int ignore = IgnoreNever;
@@ -316,16 +559,27 @@ internal static class ModelBuilder
         {
             canSet = false;
         }
+        if (IsObsoleteError(member) || UsesObsoleteError(memberType))
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display,
+                "it uses an API marked [Obsolete] as an error, which generated code cannot name (leave the member out with [JsonIgnore])"));
+            return null;
+        }
 
-        TypeShape? shape = GetShape(memberType, stringEnum, out string? reason);
+        TypeShape? shape = GetShape(memberType, stringEnum, compilation.Assembly, context.CancellationToken, out string? reason);
         if (shape is null)
         {
             diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display, reason ?? "its type is not supported"));
             return null;
         }
-        if (stringEnum && shape.Enum is null && shape.Element?.Enum is null)
+        if (stringEnum && shape.Enum is null && !(shape.Kind == ShapeKind.Nullable && shape.Element?.Enum is not null))
         {
-            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location, "[JsonConverter(typeof(JsonStringEnumConverter))] on a member that is not an enum", display + "." + member.Name));
+            // System.Text.Json refuses the converter on a collection of enums (InvalidOperationException): it applies to
+            // the member's own type, an enum or a nullable enum.
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location,
+                "[JsonConverter(typeof(JsonStringEnumConverter))] on a member that is not an enum or a nullable enum (for a collection, put it on the enum type)",
+                display + "." + member.Name));
+            return null;
         }
 
         WriteCondition condition = WriteCondition.Always;
@@ -346,13 +600,107 @@ internal static class ModelBuilder
 
         SetterKind setter = !canSet ? SetterKind.None : initOnly ? SetterKind.Init : SetterKind.Assignment;
         INamedTypeSymbol declaring = member.ContainingType;
+        GenericAccessor? genericInit = null;
+        if (setter == SetterKind.Init && IsGeneric(declaring))
+        {
+            genericInit = GenericInitAccessor((IPropertySymbol)member, out string? genericReason);
+            if (genericInit is null)
+            {
+                diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display, genericReason!));
+                return null;
+            }
+        }
+        CollectSuppressions(member, context.Suppressions);
+        CollectSuppressions(declaring, context.Suppressions);
+        CollectTypeSuppressions(memberType, context.Suppressions);
+
         string name = EscapeIdentifier(member.Name);
         string metadataName = member.Name;
+        string resolvedName = jsonName ?? NamingPolicies.Apply(context.NamingPolicy, member.Name);
         string declaringName = declaring.ToDisplayString(FullyQualified);
         bool declaringIsValueType = declaring.IsValueType;
         return new MemberBuilder(member, memberType, kind => new MemberModel(
-            name, metadataName, jsonName, shape, canGet, kind == SetterKind.None ? setter : kind,
-            declaringName, declaringIsValueType, required, condition, 0, location));
+            name, metadataName, resolvedName, shape, canGet, kind == SetterKind.None ? setter : kind,
+            declaringName, declaringIsValueType, genericInit, required, condition));
+    }
+
+    private static bool IsGeneric(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? level = type; level is not null; level = level.ContainingType)
+        {
+            if (level.IsGenericType)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The generic <c>UnsafeAccessor</c> of an <c>init</c> property declared in a generic class: the runtime finds
+    /// <c>set_V</c> of <c>Base&lt;int&gt;</c> only through an accessor declared over the type parameters of
+    /// <c>Base&lt;T&gt;</c>, in a generic type with the same parameters and constraints.
+    /// </summary>
+    private static GenericAccessor? GenericInitAccessor(IPropertySymbol property, out string? reason)
+    {
+        reason = null;
+        var chain = new List<INamedTypeSymbol>();
+        for (INamedTypeSymbol? level = property.ContainingType; level is not null; level = level.ContainingType)
+        {
+            chain.Insert(0, level);
+        }
+        var parameters = new List<ITypeParameterSymbol>();
+        var arguments = new List<ITypeSymbol>();
+        foreach (INamedTypeSymbol level in chain)
+        {
+            parameters.AddRange(level.OriginalDefinition.TypeParameters);
+            arguments.AddRange(level.TypeArguments);
+        }
+        if (parameters.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != parameters.Count)
+        {
+            reason = "its init accessor is declared in a generic class whose type parameters share a name with those of a containing class";
+            return null;
+        }
+        var constraints = new List<string>();
+        foreach (ITypeParameterSymbol parameter in parameters)
+        {
+            var parts = new List<string>();
+            if (parameter.HasReferenceTypeConstraint)
+            {
+                parts.Add("class");
+            }
+            else if (parameter.HasUnmanagedTypeConstraint)
+            {
+                parts.Add("unmanaged");
+            }
+            else if (parameter.HasValueTypeConstraint)
+            {
+                parts.Add("struct");
+            }
+            else if (parameter.HasNotNullConstraint)
+            {
+                parts.Add("notnull");
+            }
+            parts.AddRange(parameter.ConstraintTypes.Select(c => c.ToDisplayString(FullyQualified)));
+            if (parameter.HasConstructorConstraint && !parameter.HasValueTypeConstraint)
+            {
+                parts.Add("new()");
+            }
+            if (parameter.AllowsRefLikeType)
+            {
+                parts.Add("allows ref struct");
+            }
+            if (parts.Count > 0)
+            {
+                constraints.Add($"where {EscapeIdentifier(parameter.Name)} : {string.Join(", ", parts)}");
+            }
+        }
+        return new GenericAccessor(
+            string.Join(", ", parameters.Select(p => EscapeIdentifier(p.Name))),
+            string.Join(" ", constraints),
+            property.ContainingType.OriginalDefinition.ToDisplayString(FullyQualified),
+            property.OriginalDefinition.Type.ToDisplayString(FullyQualified),
+            string.Join(", ", arguments.Select(a => a.ToDisplayString(FullyQualified))));
     }
 
     /// <summary>
@@ -498,8 +846,10 @@ internal static class ModelBuilder
             string s => SymbolDisplay.FormatLiteral(s, quote: true),
             char c => SymbolDisplay.FormatLiteral(c, quote: true),
             bool b => b ? "true" : "false",
-            float f => f.ToString("R", CultureInfo.InvariantCulture) + "F",
-            double d => d.ToString("R", CultureInfo.InvariantCulture) + "D",
+            // From the bits: exact for every value, NaN and infinities included, whatever runtime hosts the generator
+            // (ToString("R") is not exact on .NET Framework, which Visual Studio runs it on).
+            float f => "global::System.BitConverter.UInt32BitsToSingle(0x" + BitConverter.ToUInt32(BitConverter.GetBytes(f), 0).ToString("X8", CultureInfo.InvariantCulture) + "U)",
+            double d => "global::System.BitConverter.UInt64BitsToDouble(0x" + unchecked((ulong)BitConverter.DoubleToInt64Bits(d)).ToString("X16", CultureInfo.InvariantCulture) + "UL)",
             decimal m => m.ToString(CultureInfo.InvariantCulture) + "M",
             IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
             _ => "default",
@@ -510,7 +860,7 @@ internal static class ModelBuilder
     // ------------------------------------------------------------------ shapes
 
     /// <summary>How the generated code reads and writes a value of <paramref name="type"/>; null (with a reason) when it cannot.</summary>
-    internal static TypeShape? GetShape(ITypeSymbol type, bool stringEnum, out string? reason)
+    internal static TypeShape? GetShape(ITypeSymbol type, bool stringEnum, IAssemblySymbol assembly, CancellationToken cancellationToken, out string? reason)
     {
         reason = null;
         string name = type.ToDisplayString(FullyQualified);
@@ -554,7 +904,7 @@ internal static class ModelBuilder
 
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
         {
-            TypeShape? inner = GetShape(nullable.TypeArguments[0], stringEnum, out reason);
+            TypeShape? inner = GetShape(nullable.TypeArguments[0], stringEnum, assembly, cancellationToken, out reason);
             return inner is null ? null : new TypeShape(ShapeKind.Nullable, name, display, true, inner, null, null, false);
         }
 
@@ -569,7 +919,7 @@ internal static class ModelBuilder
             {
                 return new TypeShape(ShapeKind.Base64, name, display, false, null, null, null, false);
             }
-            TypeShape? element = GetShape(array.ElementType, false, out reason);
+            TypeShape? element = GetShape(array.ElementType, false, assembly, cancellationToken, out reason);
             return element is null ? null : new TypeShape(ShapeKind.Array, name, display, false, element, null, null, false);
         }
 
@@ -591,7 +941,7 @@ internal static class ModelBuilder
                 case "System.Collections.Generic.IReadOnlyList`1":
                 case "System.Collections.Generic.IReadOnlyCollection`1":
                 {
-                    TypeShape? element = GetShape(namedType.TypeArguments[0], false, out reason);
+                    TypeShape? element = GetShape(namedType.TypeArguments[0], false, assembly, cancellationToken, out reason);
                     return element is null ? null : new TypeShape(ShapeKind.List, name, display, false, element,
                         $"global::System.Collections.Generic.List<{element.TypeName}>", null, false);
                 }
@@ -604,14 +954,22 @@ internal static class ModelBuilder
                         reason = "dictionaries must have string keys";
                         return null;
                     }
-                    TypeShape? value = GetShape(namedType.TypeArguments[1], false, out reason);
+                    TypeShape? value = GetShape(namedType.TypeArguments[1], false, assembly, cancellationToken, out reason);
                     return value is null ? null : new TypeShape(ShapeKind.Dictionary, name, display, false, value,
                         $"global::System.Collections.Generic.Dictionary<string, {value.TypeName}>", null, false);
                 }
             }
 
-            if (namedType.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == AttributeName) && !namedType.IsGenericType)
+            // A serializable type of this assembly: its generated methods are internal and called directly. Its code is
+            // generated even when it has errors of its own (a part that throws), unless its declaration rules out a part.
+            if (SymbolEqualityComparer.Default.Equals(namedType.ContainingAssembly, assembly)
+                && namedType.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == AttributeName))
             {
+                if (!CanImplement(namedType, cancellationToken))
+                {
+                    reason = $"the type '{display}' cannot receive generated code (see the error reported on it)";
+                    return null;
+                }
                 return new TypeShape(ShapeKind.Object, name, display, namedType.IsValueType, null, null, null, DirectCall: true);
             }
             if (namedType.AllInterfaces.Any(i => i.OriginalDefinition.ToDisplayString() == InterfaceName

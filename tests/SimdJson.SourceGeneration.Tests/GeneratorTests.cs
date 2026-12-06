@@ -137,10 +137,15 @@ public class GeneratorTests
     [InlineData("[SimdJsonSerializable] public abstract partial class Holder { }", "SIMDJSON006")]
     [InlineData("[SimdJsonSerializable] public static partial class Holder { }", "SIMDJSON006")]
     [InlineData("[SimdJsonSerializable] public ref partial struct Holder { }", "SIMDJSON006")]
+    [InlineData("[SimdJsonSerializable] file partial class Holder { public int Value { get; set; } }", "SIMDJSON006")]
+    [InlineData("[SimdJsonSerializable] public partial class Holder { public void SimdJsonCreate() { } public int Value { get; set; } }", "SIMDJSON006")]
+    [InlineData("public enum E { A } [SimdJsonSerializable] public partial class Holder { [JsonConverter(typeof(JsonStringEnumConverter))] public List<E>? Values { get; set; } }", "SIMDJSON003")]
+    [InlineData("[SimdJsonSerializable] public partial class Holder { [Obsolete(\"gone\", true)] public int Value { get; set; } }", "SIMDJSON002")]
+    [InlineData("[Obsolete(\"gone\", true)] public class Old { } [SimdJsonSerializable] public partial class Holder { [Obsolete(\"uses Old\")] public Old? Value { get; set; } }", "SIMDJSON002")]
     public void Reports_what_it_cannot_generate(string code, string id)
     {
         string source = "using System; using System.Collections.Generic; using System.Text.Json.Serialization; using SimdJson;\n" + code;
-        var (diagnostics, sources, _) = GeneratorHarness.Run(source);
+        var (diagnostics, sources, output) = GeneratorHarness.Run(source);
         Assert.True(diagnostics.Length == 1, string.Join(" | ", diagnostics.Select(d => d.ToString())));
         Diagnostic diagnostic = diagnostics[0];
         Assert.Equal(id, diagnostic.Id);
@@ -148,7 +153,10 @@ public class GeneratorTests
         // A location without its syntax tree (the models keep none, for caching), in the right file.
         Assert.Equal("Source0.cs", diagnostic.Location.GetLineSpan().Path);
         Assert.Equal(1, diagnostic.Location.GetLineSpan().StartLinePosition.Line);
-        Assert.Empty(sources);
+        // The build fails on that error alone: where the declaration allows a part, the generated part throws, and the
+        // code around the type compiles.
+        Assert.True(sources.Length <= 1);
+        Assert.Empty(GeneratorHarness.Problems(output));
     }
 
     [Fact]
