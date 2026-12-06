@@ -266,6 +266,10 @@ The data files are not in the repository: the tests and the benchmarks read them
 
 The path comes from the `SimdJsonDataDir` MSBuild property (set in `Directory.Build.props`). Override it with `-p:SimdJsonDataDir=...` at build time or with the `SIMDJSON_DATA_DIR` environment variable at run time.
 
+`tools/fetch-test-data.sh [dir]` fetches the two sets the tests read (JSONTestSuite and the 13 files of `jsonexamples`, from their public repositories, byte for byte as above) into `dir` (`.data` by default), each at a fixed commit. Without the data, the tests that read it are skipped and the others run; with `SIMDJSON_REQUIRE_DATA=1`, as the CI sets it, missing data fails them instead.
+
+The CI (`.github/workflows/ci.yml`) builds and tests on Windows x64, Linux x64 and Linux ARM64 (the AdvSimd kernels), with .NET 10 and 11, and packs on Linux.
+
 ## Tests
 
 ```
@@ -548,7 +552,7 @@ first run, median of 3:
 
 ## Known limitations
 
-- **ARM64 not tested on hardware**: the AdvSimd paths (table lookup, movemask through pairwise additions, PMULL, `ExtractVector128`) are written but have only run on x64. On x64, the 128-bit kernel is tested through SSSE3. SIMD digit parsing is x86-only (SWAR fallback elsewhere).
+- **ARM64 is tested in CI only**: the AdvSimd paths (table lookup, movemask through pairwise additions, PMULL, `ExtractVector128`) run on the ARM64 runner of the CI, and nowhere else so far. On x64, the 128-bit kernel is tested through SSSE3. SIMD digit parsing is x86-only (SWAR fallback elsewhere).
 - `vpcompressb` index extraction needs AVX-512 VBMI2 (Zen 4 and later, Ice Lake and later). Other CPUs use the scalar extraction. So does the decoding of a block's short escapes at once (`\n`, `\"`...); other CPUs decode them one at a time.
 - Number batches need AVX2 and FMA (AVX-512 VBMI, DQ and CD for the 512-bit version). Without them (SSE-only x64, ARM64) numbers are parsed one at a time.
 - No lazy *On-Demand* parsing (in the style of `ondemand::parser`): documents are always fully parsed to the tape, then read through elements, the forward reader or the generated code.
@@ -564,3 +568,9 @@ first run, median of 3:
 - UTF-8 validation: J. Keiser, D. Lemire, *Validating UTF-8 In Less Than One Instruction Per Byte*, 2021.
 - Numbers: D. Lemire, *Number Parsing at a Gigabyte per Second*, 2021. N. Mushtak, D. Lemire, *Fast Number Parsing Without Fallback*, 2023.
 - Data: [JSONTestSuite](https://github.com/nst/JSONTestSuite) (MIT), [simdjson-data](https://github.com/simdjson/simdjson-data).
+- Double formatting: U. Adams, *Ryū: fast float-to-string conversion*, PLDI 2018 ([ryu](https://github.com/ulfjack/ryu), Apache-2.0 or BSL-1.0).
+- Naming policies and ISO 8601 dates follow [System.Text.Json](https://github.com/dotnet/runtime) (MIT).
+
+## License
+
+MIT (see [LICENSE](LICENSE)). The code ported from simdjson, Ryu and System.Text.Json is credited [above](#credits).

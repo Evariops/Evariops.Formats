@@ -25,6 +25,7 @@ public class ParityTests
     [Fact]
     public void Reference_files_read_into_the_same_objects_on_every_kernel()
     {
+        TestData.Require();
         Check<TwitterRoot>("twitter.json", Snake);
         Check<CitmCatalog>("citm_catalog.json", Camel);
         Check<FeatureCollection>("canada.json", Camel);

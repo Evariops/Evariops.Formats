@@ -51,7 +51,7 @@ public class AllocationTests
     [Fact]
     public void Parsing_and_reading_real_files_allocates_nothing_in_steady_state()
     {
-        Assert.True(TestData.Available);
+        TestData.Require();
         var files = TestData.ExampleFiles.Select(f => File.ReadAllBytes(Path.Combine(TestData.JsonExamples, f))).ToArray();
         var parser = new SimdJsonParser();
         parser.EnsureCapacity(files.Max(f => f.Length));

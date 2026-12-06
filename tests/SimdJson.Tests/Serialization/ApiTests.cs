@@ -245,6 +245,7 @@ public class ApiTests
     [Fact]
     public void Elements_still_write_the_same_json()
     {
+        TestData.Require();
         byte[] json = File.ReadAllBytes(Path.Combine(TestData.JsonExamples, "twitter.json"));
         var parser = new SimdJsonParser();
         string written = parser.Parse(json).ToJsonString();

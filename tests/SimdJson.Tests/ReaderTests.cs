@@ -60,7 +60,7 @@ public class ReaderTests
     [Fact]
     public void Tokens_match_Utf8JsonReader_on_real_files()
     {
-        Assert.True(TestData.Available);
+        TestData.Require();
         var parser = new SimdJsonParser();
         foreach (string file in TestData.ExampleFiles)
         {

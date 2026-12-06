@@ -389,6 +389,7 @@ public class ParseManyTests
     [Fact]
     public void Real_files_in_one_stream_match_System_Text_Json()
     {
+        TestData.Require();
         string[] files = TestData.ExampleFiles.ToArray();
         Assert.NotEmpty(files);
         var input = new List<byte>();
@@ -418,7 +419,7 @@ public class ParseManyTests
     [Fact]
     public void Test_suite_files_as_streams_never_throw()
     {
-        Assert.True(TestData.Available);
+        TestData.Require();
         var accepted = new List<byte>();
         int acceptedCount = 0;
         foreach (string path in Directory.GetFiles(TestData.JsonTestSuite, "*.json"))

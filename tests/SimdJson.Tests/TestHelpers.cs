@@ -20,7 +20,29 @@ internal static class TestData
     public static bool Available => System.IO.Directory.Exists(JsonExamples) && System.IO.Directory.Exists(JsonTestSuite);
 
     public static IEnumerable<string> ExampleFiles =>
-        Available ? System.IO.Directory.GetFiles(JsonExamples, "*.json").Select(Path.GetFileName).Order()! : [];
+        Available ? System.IO.Directory.GetFiles(JsonExamples, "*.json").Select(Path.GetFileName).Order()! : [NoData];
+
+    /// <summary>The one case of a theory over the data files when there are none, so that it skips rather than fails.</summary>
+    public const string NoData = "(no test data)";
+
+    /// <summary>
+    /// Skips the calling test when the data is missing, so that a fresh clone runs the others (fetch the data with
+    /// tools/fetch-test-data.sh). Under CI (<c>SIMDJSON_REQUIRE_DATA=1</c>) missing data fails instead: a test cannot
+    /// pass there by skipping.
+    /// </summary>
+    public static void Require()
+    {
+        if (Available)
+        {
+            return;
+        }
+        string message = $"Test data not found in '{Directory}' (run tools/fetch-test-data.sh, then set SIMDJSON_DATA_DIR or -p:SimdJsonDataDir=...).";
+        if (Environment.GetEnvironmentVariable("SIMDJSON_REQUIRE_DATA") == "1")
+        {
+            Assert.Fail(message);
+        }
+        Assert.Skip(message);
+    }
 }
 
 internal static class Kernels

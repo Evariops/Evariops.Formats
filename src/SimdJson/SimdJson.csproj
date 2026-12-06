@@ -8,7 +8,20 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>SIMD JSON parser for .NET 10 and 11 (port of the simdjson algorithms): Span-based API, no allocation per parse, and typed reads and writes generated at build time.</Description>
     <PackageTags>json;simd;simdjson;parser;serializer;source-generator;avx512;avx2;neon;span;zero-allocation</PackageTags>
+    <!-- No version yet: nothing is published (PublicAPI.Shipped.txt is empty). -->
+    <Authors>Raphaël DUCOM</Authors>
+    <Copyright>Copyright (c) 2026 Raphaël DUCOM</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The readme and the license travel with the package. -->
+    <None Include="..\..\README.md" Pack="true" PackagePath="" Visible="false" />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="" Visible="false" />
+  </ItemGroup>
 
   <ItemGroup>
     <!--

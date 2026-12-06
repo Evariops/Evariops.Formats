@@ -18,6 +18,10 @@ public class ConformanceTests
                     data.Add(file!);
                 }
             }
+            else
+            {
+                data.Add(TestData.NoData);
+            }
             return data;
         }
     }
@@ -40,6 +44,7 @@ public class ConformanceTests
     [MemberData(nameof(TestSuiteFiles))]
     public void JsonTestSuite(string file)
     {
+        TestData.Require();
         byte[] json = File.ReadAllBytes(Path.Combine(TestData.JsonTestSuite, file));
         foreach (SimdJsonImplementation kernel in Kernels.Supported)
         {
@@ -67,6 +72,7 @@ public class ConformanceTests
     [MemberData(nameof(ExampleFiles))]
     public void Matches_System_Text_Json_on_real_files(string file)
     {
+        TestData.Require();
         byte[] json = File.ReadAllBytes(Path.Combine(TestData.JsonExamples, file));
         using var expected = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 2048 });
         foreach (SimdJsonImplementation kernel in Kernels.Supported)
@@ -82,7 +88,7 @@ public class ConformanceTests
     [Fact]
     public void Data_directory_is_available()
     {
-        Assert.True(TestData.Available, $"Test data not found in '{TestData.Directory}' (set SIMDJSON_DATA_DIR or -p:SimdJsonDataDir=...).");
+        TestData.Require();
     }
 
     /// <summary>Random valid documents: identical results with every kernel and with System.Text.Json.</summary>
