@@ -254,7 +254,9 @@ public ref struct SimdJsonReader
     /// <summary>The current string as a <see cref="TimeSpan"/> in the constant format (<c>[-][d.]hh:mm[:ss[.fffffff]]</c>), as System.Text.Json.</summary>
     public readonly bool TryGetTimeSpan(out TimeSpan value)
     {
-        if (TryGetStringBytes(out ReadOnlySpan<byte> utf8) && utf8.Length is >= 1 and <= 26
+        // The lengths System.Text.Json accepts (it bounds the text as it appears in the input, up to six bytes per
+        // character, so that leading zeros may make it longer than the longest canonical form).
+        if (TryGetStringBytes(out ReadOnlySpan<byte> utf8) && utf8.Length is >= 1 and <= 156
             && ((uint)(utf8[0] - '0') <= 9 || utf8[0] == (byte)'-')
             && Utf8Parser.TryParse(utf8, out value, out int consumed, 'c') && consumed == utf8.Length)
         {
@@ -267,7 +269,7 @@ public ref struct SimdJsonReader
     /// <summary>The current string as a <see cref="TimeOnly"/> (<c>HH:mm[:ss[.fffffff]]</c>), as System.Text.Json.</summary>
     public readonly bool TryGetTimeOnly(out TimeOnly value)
     {
-        if (TryGetStringBytes(out ReadOnlySpan<byte> utf8) && utf8.Length is >= 3 and <= 16 && (uint)(utf8[0] - '0') <= 9)
+        if (TryGetStringBytes(out ReadOnlySpan<byte> utf8) && utf8.Length is >= 3 and <= 96 && (uint)(utf8[0] - '0') <= 9)
         {
             // No days and no sign: the first separator is a colon.
             int separator = utf8.IndexOfAny((byte)'.', (byte)':');
@@ -420,11 +422,12 @@ public ref struct SimdJsonReader
         }
         if (TryGetNumberText(out ReadOnlySpan<byte> text))
         {
-            return decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+            // As System.Text.Json reads it: Utf8Parser rounds a 29th digit half up, where decimal.TryParse rounds it half to even.
+            return Utf8Parser.TryParse(text, out value, out int consumed) && consumed == text.Length;
         }
         Span<byte> shortest = stackalloc byte[DoubleFormatter.BufferLength];
         int length = DoubleFormatter.Format(BitConverter.UInt64BitsToDouble(raw), shortest);
-        return decimal.TryParse(shortest.Slice(0, length), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        return Utf8Parser.TryParse(shortest.Slice(0, length), out value, out int read) && read == length;
     }
 
     /// <summary>The current number, if it is an integer that fits in a <see cref="long"/>.</summary>

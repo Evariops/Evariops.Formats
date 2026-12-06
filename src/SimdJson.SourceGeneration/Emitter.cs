@@ -664,12 +664,38 @@ internal sealed class Emitter
                 break;
 
             case ShapeKind.List:
+            {
                 Line("if (value is null)");
                 Open();
                 Line("writer.WriteNull();");
                 Line("return;");
                 Close();
                 Line("writer.WriteStartArray();");
+                if (shape.TypeName != shape.ConstructName)
+                {
+                    // Declared as an interface: a list or an array is written by index, where foreach would box the
+                    // enumerator (an allocation per write).
+                    Line($"if (value is {shape.ConstructName} list)");
+                    Open();
+                    Line("for (int i = 0; i < list.Count; i++)");
+                    Open();
+                    Line("if (i != 0) writer.WriteRaw(\",\"u8);");
+                    EmitWriteValue(shape.Element!, "list[i]");
+                    Close();
+                    Line("writer.WriteEndArray();");
+                    Line("return;");
+                    Close();
+                    Line($"if (value is {shape.Element!.TypeName}[] array)");
+                    Open();
+                    Line("for (int i = 0; i < array.Length; i++)");
+                    Open();
+                    Line("if (i != 0) writer.WriteRaw(\",\"u8);");
+                    EmitWriteValue(shape.Element!, "array[i]");
+                    Close();
+                    Line("writer.WriteEndArray();");
+                    Line("return;");
+                    Close();
+                }
                 Line("bool first = true;");
                 Line("foreach (var item in value)");
                 Open();
@@ -679,8 +705,10 @@ internal sealed class Emitter
                 Close();
                 Line("writer.WriteEndArray();");
                 break;
+            }
 
             case ShapeKind.Dictionary:
+            {
                 Line("if (value is null)");
                 Open();
                 Line("writer.WriteNull();");
@@ -688,6 +716,22 @@ internal sealed class Emitter
                 Close();
                 Line("writer.WriteStartObject();");
                 Line("bool first = true;");
+                if (shape.TypeName != shape.ConstructName)
+                {
+                    // Declared as an interface: a dictionary is enumerated with its struct enumerator, no allocation.
+                    Line($"if (value is {shape.ConstructName} dictionary)");
+                    Open();
+                    Line("foreach (var pair in dictionary)");
+                    Open();
+                    Line("if (!first) writer.WriteRaw(\",\"u8);");
+                    Line("first = false;");
+                    Line("writer.WritePropertyName(pair.Key);");
+                    EmitWriteValue(shape.Element!, "pair.Value");
+                    Close();
+                    Line("writer.WriteEndObject();");
+                    Line("return;");
+                    Close();
+                }
                 Line("foreach (var pair in value)");
                 Open();
                 Line("if (!first) writer.WriteRaw(\",\"u8);");
@@ -697,6 +741,7 @@ internal sealed class Emitter
                 Close();
                 Line("writer.WriteEndObject();");
                 break;
+            }
         }
         Close();
     }

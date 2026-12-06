@@ -21,13 +21,12 @@ public sealed partial class SimdJsonParser
     public T? Deserialize<T>(ReadOnlySpan<byte> utf8Json)
         where T : ISimdJsonSerializable<T>
     {
-        utf8Json = SkipByteOrderMark(utf8Json);
         SimdJsonError error = TryParseCore<KeepNumberOffsets>(utf8Json, out _);
         if (error != SimdJsonError.None)
         {
             ThrowParseError(error);
         }
-        SimdJsonReader reader = RootReader(utf8Json);
+        SimdJsonReader reader = RootReader(SkipByteOrderMark(utf8Json));
         reader.Read();
         if (!T.TryReadJson(ref reader, out T? value))
         {
@@ -46,14 +45,13 @@ public sealed partial class SimdJsonParser
     public SimdJsonError TryDeserialize<T>(ReadOnlySpan<byte> utf8Json, out T? value)
         where T : ISimdJsonSerializable<T>
     {
-        utf8Json = SkipByteOrderMark(utf8Json);
         SimdJsonError error = TryParseCore<KeepNumberOffsets>(utf8Json, out _);
         if (error != SimdJsonError.None)
         {
             value = default;
             return error;
         }
-        SimdJsonReader reader = RootReader(utf8Json);
+        SimdJsonReader reader = RootReader(SkipByteOrderMark(utf8Json));
         reader.Read();
         if (T.TryReadJson(ref reader, out value))
         {
@@ -68,7 +66,7 @@ public sealed partial class SimdJsonParser
     public T?[]? DeserializeArray<T>(ReadOnlySpan<byte> utf8Json)
         where T : ISimdJsonSerializable<T>
     {
-        SimdJsonReader reader = ParseForRead(ref utf8Json);
+        SimdJsonReader reader = ParseForRead(utf8Json);
         if (!TryReadArray(ref reader, out T?[]? array))
         {
             throw reader.CreateException();
@@ -81,12 +79,12 @@ public sealed partial class SimdJsonParser
     public List<T?>? DeserializeList<T>(ReadOnlySpan<byte> utf8Json)
         where T : ISimdJsonSerializable<T>
     {
-        SimdJsonReader reader = ParseForRead(ref utf8Json);
-        if (!TryReadArray(ref reader, out T?[]? array))
+        SimdJsonReader reader = ParseForRead(utf8Json);
+        if (!TryReadList(ref reader, out List<T?>? list))
         {
             throw reader.CreateException();
         }
-        return array is null ? null : new List<T?>(array);
+        return list;
     }
 
     /// <summary>
@@ -121,15 +119,14 @@ public sealed partial class SimdJsonParser
         => utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF ? utf8Json.Slice(3) : utf8Json;
 
     /// <summary>Parses with number offsets (throws on invalid JSON) and returns a reader on the root's first token.</summary>
-    private SimdJsonReader ParseForRead(ref ReadOnlySpan<byte> utf8Json)
+    private SimdJsonReader ParseForRead(ReadOnlySpan<byte> utf8Json)
     {
-        utf8Json = SkipByteOrderMark(utf8Json);
         SimdJsonError error = TryParseCore<KeepNumberOffsets>(utf8Json, out _);
         if (error != SimdJsonError.None)
         {
             ThrowParseError(error);
         }
-        SimdJsonReader reader = RootReader(utf8Json);
+        SimdJsonReader reader = RootReader(SkipByteOrderMark(utf8Json));
         reader.Read();
         return reader;
     }
@@ -166,6 +163,35 @@ public sealed partial class SimdJsonParser
             i++;
         }
         value = array;
+        return true;
+    }
+
+    /// <summary>Reads a list of <typeparamref name="T"/>, or <c>null</c>, from the reader's current token (no array copied).</summary>
+    internal static bool TryReadList<T>(ref SimdJsonReader reader, out List<T?>? value)
+        where T : ISimdJsonSerializable<T>
+    {
+        if (reader.TokenType != SimdJsonTokenType.StartArray)
+        {
+            value = null;
+            return reader.TokenType == SimdJsonTokenType.Null || reader.Fail(SimdJsonValueKind.Array, "List<" + typeof(T).Name + ">");
+        }
+        int count = reader.GetArrayLength();
+        var list = new List<T?>(count);
+        while (reader.Read() && reader.TokenType != SimdJsonTokenType.EndArray)
+        {
+            if (list.Count == count)
+            {
+                value = null;
+                return reader.Fail(SimdJsonError.InvalidValue, typeof(T).Name + " (its TryReadJson returned before the end of its value)");
+            }
+            if (!T.TryReadJson(ref reader, out T? item))
+            {
+                value = null;
+                return false;
+            }
+            list.Add(item);
+        }
+        value = list;
         return true;
     }
 }

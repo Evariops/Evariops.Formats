@@ -117,9 +117,17 @@ public sealed class SimdJsonSerializer
 
     /// <summary>Writes <paramref name="values"/> as a JSON array, or <c>null</c>.</summary>
     /// <returns>The UTF-8 JSON, valid until the next call on this serializer.</returns>
+    /// <remarks>
+    /// An array or a <see cref="List{T}"/> is written by index, without allocation; another sequence allocates the
+    /// enumerator it gives.
+    /// </remarks>
     public ReadOnlySpan<byte> Serialize<T>(IEnumerable<T>? values)
         where T : ISimdJsonSerializable<T>
     {
+        if (values is T[] array)
+        {
+            return Serialize(new ReadOnlySpan<T>(array));
+        }
         var writer = new SimdJsonWriter(this, Buffer(), _maxDepth, EscapeHtml);
         if (values is null)
         {
@@ -127,6 +135,19 @@ public sealed class SimdJsonSerializer
             return writer.Written;
         }
         writer.WriteStartArray();
+        if (values is List<T> list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (i != 0)
+                {
+                    writer.WriteRaw(","u8);
+                }
+                T.WriteJson(ref writer, list[i]);
+            }
+            writer.WriteEndArray();
+            return writer.Written;
+        }
         bool first = true;
         foreach (T value in values)
         {
