@@ -151,6 +151,13 @@ public sealed partial class SimdJsonParser
         int i = 0;
         while (reader.Read() && reader.TokenType != SimdJsonTokenType.EndArray)
         {
+            if (i == array.Length)
+            {
+                // More values than the array has: an implementation of the interface returned before the end of its
+                // value (the contract: on success, on its last token).
+                value = null;
+                return reader.Fail(SimdJsonError.InvalidValue, typeof(T).Name + " (its TryReadJson returned before the end of its value)");
+            }
             if (!T.TryReadJson(ref reader, out array[i]))
             {
                 value = null;

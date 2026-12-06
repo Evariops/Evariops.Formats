@@ -564,6 +564,12 @@ internal sealed class Emitter
                 Line("int i = 0;");
                 Line($"while (reader.Read() && reader.TokenType != {Token}.EndArray)");
                 Open();
+                if (shape.Element!.Kind == ShapeKind.Object && !shape.Element.DirectCall)
+                {
+                    // An implementation written by hand that returns before the end of its value would leave more values
+                    // than the array has: an error rather than an IndexOutOfRangeException.
+                    Line($"if (i == array.Length) return reader.Fail({Error}.InvalidValue, {Literal(shape.Element.DisplayName + " (its TryReadJson returned before the end of its value)")});");
+                }
                 EmitReadValue(shape.Element!, "v");
                 Line("array[i++] = v;");
                 Close();

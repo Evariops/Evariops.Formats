@@ -12,7 +12,7 @@ namespace SimdJson;
 /// <para>
 /// <see cref="Serialize{T}(T)"/> returns a span over that buffer, valid until the next call on this serializer. A
 /// serializer is not thread-safe: use one per thread, or the static methods (<see cref="SerializeToUtf8Bytes{T}"/>,
-/// <see cref="SerializeToString{T}"/>, <see cref="Deserialize{T}"/>), which keep one serializer and one parser per thread.
+/// <see cref="SerializeToString{T}"/>, <see cref="Deserialize{T}"/>, <see cref="TryDeserialize{T}"/>), which keep one serializer and one parser per thread.
 /// </para>
 /// <para>
 /// Strings are escaped minimally (see <see cref="SimdJsonWriter"/>): non-ASCII text is written as UTF-8, where
@@ -57,6 +57,12 @@ public sealed class SimdJsonSerializer
     /// <summary>Maximum nesting depth of the output.</summary>
     public int MaxDepth => _maxDepth;
 
+    /// <summary>
+    /// Also escapes the characters that matter when the JSON is embedded in HTML or in a script (see
+    /// <see cref="SimdJsonWriter.EscapeHtml"/>): off by default, as the static methods write.
+    /// </summary>
+    public bool EscapeHtml { get; init; }
+
     /// <summary>Pre-allocates the output buffer for outputs up to <paramref name="bytes"/>, so that writing them never allocates.</summary>
     public void EnsureCapacity(int bytes)
     {
@@ -74,7 +80,7 @@ public sealed class SimdJsonSerializer
     public ReadOnlySpan<byte> Serialize<T>(T? value)
         where T : ISimdJsonSerializable<T>
     {
-        var writer = new SimdJsonWriter(this, Buffer(), _maxDepth);
+        var writer = new SimdJsonWriter(this, Buffer(), _maxDepth, EscapeHtml);
         T.WriteJson(ref writer, value);
         return writer.Written;
     }
@@ -85,7 +91,7 @@ public sealed class SimdJsonSerializer
     public void Serialize<T>(T? value, IBufferWriter<byte> output)
         where T : ISimdJsonSerializable<T>
     {
-        var writer = new SimdJsonWriter(output, _maxDepth);
+        var writer = new SimdJsonWriter(output, _maxDepth) { EscapeHtml = EscapeHtml };
         T.WriteJson(ref writer, value);
         writer.Flush();
     }
@@ -95,7 +101,7 @@ public sealed class SimdJsonSerializer
     public ReadOnlySpan<byte> Serialize<T>(ReadOnlySpan<T> values)
         where T : ISimdJsonSerializable<T>
     {
-        var writer = new SimdJsonWriter(this, Buffer(), _maxDepth);
+        var writer = new SimdJsonWriter(this, Buffer(), _maxDepth, EscapeHtml);
         writer.WriteStartArray();
         for (int i = 0; i < values.Length; i++)
         {
@@ -114,7 +120,7 @@ public sealed class SimdJsonSerializer
     public ReadOnlySpan<byte> Serialize<T>(IEnumerable<T>? values)
         where T : ISimdJsonSerializable<T>
     {
-        var writer = new SimdJsonWriter(this, Buffer(), _maxDepth);
+        var writer = new SimdJsonWriter(this, Buffer(), _maxDepth, EscapeHtml);
         if (values is null)
         {
             writer.WriteNull();
@@ -169,28 +175,70 @@ public sealed class SimdJsonSerializer
 
     /// <summary>Reads a value of type <typeparamref name="T"/> from UTF-8 JSON (see <see cref="SimdJsonParser.Deserialize{T}"/>).</summary>
     /// <exception cref="SimdJsonException">The input is not valid JSON, or does not fit <typeparamref name="T"/> (<see cref="SimdJsonException.Path"/> says where).</exception>
+    /// <remarks>
+    /// With the defaults of a new parser (64 levels at most, <see cref="SimdJsonParser.DeserializeMaxDepth"/>): for other
+    /// settings, use a <see cref="SimdJsonParser"/>.
+    /// </remarks>
     public static T? Deserialize<T>(ReadOnlySpan<byte> utf8Json)
         where T : ISimdJsonSerializable<T>
     {
-        // Taken out of the slot while in use: a read that calls this method again (from a setter) gets its own parser.
-        SimdJsonParser parser = t_parser ?? new SimdJsonParser();
-        t_parser = null;
+        SimdJsonParser parser = RentParser();
         try
         {
             return parser.Deserialize<T>(utf8Json);
         }
         finally
         {
-            // Kept by the thread only if what it holds is small: its buffers grow to about 13 bytes per input byte
-            // (structural index, tape, strings), and each thread of a server would otherwise keep its largest input's.
-            if (parser.RetainedBytes <= KeptParserBytes)
-            {
-                t_parser = parser;
-            }
+            ReturnParser(parser);
+        }
+    }
+
+    /// <summary>
+    /// Reads a value of type <typeparamref name="T"/> from UTF-8 JSON without throwing (see
+    /// <see cref="SimdJsonParser.TryDeserialize{T}"/>): invalid JSON and JSON that does not fit the type are both reported
+    /// by the error code.
+    /// </summary>
+    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="value">The value on success, <c>default</c> otherwise.</param>
+    /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
+    public static SimdJsonError TryDeserialize<T>(ReadOnlySpan<byte> utf8Json, out T? value)
+        where T : ISimdJsonSerializable<T>
+    {
+        SimdJsonParser parser = RentParser();
+        try
+        {
+            return parser.TryDeserialize(utf8Json, out value);
+        }
+        finally
+        {
+            ReturnParser(parser);
         }
     }
 
     // ------------------------------------------------------------------ internals
+
+    /// <summary>
+    /// The parser of the current thread, taken out of its slot while in use: a read that calls the static methods again
+    /// (from a setter) gets its own parser.
+    /// </summary>
+    private static SimdJsonParser RentParser()
+    {
+        SimdJsonParser parser = t_parser ?? new SimdJsonParser();
+        t_parser = null;
+        return parser;
+    }
+
+    /// <summary>
+    /// Keeps the parser for the thread only if what it holds is small: its buffers grow to about 13 bytes per input byte
+    /// (structural index, tape, strings), and each thread of a server would otherwise keep its largest input's.
+    /// </summary>
+    private static void ReturnParser(SimdJsonParser parser)
+    {
+        if (parser.RetainedBytes <= KeptParserBytes)
+        {
+            t_parser = parser;
+        }
+    }
 
     /// <summary>The size of the output buffer (tests).</summary>
     internal int BufferCapacity => _buffer.Length;

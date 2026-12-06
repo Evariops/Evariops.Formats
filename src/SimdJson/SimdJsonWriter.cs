@@ -25,7 +25,8 @@ namespace SimdJson;
 /// Strings are escaped minimally: <c>"</c>, <c>\</c> and the control characters below U+0020 (as <c>\n</c>, <c>\t</c>...
 /// or <c>\u00XX</c>). Everything else, non-ASCII text included, is written as UTF-8. This differs from the default of
 /// System.Text.Json, which also escapes non-ASCII and HTML-sensitive characters: the output is smaller and parses to
-/// the same values.
+/// the same values. <see cref="EscapeHtml"/> also escapes the characters that matter when the JSON is embedded in HTML or
+/// in a script.
 /// </para>
 /// <para>
 /// A writer created on an <see cref="IBufferWriter{T}"/> writes into the spans it gets from it, and commits them as it
@@ -46,6 +47,7 @@ public ref struct SimdJsonWriter
     private readonly int _maxDepth;
     private readonly int _checkDepth; // the smaller of _maxDepth and StackCheckDepth: one comparison per opening
     private int _depth;
+    private readonly bool _escapeHtml;
 
     /// <summary>Creates a writer that writes into <paramref name="output"/>.</summary>
     /// <param name="output">Where the JSON goes. Call <see cref="Flush"/> at the end.</param>
@@ -60,12 +62,25 @@ public ref struct SimdJsonWriter
     }
 
     /// <summary>A writer into the buffer of a <see cref="SimdJsonSerializer"/>, which grows it on demand.</summary>
-    internal SimdJsonWriter(SimdJsonSerializer owner, byte[] buffer, int maxDepth)
+    internal SimdJsonWriter(SimdJsonSerializer owner, byte[] buffer, int maxDepth, bool escapeHtml)
     {
         _owner = owner;
         _maxDepth = maxDepth;
         _checkDepth = Math.Min(maxDepth, StackCheckDepth);
         _buffer = buffer;
+        _escapeHtml = escapeHtml;
+    }
+
+    /// <summary>
+    /// Also escapes, in strings and property names, the characters that matter when the JSON is embedded in HTML or in a
+    /// script: <c>&lt;</c>, <c>&gt;</c>, <c>&amp;</c>, <c>'</c>, U+2028 and U+2029 (as <c>\u003C</c>, <c>\u2028</c>...), so that
+    /// a string holding <c>&lt;/script&gt;</c> cannot end a script element. Off by default; non-ASCII text stays UTF-8
+    /// either way (System.Text.Json's default encoder escapes it too).
+    /// </summary>
+    public bool EscapeHtml
+    {
+        readonly get => _escapeHtml;
+        init => _escapeHtml = value;
     }
 
     /// <summary>Bytes written and not committed yet: the whole output for a serializer's writer.</summary>
@@ -286,7 +301,7 @@ public ref struct SimdJsonWriter
         WriteByte((byte)'"');
         while (!value.IsEmpty)
         {
-            int special = value.IndexOfAny(Escaping.Utf16);
+            int special = _escapeHtml ? value.IndexOfAny(Escaping.Utf16Html) : value.IndexOfAny(Escaping.Utf16);
             if (special < 0)
             {
                 WriteUtf16(value);
@@ -401,14 +416,30 @@ public ref struct SimdJsonWriter
         WriteByte((byte)'"');
         while (true)
         {
-            int special = value.IndexOfAny(Escaping.Utf8);
+            int special = _escapeHtml ? value.IndexOfAny(Escaping.Utf8Html) : value.IndexOfAny(Escaping.Utf8);
             if (special < 0)
             {
                 WriteRaw(value);
                 break;
             }
             WriteRaw(value.Slice(0, special));
-            WriteEscape((char)value[special]);
+            byte b = value[special];
+            if (b == 0xE2)
+            {
+                // EscapeHtml only: U+2028 and U+2029 (E2 80 A8, E2 80 A9) are escaped, the other characters copied.
+                if (value.Length > special + 2 && value[special + 1] == 0x80 && value[special + 2] is 0xA8 or 0xA9)
+                {
+                    WriteEscape(value[special + 2] == 0xA8 ? '\u2028' : '\u2029');
+                    value = value.Slice(special + 3);
+                }
+                else
+                {
+                    WriteByte(b);
+                    value = value.Slice(special + 1);
+                }
+                continue;
+            }
+            WriteEscape((char)b);
             value = value.Slice(special + 1);
         }
         WriteByte((byte)'"');
@@ -464,11 +495,12 @@ public ref struct SimdJsonWriter
             _position += 2;
             return;
         }
-        // Control characters: \u00XX, uppercase hex as System.Text.Json writes it.
+        // Control characters (and with EscapeHtml: <, >, &, ', U+2028, U+2029): \uXXXX, uppercase hex as
+        // System.Text.Json writes it.
         span[1] = (byte)'u';
-        span[2] = (byte)'0';
-        span[3] = (byte)'0';
-        span[4] = "0123456789ABCDEF"u8[c >> 4];
+        span[2] = "0123456789ABCDEF"u8[c >> 12];
+        span[3] = "0123456789ABCDEF"u8[(c >> 8) & 0xF];
+        span[4] = "0123456789ABCDEF"u8[(c >> 4) & 0xF];
         span[5] = "0123456789ABCDEF"u8[c & 0xF];
         _position += 6;
     }

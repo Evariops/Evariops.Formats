@@ -83,12 +83,19 @@ if (error != SimdJsonError.None)
 | `SimdJsonProperty` | `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator` / `SimdJsonObjectEnumerator` | Struct enumerators (`foreach` without allocation), LINQ-compatible through `IEnumerable<T>`. |
 | `SimdJsonReader` | Forward-only `ref struct` reader: `Read`, `TokenType` (`SimdJsonTokenType`), `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, `GetDouble`, `Get/TryGet{Int64, UInt64, Boolean}`, `NumberType`, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for typed reads, `TryGet` for every supported type (`Int32`, `Single`, `Decimal`, `DateTime`, `Guid`, `TimeSpan`, Base64...) and `Fail`. |
-| `SimdJsonSerializer` | Typed writes into a buffer it owns and reuses: `Serialize<T>(T)` (returns a span), `Serialize<T>(T, IBufferWriter<byte>)`, root arrays (`ReadOnlySpan<T>`, `IEnumerable<T>`), `EnsureCapacity`, `MaxDepth` (64 by default); static methods with one instance per thread: `Deserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
-| `SimdJsonWriter` | Minified UTF-8 `ref struct` writer: `WriteStartObject`... `WritePropertyName`, `WriteString` (string, UTF-8, dates, `Guid`...), `WriteNumber`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`. |
+| `SimdJsonSerializer` | Typed writes into a buffer it owns and reuses: `Serialize<T>(T)` (returns a span), `Serialize<T>(T, IBufferWriter<byte>)`, root arrays (`ReadOnlySpan<T>`, `IEnumerable<T>`), `EnsureCapacity`, `MaxDepth` (64 by default), `EscapeHtml`; static methods with one instance per thread and the default settings: `Deserialize<T>`, `TryDeserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
+| `SimdJsonWriter` | Minified UTF-8 `ref struct` writer: `WriteStartObject`... `WritePropertyName`, `WriteString` (string, UTF-8, dates, `Guid`...), `WriteNumber`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`, `EscapeHtml`. |
 | `SimdJsonSerializableAttribute` / `ISimdJsonSerializable<TSelf>` | The attribute that asks the source generator for an implementation of the interface (static `TryReadJson` and `WriteJson`), which can also be written by hand. The generated implementation is explicit: it adds nothing to the public surface of the type, and calls internal methods that other generated types call directly. |
 | `SimdJsonError` / `SimdJsonException` | Error code returned by `TryParse`, `TryMoveNext` and `TryDeserialize`; exception thrown by `Parse`, `MoveNext`, `Deserialize` and `Serialize`, which carries the code in `Error`, and for typed reads the JSON path of the value at fault in `Path`. |
 
 Everything else is internal. The public API is listed in `src/SimdJson/PublicAPI.*.txt`, and the build fails when it changes without them.
+
+Conventions of the API:
+
+- `TryParse` and `TryDeserialize` return the error code, `SimdJsonError.None` on success, as the `OperationStatus` methods of .NET do: the code says why, without an exception. `TryMoveNext` returns false at the end of a stream as on an error, and its code tells them apart.
+- `SimdJsonSerializer.Serialize<T>(T)` returns a span over the serializer's own buffer, valid until its next call: copy it to keep it, or use `SerializeToUtf8Bytes`, or write into an `IBufferWriter<byte>`.
+- The static methods of `SimdJsonSerializer` use the default settings; a `SimdJsonParser` or a `SimdJsonSerializer` of your own has the others (depth, HTML escaping).
+- There is no `Stream` or `async` API: a document is parsed whole (the SIMD passes need all of it), so read it into memory first.
 
 Parsing and reading allocate nothing, except the methods that return a `string` (`GetString`, `Name`, `ToJsonString`, `ToString`) and typed reads, which allocate the objects they return. Typed writes into a reused buffer allocate nothing.
 
@@ -162,7 +169,7 @@ Depth: typed reads and writes stop at 64 levels of nesting by default, as in Sys
 
 Differences, all deliberate:
 
-- **Escaping**: strings are escaped minimally (`"`, `\`, controls), and non-ASCII text is written as UTF-8. System.Text.Json's default also escapes non-ASCII and HTML-sensitive characters; with `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` it writes the same bytes as SimdJson, except for the few characters that encoder still escapes (U+007F to U+009F, U+2028, U+2029, characters outside the BMP...).
+- **Escaping**: strings are escaped minimally (`"`, `\`, controls), and non-ASCII text is written as UTF-8. System.Text.Json's default also escapes non-ASCII and HTML-sensitive characters; with `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` it writes the same bytes as SimdJson, except for the few characters that encoder still escapes (U+007F to U+009F, U+2028, U+2029, characters outside the BMP...). **Security**: JSON embedded in an HTML page or in a `<script>` element must not let a string end it. Set `EscapeHtml` on the serializer or the writer: it also escapes `<`, `>`, `&`, `'`, U+2028 and U+2029, as six-character escapes like System.Text.Json's, in strings, dictionary keys and the strings of elements. Property names and enum names come from the code and are written as declared.
 - **Strict input**: the JSON is validated as by `Parse`: no comments or trailing commas, numbers beyond the range of `double` (`1e400`) and lone surrogates (`\uD800`) are rejected.
 
 ### Errors

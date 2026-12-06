@@ -233,3 +233,8 @@ static SimdJson.SimdJsonSerializer.SerializeToUtf8Bytes<T>(T? value) -> byte[]!
 const SimdJson.SimdJsonSerializer.DefaultMaxDepth = 64 -> int
 SimdJson.SimdJsonParser.DeserializeMaxDepth.get -> int
 SimdJson.SimdJsonParser.DeserializeMaxDepth.init -> void
+SimdJson.SimdJsonSerializer.EscapeHtml.get -> bool
+SimdJson.SimdJsonSerializer.EscapeHtml.init -> void
+SimdJson.SimdJsonWriter.EscapeHtml.get -> bool
+SimdJson.SimdJsonWriter.EscapeHtml.init -> void
+static SimdJson.SimdJsonSerializer.TryDeserialize<T>(System.ReadOnlySpan<byte> utf8Json, out T? value) -> SimdJson.SimdJsonError
