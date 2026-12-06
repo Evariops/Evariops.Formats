@@ -276,10 +276,12 @@ public ref struct SimdJsonWriter
     /// <remarks>A lone surrogate, which UTF-8 cannot encode, is written as U+FFFD, as System.Text.Json writes it.</remarks>
     public void WriteString(scoped ReadOnlySpan<char> value)
     {
-        // The common case in one reservation: transcoding takes at most 3 bytes per UTF-16 unit, plus the quotes.
-        if ((long)value.Length * 3 + 2 > _buffer.Length - _position && value.Length <= 1 << 24)
+        // The exact size of an ASCII string without escapes, with its quotes; other text grows the buffer as it is
+        // transcoded (WriteUtf16). Reserving the worst case (3 bytes per UTF-16 unit) would ask a bounded output for
+        // three times the room, and leave a reused buffer three times too large.
+        if ((long)value.Length + 2 > _buffer.Length - _position && value.Length <= 1 << 24)
         {
-            Grow(value.Length * 3 + 2);
+            Grow(value.Length + 2);
         }
         WriteByte((byte)'"');
         while (!value.IsEmpty)
@@ -444,9 +446,10 @@ public ref struct SimdJsonWriter
             {
                 return;
             }
-            // Destination too small (only for strings beyond the first reservation): make room for the next part.
+            // Destination too small (text beyond ASCII, or a string beyond the first reservation): room for the rest if
+            // it is ASCII, at most 1 MiB at a time, and for one more character at least.
             text = text.Slice(read);
-            Grow((int)Math.Min((long)text.Length * 3, 1 << 20) + 4);
+            Grow((int)Math.Min(text.Length, 1 << 20) + 4);
         }
     }
 

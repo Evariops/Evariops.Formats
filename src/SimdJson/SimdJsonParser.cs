@@ -131,6 +131,9 @@ public sealed partial class SimdJsonParser
         where TOffsets : struct, INumberOffsets
         => TOffsets.Keep ? _deserializeMaxDepth : _maxDepth;
 
+    /// <summary>The bytes the parser's buffers hold (structural index, scratch, tape, strings).</summary>
+    internal long RetainedBytes => _structurals.Length * 4L + _scratch.Length + _document.Tape.Length * 8L + _document.Strings.Length;
+
     /// <summary>The tape and string buffers of the last parse (tests).</summary>
     internal SimdJsonDocument Document => _document;
 

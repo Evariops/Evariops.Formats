@@ -23,7 +23,7 @@ public sealed class SimdJsonSerializer
 {
     private const int InitialBuffer = 4096;
     private const int KeptBuffer = 1 << 20;      // what the static methods keep per thread
-    private const int KeptParserInput = 1 << 20; // the largest input after which the static methods keep the parser
+    private const long KeptParserBytes = 2 << 20; // the most a parser may hold for the static methods to keep it
 
     [ThreadStatic]
     private static SimdJsonSerializer? t_serializer;
@@ -181,7 +181,9 @@ public sealed class SimdJsonSerializer
         }
         finally
         {
-            if (utf8Json.Length <= KeptParserInput)
+            // Kept by the thread only if what it holds is small: its buffers grow to about 13 bytes per input byte
+            // (structural index, tape, strings), and each thread of a server would otherwise keep its largest input's.
+            if (parser.RetainedBytes <= KeptParserBytes)
             {
                 t_parser = parser;
             }
@@ -189,6 +191,12 @@ public sealed class SimdJsonSerializer
     }
 
     // ------------------------------------------------------------------ internals
+
+    /// <summary>The size of the output buffer (tests).</summary>
+    internal int BufferCapacity => _buffer.Length;
+
+    /// <summary>The bytes held by the parser the current thread keeps for <see cref="Deserialize{T}"/>, 0 if none (tests).</summary>
+    internal static long ThreadParserBytes => t_parser?.RetainedBytes ?? 0;
 
     private byte[] Buffer()
     {
