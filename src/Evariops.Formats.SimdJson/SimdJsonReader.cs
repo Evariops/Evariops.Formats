@@ -9,43 +9,6 @@ using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson;
 
-/// <summary>The kind of token a <see cref="SimdJsonReader"/> is positioned on.</summary>
-public enum SimdJsonTokenType : byte
-{
-    /// <summary>No token: before the first <see cref="SimdJsonReader.Read"/> or after the last one.</summary>
-    None,
-
-    /// <summary>The start of an object.</summary>
-    StartObject,
-
-    /// <summary>The end of an object.</summary>
-    EndObject,
-
-    /// <summary>The start of an array.</summary>
-    StartArray,
-
-    /// <summary>The end of an array.</summary>
-    EndArray,
-
-    /// <summary>A property name; the next token is its value.</summary>
-    PropertyName,
-
-    /// <summary>A string value.</summary>
-    String,
-
-    /// <summary>A number.</summary>
-    Number,
-
-    /// <summary>The literal <c>true</c>.</summary>
-    True,
-
-    /// <summary>The literal <c>false</c>.</summary>
-    False,
-
-    /// <summary>The literal <c>null</c>.</summary>
-    Null,
-}
-
 /// <summary>
 /// Forward-only reader over a parsed value: one token per <see cref="Read"/>, in document order, without
 /// allocation and without recursion. It is the fastest way to visit every value of a document, and what the code

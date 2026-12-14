@@ -44,6 +44,43 @@ public enum SimdJsonNumberType : byte
     Double,
 }
 
+/// <summary>The kind of token a <see cref="SimdJsonReader"/> is positioned on.</summary>
+public enum SimdJsonTokenType : byte
+{
+    /// <summary>No token: before the first <see cref="SimdJsonReader.Read"/> or after the last one.</summary>
+    None,
+
+    /// <summary>The start of an object.</summary>
+    StartObject,
+
+    /// <summary>The end of an object.</summary>
+    EndObject,
+
+    /// <summary>The start of an array.</summary>
+    StartArray,
+
+    /// <summary>The end of an array.</summary>
+    EndArray,
+
+    /// <summary>A property name; the next token is its value.</summary>
+    PropertyName,
+
+    /// <summary>A string value.</summary>
+    String,
+
+    /// <summary>A number.</summary>
+    Number,
+
+    /// <summary>The literal <c>true</c>.</summary>
+    True,
+
+    /// <summary>The literal <c>false</c>.</summary>
+    False,
+
+    /// <summary>The literal <c>null</c>.</summary>
+    Null,
+}
+
 /// <summary>
 /// The SIMD kernel used for stage 1 (structural indexing and UTF-8 validation). With AVX2 or AVX-512 it also selects the
 /// number batches. Internal: the parser picks the fastest kernel, and the runtime switches (<c>DOTNET_EnableAVX512=0</c>,
