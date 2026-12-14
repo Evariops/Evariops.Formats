@@ -1,0 +1,37 @@
+name: Release Drafter
+
+# Keeps a draft release up to date on every push to main. What publishing it does is described in
+# its configuration, .github/release-drafter.yml.
+#
+# With no published release the drafter resolves to 0.0.1: the version of the first release. Run
+# this workflow by hand with an explicit version to draft another one.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Explicit version for the draft (e.g. 0.1.0); empty resolves it from the merged pull requests'
+        required: false
+        default: ''
+
+# Least privilege by default; the job raises only what it needs.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  draft:
+    name: Update release draft
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # create and update the draft release
+      pull-requests: read # list the merged pull requests for the notes
+    steps:
+      - uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
+        with:
+          # Empty on push events; the action treats '' as unset.
+          version: ${{ inputs.version }}
