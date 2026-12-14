@@ -286,7 +286,7 @@ dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release -f net11.
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
 ```
 
-560 tests per runtime in `Evariops.Formats.SimdJson.Tests`, each run against **every kernel** the machine supports:
+589 tests per runtime in `Evariops.Formats.SimdJson.Tests`, each run against **every kernel** the machine supports:
 
 - JSONTestSuite: every `y_` case is accepted (and matches System.Text.Json), every `n_` case is rejected.
 - Real-world files: the tree matches System.Text.Json (doubles compared bit for bit), and the forward reader returns the same tokens as `Utf8JsonReader`.
@@ -299,7 +299,7 @@ dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c 
 - Typed reads and writes, against System.Text.Json (reflection, the same naming policy): the reference files (twitter, citm_catalog, canada) into typed models on every kernel; 8,000+ numbers into the 11 numeric types (bits for floats, scale for decimals) and corpora of dates, times, `Guid`, Base64, `char`, `Uri` and enum names, where both accept with the same value or both reject; random instances written to the same bytes (relaxed escaping) and read back; 3,000 mutated documents; every model shape and attribute; error codes and paths; cycles; allocation-free struct reads.
 - Double formatting: the same bytes as `double.TryFormat` for every power of 2 and 10 and their neighbours, 2 million random bit patterns, and short decimals, integers and subnormals.
 
-`Evariops.Formats.SimdJson.SourceGeneration.Tests` (66 tests) runs the generator through `CSharpGeneratorDriver`: every diagnostic, generated code that compiles without warnings and without unsafe code, caching of the pipeline steps across unrelated edits, and the naming policies against `JsonNamingPolicy`. `samples/Evariops.Formats.SimdJson.AotSample` checks the generated code under Native AOT (its compilation reports no trimming or AOT warning).
+`Evariops.Formats.SimdJson.SourceGeneration.Tests` (125 tests) runs the generator through `CSharpGeneratorDriver`: every diagnostic, generated code that compiles without warnings and without unsafe code, caching of the pipeline steps across unrelated edits, and the naming policies against `JsonNamingPolicy`. `samples/Evariops.Formats.SimdJson.AotSample` checks the generated code under Native AOT (its compilation reports no trimming or AOT warning).
 
 ## Benchmarks
 
