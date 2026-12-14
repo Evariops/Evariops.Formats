@@ -43,15 +43,15 @@ public class DepthTests
         Assert.Equal(SimdJsonError.None, parser.TryParse(Nested(1000), out _));
 
         // A higher limit, on a thread with the stack for it.
-        var deep = new SimdJsonParser { DeserializeMaxDepth = 1000 };
+        var deep = new SimdJsonParser(deserializeMaxDepth: 1000);
         Assert.Equal(1000, OnThread(16 << 20, () => Depth(deep.Deserialize<WideEmployeeRecord>(Nested(1000)))));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new SimdJsonParser { DeserializeMaxDepth = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SimdJsonParser(deserializeMaxDepth: 0));
     }
 
     [Fact]
     public void Deep_reads_end_with_an_error_when_the_stack_runs_short()
     {
-        var parser = new SimdJsonParser { DeserializeMaxDepth = 1_000_000 };
+        var parser = new SimdJsonParser(deserializeMaxDepth: 1_000_000);
         byte[] json = Nested(20_000);
         Assert.Equal(SimdJsonError.DepthExceeded, OnThread(SmallStack, () => parser.TryDeserialize<WideEmployee>(json, out _)));
         Assert.Equal(SimdJsonError.DepthExceeded, OnThread(SmallStack, () => parser.TryDeserialize<WideEmployeeRecord>(json, out _)));

@@ -237,7 +237,7 @@ public ref struct SimdJsonWriter
     {
         if (!double.IsFinite(value))
         {
-            ThrowNotFinite();
+            ThrowNotFinite(nameof(value));
         }
         if (_buffer.Length - _position < DoubleFormatter.BufferLength)
         {
@@ -275,7 +275,7 @@ public ref struct SimdJsonWriter
     {
         if (!float.IsFinite(value))
         {
-            ThrowNotFinite();
+            ThrowNotFinite(nameof(value));
         }
         if (_buffer.Length - _position < 32)
         {
@@ -346,7 +346,7 @@ public ref struct SimdJsonWriter
     {
         if (!Utf8.IsValid(utf8Value))
         {
-            ThrowInvalidUtf8();
+            ThrowInvalidUtf8(nameof(utf8Value));
         }
         WriteValidUtf8String(utf8Value);
     }
@@ -574,19 +574,25 @@ public ref struct SimdJsonWriter
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private readonly void ThrowDepthExceeded() =>
+    private readonly void ThrowDepthExceeded()
+    {
+        if (_maxDepth == 0)
+        {
+            ThrowNotInitialized(); // a default writer: no output, and no depth allowed
+        }
         throw new SimdJsonException(SimdJsonError.DepthExceeded, null,
             $"The object graph is deeper than the maximum depth of {_maxDepth}, which usually means that it has a cycle.");
+    }
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowNotFinite() =>
-        throw new ArgumentException("NaN and infinities are not valid JSON numbers.", "value");
+    private static void ThrowNotFinite(string paramName) =>
+        throw new ArgumentException("NaN and infinities are not valid JSON numbers.", paramName);
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowInvalidUtf8() =>
-        throw new ArgumentException("The bytes are not valid UTF-8.", "utf8Value");
+    private static void ThrowInvalidUtf8(string paramName) =>
+        throw new ArgumentException("The bytes are not valid UTF-8.", paramName);
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]

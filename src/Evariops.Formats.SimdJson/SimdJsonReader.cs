@@ -106,13 +106,18 @@ public ref struct SimdJsonReader
     public readonly SimdJsonTokenType TokenType => _tokenType;
 
     /// <summary>Advances to the next token.</summary>
-    /// <returns>false when the value has been read entirely.</returns>
+    /// <returns>false when the value has been read entirely, and for a <c>default</c> reader.</returns>
     /// <exception cref="InvalidOperationException">The parser has parsed another document.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Read()
     {
-        if (_doc.Generation != _generation)
+        SimdJsonDocument doc = _doc;
+        if (doc is null || doc.Generation != _generation)
         {
+            if (doc is null)
+            {
+                return false; // a default reader reads nothing
+            }
             ThrowStale();
         }
         int i = _next;

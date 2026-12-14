@@ -192,7 +192,7 @@ public class ApiTests
             deep.Append("{\"Next\":");
         }
         deep.Append("null").Append('}', 500);
-        Node? node = new SimdJsonParser { DeserializeMaxDepth = 500 }.Deserialize<Node>(Encoding.UTF8.GetBytes(deep.ToString()));
+        Node? node = new SimdJsonParser(deserializeMaxDepth: 500).Deserialize<Node>(Encoding.UTF8.GetBytes(deep.ToString()));
         int depth = 0;
         for (; node is not null; node = node.Next)
         {
@@ -235,12 +235,38 @@ public class ApiTests
         Assert.Equal(0, writer.CurrentDepth);
         writer.Flush();
         Assert.Equal("{\"a\\\"b\":\"x\",\"n\":12.5}", Encoding.UTF8.GetString(buffer.WrittenSpan));
-        Assert.Throws<ArgumentException>(() =>
+        Assert.Equal("utf8Value", Assert.Throws<ArgumentException>(() =>
         {
             var w = new SimdJsonWriter(new ArrayBufferWriter<byte>());
             w.WriteString([0xFF]);
-        });
+        }).ParamName);
+        Assert.Equal("value", Assert.Throws<ArgumentException>(() =>
+        {
+            var w = new SimdJsonWriter(new ArrayBufferWriter<byte>());
+            w.WriteNumber(float.NaN);
+        }).ParamName);
     }
+
+    [Fact]
+    public void A_default_writer_says_it_is_not_initialized()
+    {
+        AssertNotInitialized((ref SimdJsonWriter w) => w.WriteStartObject());
+        AssertNotInitialized((ref SimdJsonWriter w) => w.WriteStartArray());
+        AssertNotInitialized((ref SimdJsonWriter w) => w.WriteNull());
+        AssertNotInitialized((ref SimdJsonWriter w) => w.WriteString("x"));
+
+        static void AssertNotInitialized(WriterCall call)
+        {
+            var e = Assert.Throws<InvalidOperationException>(() =>
+            {
+                SimdJsonWriter writer = default;
+                call(ref writer);
+            });
+            Assert.Contains("not initialized", e.Message, StringComparison.Ordinal);
+        }
+    }
+
+    private delegate void WriterCall(ref SimdJsonWriter writer);
 
     [Fact]
     public void Elements_still_write_the_same_json()

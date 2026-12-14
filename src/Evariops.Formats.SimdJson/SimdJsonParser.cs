@@ -48,7 +48,7 @@ public sealed partial class SimdJsonParser
     private readonly bool _numberBatches; // numbers parsed eight at a time after the tape builder
     private readonly bool _avx512Batches; // with NumberBatch (AVX-512 VBMI) rather than NumberBatchAvx2
     private readonly int _maxDepth;
-    private readonly int _deserializeMaxDepth = SimdJsonSerializer.DefaultMaxDepth;
+    private readonly int _deserializeMaxDepth;
     private readonly SimdJsonDocument _document;
 
     private uint[] _structurals = [];
@@ -63,19 +63,24 @@ public sealed partial class SimdJsonParser
     private int _branchFreeInputsLeft;
 
     /// <summary>Creates a parser using the fastest kernel available.</summary>
-    /// <param name="maxDepth">Maximum nesting depth of objects and arrays.</param>
-    public SimdJsonParser(int maxDepth = DefaultMaxDepth)
-        : this(SimdJsonImplementation.Auto, maxDepth)
+    /// <param name="maxDepth">Maximum nesting depth of objects and arrays (<see cref="MaxDepth"/>).</param>
+    /// <param name="deserializeMaxDepth">Maximum nesting depth of typed reads (<see cref="DeserializeMaxDepth"/>).</param>
+    /// <exception cref="ArgumentOutOfRangeException">A depth is less than 1.</exception>
+    public SimdJsonParser(int maxDepth = DefaultMaxDepth, int deserializeMaxDepth = SimdJsonSerializer.DefaultMaxDepth)
+        : this(SimdJsonImplementation.Auto, maxDepth, deserializeMaxDepth)
     {
     }
 
     /// <summary>Creates a parser using a specific stage-1 kernel (tests and benchmarks).</summary>
     /// <param name="implementation">Kernel to use; <see cref="SimdJsonImplementation.Auto"/> picks the fastest.</param>
     /// <param name="maxDepth">Maximum nesting depth of objects and arrays.</param>
+    /// <param name="deserializeMaxDepth">Maximum nesting depth of typed reads.</param>
     /// <exception cref="PlatformNotSupportedException">The CPU does not support the requested kernel.</exception>
-    internal SimdJsonParser(SimdJsonImplementation implementation, int maxDepth = DefaultMaxDepth)
+    internal SimdJsonParser(SimdJsonImplementation implementation, int maxDepth = DefaultMaxDepth,
+        int deserializeMaxDepth = SimdJsonSerializer.DefaultMaxDepth)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(deserializeMaxDepth, 1);
         if (implementation == SimdJsonImplementation.Auto)
         {
             implementation = s_best;
@@ -89,6 +94,7 @@ public sealed partial class SimdJsonParser
         _numberBatches = (implementation is SimdJsonImplementation.Avx512 or SimdJsonImplementation.Avx2) && NumberBatchAvx2.IsSupported;
         _avx512Batches = implementation == SimdJsonImplementation.Avx512 && NumberBatch.IsSupported;
         _maxDepth = maxDepth;
+        _deserializeMaxDepth = deserializeMaxDepth;
         _document = new SimdJsonDocument();
     }
 
@@ -111,16 +117,7 @@ public sealed partial class SimdJsonParser
     /// manager, a reply) calls itself once per level. Past this depth the read fails with
     /// <see cref="SimdJsonError.DepthExceeded"/>, as does a read that would leave too little stack to the thread.
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">The value is less than 1.</exception>
-    public int DeserializeMaxDepth
-    {
-        get => _deserializeMaxDepth;
-        init
-        {
-            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
-            _deserializeMaxDepth = value;
-        }
-    }
+    public int DeserializeMaxDepth => _deserializeMaxDepth;
 
     /// <summary>
     /// The depth limit of a parse: <see cref="DeserializeMaxDepth"/> for typed reads, which are the parses that keep the

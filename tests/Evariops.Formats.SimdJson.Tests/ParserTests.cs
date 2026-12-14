@@ -250,6 +250,46 @@ public class ParserTests
     }
 
     [Fact]
+    public void Foreach_starts_from_the_first_item_whatever_the_enumerator_went_through()
+    {
+        var parser = new SimdJsonParser();
+        SimdJsonElement root = parser.Parse("""{"a":[1,2,3],"b":2,"c":3}"""u8);
+
+        SimdJsonArrayEnumerator items = root["a"u8].EnumerateArray();
+        Assert.True(items.MoveNext());
+        long sum = 0;
+        foreach (SimdJsonElement item in items)
+        {
+            sum += item.GetInt64();
+        }
+        Assert.Equal(6, sum);
+        Assert.Equal(3, items.Count());
+
+        SimdJsonObjectEnumerator properties = root.EnumerateObject();
+        Assert.True(properties.MoveNext());
+        Assert.True(properties.MoveNext());
+        Assert.Equal(["a", "b", "c"], properties.Select(p => p.Name));
+    }
+
+    [Fact]
+    public void Default_enumerators_and_readers_are_empty()
+    {
+        SimdJsonArrayEnumerator array = default;
+        Assert.False(array.MoveNext());
+        SimdJsonObjectEnumerator properties = default;
+        Assert.False(properties.MoveNext());
+        Assert.Empty(default(SimdJsonArrayEnumerator));
+        Assert.Empty(default(SimdJsonObjectEnumerator));
+
+        SimdJsonReader reader = default;
+        Assert.False(reader.Read());
+        Assert.Equal(SimdJsonTokenType.None, reader.TokenType);
+
+        var e = Assert.Throws<InvalidOperationException>(() => default(SimdJsonProperty).Name);
+        Assert.Contains("not initialized", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Number_types_and_conversions()
     {
         var parser = new SimdJsonParser();

@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson;
@@ -36,7 +37,7 @@ public readonly struct SimdJsonProperty
         get
         {
             ReadOnlySpan<byte> name = Utf8Name;
-            return name.IsEmpty ? string.Empty : System.Text.Encoding.UTF8.GetString(name);
+            return name.IsEmpty ? string.Empty : Encoding.UTF8.GetString(name);
         }
     }
 
@@ -68,16 +69,20 @@ public readonly struct SimdJsonProperty
     {
         if (_doc is null || _doc.Generation != _generation)
         {
-            ThrowStale();
+            ThrowStale(_doc);
         }
     }
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowStale() => throw new InvalidOperationException("The property belongs to a document that has been replaced by a newer parse.");
+    private static void ThrowStale(SimdJsonDocument? doc) => throw new InvalidOperationException(doc is null
+        ? "The property is not initialized."
+        : "The property belongs to a document that has been replaced by a newer parse.");
 }
 
-/// <summary>Enumerates the elements of a JSON array. Allocation-free with <c>foreach</c>.</summary>
+/// <summary>
+/// Enumerates the elements of a JSON array. Allocation-free with <c>foreach</c>; a <c>default</c> enumerator is empty.
+/// </summary>
 public struct SimdJsonArrayEnumerator : IEnumerable<SimdJsonElement>, IEnumerator<SimdJsonElement>
 {
     private readonly SimdJsonDocument _doc;
@@ -110,8 +115,13 @@ public struct SimdJsonArrayEnumerator : IEnumerable<SimdJsonElement>, IEnumerato
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MoveNext()
     {
-        if (_doc.Generation != _generation)
+        SimdJsonDocument doc = _doc;
+        if (doc is null || doc.Generation != _generation)
         {
+            if (doc is null)
+            {
+                return false; // a default enumerator is empty
+            }
             ThrowStale();
         }
         int next = _next;
@@ -120,16 +130,21 @@ public struct SimdJsonArrayEnumerator : IEnumerable<SimdJsonElement>, IEnumerato
             return false;
         }
         _current = next;
-        _next = SimdJsonElement.NextIndex(_doc, next);
+        _next = SimdJsonElement.NextIndex(doc, next);
         return true;
     }
 
-    /// <summary>Returns this enumerator (enables <c>foreach</c>).</summary>
-    public readonly SimdJsonArrayEnumerator GetEnumerator() => this;
+    /// <summary>A copy of this enumerator, before the first item (enables <c>foreach</c>).</summary>
+    public readonly SimdJsonArrayEnumerator GetEnumerator()
+    {
+        SimdJsonArrayEnumerator enumerator = this;
+        enumerator.Reset();
+        return enumerator;
+    }
 
-    readonly IEnumerator<SimdJsonElement> IEnumerable<SimdJsonElement>.GetEnumerator() => this;
+    readonly IEnumerator<SimdJsonElement> IEnumerable<SimdJsonElement>.GetEnumerator() => GetEnumerator();
 
-    readonly IEnumerator IEnumerable.GetEnumerator() => this;
+    readonly IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     /// <summary>Restarts the enumeration.</summary>
     public void Reset()
@@ -148,7 +163,9 @@ public struct SimdJsonArrayEnumerator : IEnumerable<SimdJsonElement>, IEnumerato
     private static void ThrowStale() => throw new InvalidOperationException("The array belongs to a document that has been replaced by a newer parse.");
 }
 
-/// <summary>Enumerates the properties of a JSON object. Allocation-free with <c>foreach</c>.</summary>
+/// <summary>
+/// Enumerates the properties of a JSON object. Allocation-free with <c>foreach</c>; a <c>default</c> enumerator is empty.
+/// </summary>
 public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumerator<SimdJsonProperty>
 {
     private readonly SimdJsonDocument _doc;
@@ -181,8 +198,13 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MoveNext()
     {
-        if (_doc.Generation != _generation)
+        SimdJsonDocument doc = _doc;
+        if (doc is null || doc.Generation != _generation)
         {
+            if (doc is null)
+            {
+                return false; // a default enumerator is empty
+            }
             ThrowStale();
         }
         int next = _next;
@@ -191,16 +213,21 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
             return false;
         }
         _current = next;
-        _next = SimdJsonElement.NextIndex(_doc, next + 1);
+        _next = SimdJsonElement.NextIndex(doc, next + 1);
         return true;
     }
 
-    /// <summary>Returns this enumerator (enables <c>foreach</c>).</summary>
-    public readonly SimdJsonObjectEnumerator GetEnumerator() => this;
+    /// <summary>A copy of this enumerator, before the first item (enables <c>foreach</c>).</summary>
+    public readonly SimdJsonObjectEnumerator GetEnumerator()
+    {
+        SimdJsonObjectEnumerator enumerator = this;
+        enumerator.Reset();
+        return enumerator;
+    }
 
-    readonly IEnumerator<SimdJsonProperty> IEnumerable<SimdJsonProperty>.GetEnumerator() => this;
+    readonly IEnumerator<SimdJsonProperty> IEnumerable<SimdJsonProperty>.GetEnumerator() => GetEnumerator();
 
-    readonly IEnumerator IEnumerable.GetEnumerator() => this;
+    readonly IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     /// <summary>Restarts the enumeration.</summary>
     public void Reset()
