@@ -318,3 +318,33 @@ internal sealed partial class InternalType
 {
     public int Value { get; set; }
 }
+
+[SimdJsonSerializable]
+public sealed partial class StringHolder
+{
+    public string? Value { get; set; }
+}
+
+[SimdJsonSerializable]
+public sealed partial class RequiredHolder
+{
+    public WithRequired? X { get; set; }
+}
+
+/// <summary>An implementation written by hand that returns without reading its value.</summary>
+public sealed class ReturnsEarly : ISimdJsonSerializable<ReturnsEarly>
+{
+    public static bool TryReadJson(ref SimdJsonReader reader, out ReturnsEarly? value)
+    {
+        value = new ReturnsEarly();
+        return true;
+    }
+
+    public static void WriteJson(ref SimdJsonWriter writer, ReturnsEarly? value) => writer.WriteNull();
+}
+
+[SimdJsonSerializable]
+public sealed partial class HoldsReturnsEarly
+{
+    public ReturnsEarly[]? Items { get; set; }
+}

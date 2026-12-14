@@ -244,6 +244,12 @@ public class ParserTests
         }
         Assert.Equal(["a", "c"], names);
 
+        SimdJsonObjectEnumerator properties = root["c"u8].EnumerateObject();
+        Assert.True(properties.MoveNext());
+        (ReadOnlySpan<byte> name, SimdJsonElement value) = properties.Current;
+        Assert.True(name.SequenceEqual("d"u8));
+        Assert.Equal(-1, value.GetInt64());
+
         // LINQ works through the IEnumerable implementation.
         Assert.Equal(3.5, root["a"].EnumerateArray().Take(2).Sum(e => e.GetDouble()));
         Assert.Equal(["d", "e"], root["c"].EnumerateObject().Select(p => p.Name));

@@ -67,13 +67,19 @@ public class AllocationTests
 
         foreach (byte[] file in files)
         {
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            SimdJsonElement root = parser.Parse(file);
-            long checksum = Walk(root);
-            checksum += ReadAll(root.CreateReader());
-            _ = root.TryAtPointer("/0"u8, out _);
-            _ = root.ValueKind == SimdJsonValueKind.Object && root.TryGetProperty("statuses", out _);
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            // The least of three rounds: what the code allocates comes back every round, a one-off allocation of the
+            // runtime (a method that the tiered JIT compiles again) does not.
+            long allocated = long.MaxValue, checksum = 0;
+            for (int round = 0; round < 3; round++)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                SimdJsonElement root = parser.Parse(file);
+                checksum = Walk(root);
+                checksum += ReadAll(root.CreateReader());
+                _ = root.TryAtPointer("/0"u8, out _);
+                _ = root.ValueKind == SimdJsonValueKind.Object && root.TryGetProperty("statuses", out _);
+                allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
             Assert.True(allocated == 0, $"{allocated} bytes allocated (checksum {checksum})");
         }
     }

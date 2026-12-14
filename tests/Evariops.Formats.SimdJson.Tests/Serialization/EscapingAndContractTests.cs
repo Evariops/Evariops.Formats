@@ -7,8 +7,8 @@ namespace Evariops.Formats.SimdJson.Tests.Serialization;
 /// <summary>The opt-in escaping of HTML-sensitive characters, the static TryDeserialize, and the interface's contract.</summary>
 public class EscapingAndContractTests
 {
-    private static readonly char LineSeparator = (char)0x2028;
-    private static readonly char ParagraphSeparator = (char)0x2029;
+    private const char LineSeparator = (char)0x2028;
+    private const char ParagraphSeparator = (char)0x2029;
 
     /// <summary>The six-character escape of <paramref name="code"/>, as System.Text.Json writes it.</summary>
     private static string U(int code) => "\\" + "u" + code.ToString("X4", System.Globalization.CultureInfo.InvariantCulture);
@@ -70,7 +70,7 @@ public class EscapingAndContractTests
         Assert.Equal("a", value!.Value);
         Assert.Equal(SimdJsonError.UnexpectedType, SimdJsonSerializer.TryDeserialize("{\"Value\":1}"u8, out value));
         Assert.Null(value);
-        Assert.NotEqual(SimdJsonError.None, SimdJsonSerializer.TryDeserialize("{\"Value\":"u8, out value));
+        Assert.NotEqual(SimdJsonError.None, SimdJsonSerializer.TryDeserialize("{\"Value\":"u8, out StringHolder? _));
         Assert.Equal(SimdJsonError.DepthExceeded, SimdJsonSerializer.TryDeserialize<Node>(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("{\"Next\":", 65)) + "null" + new string('}', 65)), out _));
     }
 
@@ -85,22 +85,4 @@ public class EscapingAndContractTests
 
         Assert.Equal(SimdJsonError.InvalidValue, new SimdJsonParser().TryDeserialize("{\"Items\":[{\"a\":1},{\"b\":2}]}"u8, out HoldsReturnsEarly? _));
     }
-}
-
-/// <summary>An implementation written by hand that returns without reading its value.</summary>
-public sealed class ReturnsEarly : ISimdJsonSerializable<ReturnsEarly>
-{
-    public static bool TryReadJson(ref SimdJsonReader reader, out ReturnsEarly? value)
-    {
-        value = new ReturnsEarly();
-        return true;
-    }
-
-    public static void WriteJson(ref SimdJsonWriter writer, ReturnsEarly? value) => writer.WriteNull();
-}
-
-[SimdJsonSerializable]
-public sealed partial class HoldsReturnsEarly
-{
-    public ReturnsEarly[]? Items { get; set; }
 }

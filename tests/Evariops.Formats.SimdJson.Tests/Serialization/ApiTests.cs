@@ -248,6 +248,21 @@ public class ApiTests
     }
 
     [Fact]
+    public void A_writer_counts_the_bytes_it_has_not_flushed()
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new SimdJsonWriter(buffer);
+        Assert.Equal(0, writer.BytesPending);
+        writer.WriteStartArray();
+        writer.WriteNumber(12);
+        Assert.Equal(3, writer.BytesPending);
+        Assert.Equal(0, buffer.WrittenCount);
+        writer.Flush();
+        Assert.Equal(0, writer.BytesPending);
+        Assert.Equal("[12", Encoding.UTF8.GetString(buffer.WrittenSpan));
+    }
+
+    [Fact]
     public void A_default_writer_says_it_is_not_initialized()
     {
         AssertNotInitialized((ref SimdJsonWriter w) => w.WriteStartObject());
@@ -313,16 +328,4 @@ public class ApiTests
         Assert.DoesNotContain('\n', e.Message);
         Assert.True(e.Path!.Length < 100, e.Path);
     }
-}
-
-[SimdJsonSerializable]
-public sealed partial class StringHolder
-{
-    public string? Value { get; set; }
-}
-
-[SimdJsonSerializable]
-public sealed partial class RequiredHolder
-{
-    public WithRequired? X { get; set; }
 }

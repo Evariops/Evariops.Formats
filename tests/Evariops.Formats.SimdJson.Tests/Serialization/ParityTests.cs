@@ -332,8 +332,11 @@ public class ParityTests
                     actual = JsonSerializer.Serialize(p, Compare);
                 }
             }
-            // SimdJson is stricter on two points, both documented: lone surrogates and numbers beyond the double range.
-            if (expected is not null && actual is null && error is SimdJsonError.InvalidEscape or SimdJsonError.InvalidNumber)
+            // SimdJson is stricter, as documented: it validates the whole document, also the values of properties the type
+            // does not have, which System.Text.Json skips (invalid UTF-8), and it rejects lone surrogates and numbers
+            // beyond the double range anywhere.
+            if (expected is not null && actual is null
+                && error is SimdJsonError.InvalidEscape or SimdJsonError.InvalidNumber or SimdJsonError.InvalidUtf8)
             {
                 continue;
             }
@@ -395,7 +398,7 @@ public class ParityTests
         DateOnly = DateOnly.FromDayNumber(random.Next(DateOnly.MaxValue.DayNumber)),
         TimeOnly = new TimeOnly(random.NextInt64(TimeSpan.TicksPerDay)),
         TimeSpan = new TimeSpan(random.NextInt64(long.MinValue + 1, long.MaxValue)),
-        Guid = Guid.NewGuid(),
+        Guid = RandomGuid(random),
         Uri = random.Next(3) == 0 ? null : new Uri(random.Next(2) == 0 ? "https://example.com/" + random.Next() : "relative/" + random.Next(), UriKind.RelativeOrAbsolute),
         Bytes = random.Next(4) == 0 ? null : [.. Enumerable.Range(0, random.Next(10)).Select(_ => (byte)random.Next(256))],
         Color = (Color)random.Next(-1, 5),
@@ -404,13 +407,20 @@ public class ParityTests
         ColorName = (Color)random.Next(0, 4),
     };
 
+    private static Guid RandomGuid(Random random)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        random.NextBytes(bytes);
+        return new Guid(bytes);
+    }
+
     private static Nullables RandomNullables(Random random, bool safeText) => new()
     {
         Int32 = random.Next(2) == 0 ? null : random.Next(),
         Double = random.Next(2) == 0 ? null : random.NextDouble() * 1e10,
         Decimal = random.Next(2) == 0 ? null : (decimal)random.Next() / 100,
         DateTime = random.Next(2) == 0 ? null : new DateTime(random.NextInt64(DateTime.MaxValue.Ticks), DateTimeKind.Utc),
-        Guid = random.Next(2) == 0 ? null : Guid.NewGuid(),
+        Guid = random.Next(2) == 0 ? null : RandomGuid(random),
         Color = random.Next(2) == 0 ? null : (Color)random.Next(3),
         Shade = random.Next(2) == 0 ? null : (Shade)random.Next(1, 4),
         Point = random.Next(2) == 0 ? null : new Point { X = random.NextDouble(), Y = -random.NextDouble(), Z = random.Next() },

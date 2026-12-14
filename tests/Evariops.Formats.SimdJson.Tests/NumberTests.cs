@@ -122,7 +122,7 @@ public class NumberTests
             {
                 sb.Append('e').Append(rng.Next(-340, 300));
             }
-            else if (sb.ToString().Contains('.', StringComparison.Ordinal) is false)
+            else if (!sb.ToString().Contains('.', StringComparison.Ordinal))
             {
                 sb.Append(".0");
             }

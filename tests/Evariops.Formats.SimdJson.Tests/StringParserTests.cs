@@ -176,25 +176,7 @@ public class StringParserTests
     [Fact]
     public void All_vector_widths_unescape_like_System_Text_Json()
     {
-        var variants = new List<(string Name, ParseFn Fn)>
-        {
-            ("inlined", (buf, src, dst, d) => { byte[] array = new byte[dst.Length]; int end = StringParser.Parse(buf, src, array, d); array.CopyTo(dst); return end; }),
-            ("general", StringParser.ParseGeneral),
-            ("128", StringParser.ParseGeneral128),
-        };
-        if (Vector256.IsHardwareAccelerated)
-        {
-            variants.Add(("256", StringParser.ParseGeneral256));
-        }
-        if (Vector512.IsHardwareAccelerated)
-        {
-            variants.Add(("512", StringParser.ParseGeneral512));
-            if (StringParser.UsesEscapeBlocks)
-            {
-                variants.Add(("512 escape blocks", EscapeBlocks));
-            }
-        }
-
+        List<(string Name, ParseFn Fn)> variants = Variants();
         var random = new RandomJson(31);
         var sb = new StringBuilder();
         byte[] output = new byte[4096];
