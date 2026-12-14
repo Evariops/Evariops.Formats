@@ -2,7 +2,20 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+  # A published release runs everything again on its tag (see .github/release-drafter.yml).
+  release:
+    types: [published]
+
+# Least privilege by default.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -12,6 +25,11 @@ jobs:
         # x64 on Windows and Linux; ARM64 runs the AdvSimd kernels, which only CI runs on hardware.
         os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # Bash on every runner (Git Bash on Windows): the steps read the version property the same way.
+    defaults:
+      run:
+        shell: bash
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -19,20 +37,35 @@ jobs:
       # Missing test data fails the run instead of skipping the tests that read it.
       SIMDJSON_REQUIRE_DATA: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-dotnet@v4
+      # The SDK of global.json (11.0) builds both targets; the .NET 10 runtime runs the net10.0 tests.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
             10.0.x
             11.0.x
 
+      # A release v1.2.3 is built as 1.2.3: the assemblies and the package. Any other run leaves the
+      # version unset and packs the SDK's default, a file name and not a claim.
+      - name: Resolve the version
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::$GITHUB_REF_NAME is not a v followed by a SemVer version"
+              exit 1
+            fi
+            echo "VERSION_PROPERTY=-p:Version=$version" >> "$GITHUB_ENV"
+          fi
+
       - name: Fetch the test data
-        shell: bash
         run: tools/fetch-test-data.sh "$SIMDJSON_DATA_DIR"
 
       - name: Build
-        run: dotnet build Evariops.Formats.slnx -c Release -p:ContinuousIntegrationBuild=true
+        run: dotnet build Evariops.Formats.slnx -c Release -p:ContinuousIntegrationBuild=true ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
 
       - name: Test
         run: |
@@ -41,10 +74,11 @@ jobs:
 
       - name: Pack
         if: matrix.os == 'ubuntu-latest'
-        run: dotnet pack src/Evariops.Formats.SimdJson -c Release --no-build -o artifacts
+        run: dotnet pack src/Evariops.Formats.SimdJson -c Release --no-build -o artifacts ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.os == 'ubuntu-latest'
         with:
           name: package
           path: artifacts/
+          if-no-files-found: error
