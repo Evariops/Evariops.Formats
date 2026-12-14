@@ -1,0 +1,283 @@
+# SimdJson: performance
+
+The benchmarks of [Evariops.Formats.SimdJson](../../src/Evariops.Formats.SimdJson/README.md): parsing, typed reads and
+writes, and two loads of newline-delimited JSON, against simdjson, System.Text.Json and their published figures. The
+data they read is described in [testing.md](testing.md#test-and-benchmark-data).
+
+## Typed reads and writes
+
+Against System.Text.Json's source generator (`JsonSerializerContext`), same models, same inputs in memory; AMD Ryzen 9 7950X, .NET 10.0.15, one pinned core, best of three runs of the `deserialize` and `serialize` modes (each the best of 15 rounds of 100 ms):
+
+| Read | System.Text.Json | SimdJson | Speedup | Allocated (STJ / SimdJson) |
+|---|---:|---:|---:|---:|
+| twitter (647 KB, 8 classes) | 0.687 ms | 0.293 ms | 2.3x | 365 / 359 KB |
+| citm_catalog (1.7 MB, dictionaries) | 2.379 ms | 0.562 ms | 4.2x | 1,057 / 902 KB |
+| canada (2.2 MB, `double[][][]`) | 12.699 ms | 2.224 ms | 5.7x | 8,734 / 2,620 KB |
+| 30,000 points of 3 doubles (root array) | 8.086 ms | 2.298 ms | 3.5x | 1,919 / 1,406 KB |
+| 100,000 NDJSON records (D. Lemire's demo) | 44.626 ms | 16.724 ms | 2.7x | 85,100 / 36,818 KB |
+
+| Write | System.Text.Json | SimdJson | Speedup |
+|---|---:|---:|---:|
+| twitter | 0.181 ms | 0.093 ms | 1.9x |
+| citm_catalog | 0.283 ms | 0.154 ms | 1.8x |
+| canada | 8.073 ms | 2.731 ms | 3.0x |
+| 30,000 points | 6.817 ms | 2.938 ms | 2.3x |
+
+System.Text.Json writes with relaxed escaping here (its default escaping is slower still). Both libraries write into a reused buffer and allocate nothing; reading allocates the objects, and less than System.Text.Json. The models are in `tests/Evariops.Formats.SimdJson.Tests/Serialization/ReferenceModels.cs`.
+
+## Running the benchmarks
+
+```
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- quick          # quick throughput (Stopwatch)
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- walk           # parse, parse + walk, parse + reader
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- stage1         # stage 1 only, per kernel
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- phases         # stage 1, tape, number batches
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- ndjson         # small documents (JSONBench lines)
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- deserialize    # typed reads against System.Text.Json
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- serialize      # typed writes against System.Text.Json
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- --filter "*ParseBenchmarks*"   # BenchmarkDotNet
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- --filter "*DeserializeBenchmarks*" "*SerializeBenchmarks*"
+```
+
+The Stopwatch modes pin the process to one logical processor, `SIMDJSON_BENCH_CORE` (default 4: pick one whose SMT sibling is idle), and raise its priority, where the machine has that processor and the system allows it (on Linux, raising the priority takes privileges: the modes say so and go on without).
+
+## Parsing
+
+AMD Ryzen 9 7950X (Zen 4, AVX-512 kernel with VBMI2), Windows 11. Throughput in GB/s (10⁹ bytes per second).
+
+**Against simdjson 4.6.11 (C++, MSVC 19.50)**, best of its icelake and haswell kernels for each file. Both sides
+measured the same way, back to back: 400 ms warm-up, then the best of 15 rounds of 100 ms, pinned to core 4 at high
+priority; .NET 10, one process per file. Parse only (simdjson: DOM parser):
+
+| File | simdjson | SimdJson (.NET 10) | Change |
+|---|---:|---:|---:|
+| twitterescaped | 1.97 | 3.58 | +82% |
+| mesh | 1.06 | 1.86 | +75% |
+| numbers | 1.65 | 2.81 | +70% |
+| marine_ik | 1.40 | 2.16 | +54% |
+| twitter | 3.21 | 4.84 | +51% |
+| canada | 1.46 | 2.20 | +51% |
+| github_events | 3.85 | 5.66 | +47% |
+| citm_catalog | 3.95 | 5.64 | +43% |
+| gsoc-2018 | 5.38 | 6.45 | +20% |
+| update-center | 3.32 | 3.86 | +16% |
+
+- Parse, then read every value (simdjson: DOM + recursive walk; SimdJson: element API): +11% (update-center) to
+  +54% (twitterescaped).
+- Without AVX-512 (`DOTNET_EnableAVX512=0`, against simdjson's haswell kernel): +23% to +42% on the number-heavy
+  files (marine_ik, canada, mesh, numbers), +2% to +47% on the text files except update-center
+  (-2%, within the spread).
+- Spread between runs: about 3%, more on gsoc-2018 and update-center.
+
+**Against System.Text.Json** (BenchmarkDotNet 0.15.8, `--job short`, .NET 10.0.15, quiet machine, measured on the
+first version of the library; the current version is faster, see above):
+
+| File | Size | SimdJson | STJ `JsonDocument` | STJ `Utf8JsonReader` |
+|---|---:|---:|---:|---:|
+| gsoc-2018 | 3.35 MB | **7.12** | 2.09 | 2.17 |
+| citm_catalog | 1.78 MB | **5.51** | 1.00 | 1.22 |
+| github_events | 67 KB | **5.48** | 1.74 | 2.11 |
+| twitter | 647 KB | **4.70** | 1.40 | 1.78 |
+| update-center | 533 KB | **3.85** | 1.35 | 2.22 |
+| twitterescaped | 562 KB | **2.08** | 1.17 | 1.66 |
+| numbers | 150 KB | **1.35** | 0.70 | 0.86 |
+| canada | 2.25 MB | **1.21** | 0.41 | 0.79 |
+| mesh | 724 KB | **1.11** | 0.53 | 0.64 |
+
+**Verifiable version against the first (unsafe) version**, before the number batches and the string work (which
+add +70% to +93% on the number-heavy files and +43% on twitterescaped): both builds loaded in one process and timed in alternating
+10 ms slices (best of 150, one pinned core), so that both see the same machine conditions; one process per file,
+because the JIT profile of the first document parsed shapes the code of stage 2 for all the others (up to 25% apart),
+and BenchmarkDotNet also runs each case in its own process. Parse only:
+
+| File | First version (pointers) | Current (verifiable) | Change, .NET 10 | Change, .NET 11 |
+|---|---:|---:|---:|---:|
+| twitterescaped | 2.01 | 2.45 | +22% | +23% |
+| canada | 1.18 | 1.38 | +17% | +15% |
+| numbers | 1.30 | 1.43 | +10% | +10% |
+| github_events | 5.30 | 5.77 | +9% | +5% |
+| twitter | 4.52 | 4.64 | +3% | +3% |
+| citm_catalog | 5.46 | 5.55 | +2% | +3% |
+| mesh | 1.09 | 1.10 | +1% | +1% |
+| gsoc-2018 | 6.83 | 6.78 | -1% | -1% |
+| marine_ik | 1.17 | 1.07 | -8% | -8% |
+| update-center | 3.93 | 3.71 | -6% to -12% | -10% |
+
+(GB/s columns: .NET 10. Run-to-run spread about 3%, more on update-center.)
+
+- Stage 1 is 20% to 95% faster (VBMI2 `vpcompressb` index extraction). Stage 2 reads two structural indices per
+  range check, decodes runs of escapes without reloading a block, and keeps the number parser's slow paths from
+  holding registers; it still pays for the bounds checks and for having fewer free registers on documents that mix
+  many small objects, strings and numbers (update-center, marine_ik).
+- **Parse, then read every value**, same method: the element API is within -6% to +15% of the first version,
+  and the forward reader is 3% to 35% faster than the first version's element walk (twitter 3.36 GB/s,
+  citm_catalog 3.99, canada 1.15, gsoc-2018 6.02, mesh 0.93, update-center 2.55).
+- **Allocation: 0 bytes** for parsing, walking and reading, on every file.
+- Float-heavy files (canada, mesh, numbers, marine_ik) are bound by decimal-to-double conversion, which is exact
+  (bit for bit with `double.Parse`). One at a time it takes about 10 ns per 17-digit float; eight at a time, these
+  files parse 1.7 to 2 times faster with AVX-512 VBMI (`NumberBatch`), 1.4 to 1.8 times faster with AVX2
+  (`NumberBatchAvx2`).
+
+To reproduce the BenchmarkDotNet table on a quiet machine:
+
+```
+dotnet run -c Release -f net10.0 --project bench/Evariops.Formats.SimdJson.Benchmarks -- --filter "*ParseBenchmarks*" "*ParseAndReadBenchmarks*" --job short
+```
+
+## JSONBench load: one billion documents
+
+[JSONBench](https://github.com/ClickHouse/ClickBench/tree/main/json) loads the Bluesky dataset (newline-delimited JSON
+events, ~480 bytes each, in 1,000 gzip files of one million documents) into each database, then runs five analytical
+queries. A parser runs no queries: `bench/Evariops.Formats.SimdJson.JsonBench` measures the load step only. It reads the first N files,
+decompresses them, splits them into lines and parses every document (strict JSON, UTF-8 validated, root must be an
+object), on every logical processor. It stores nothing: the result is the number of valid documents.
+
+```
+tools/download-bluesky.sh 1000                                     # 1,000 files, 134 GB, into .data/bluesky
+dotnet run -c Release -f net11.0 --project bench/Evariops.Formats.SimdJson.JsonBench -- 1000               # 1 billion documents
+dotnet run -c Release -f net11.0 --project bench/Evariops.Formats.SimdJson.JsonBench -- 1000 --crosscheck  # also validate with System.Text.Json
+```
+
+Each thread claims a file, decompresses it in 4 MiB chunks and parses the complete lines of each chunk while they are in
+its cache. Threads with no file left parse the chunks that the others hand over, so one file or the last files of a
+load still use every core. On .NET 11 the files are decompressed with `GZipDecoder` (span API, 1 MiB reads), 15% to 20%
+faster than `GZipStream`.
+
+AMD Ryzen 9 7950X (16 cores, 32 threads), 64 GB, Samsung 9100 PRO, Windows 11, .NET 11.0.0: wall time of the
+process (runtime start included), median of 3 runs. The published results come from the JSONBench dashboard
+(m6i.8xlarge: 32 vCPUs on 16 Ice Lake cores, 128 GB, gp3 disks; ClickHouse 26.12, 2026-11-30; DataFusion, the fastest
+loader there, 2026-11-25):
+
+| Documents | Loaded | SimdJson | ClickHouse (published) | DataFusion (published) |
+|---|---:|---:|---:|---:|
+| 1 million | 1,000,000 | **0.58 s** | 5.27 s | 2.9 s |
+| 10 million | 9,999,994 | **0.81 s** | 54.4 s | 3.4 s |
+| 100 million | 99,999,968 | **3.96 s** | 540 s | 28.7 s |
+| 1 billion | 999,999,241 | **42.8 s** | 5,868 s | 223 s |
+
+- The comparison is not like for like. The machines differ (a 7950X core is faster than an Ice Lake core; local NVMe
+  against network disks), and the databases do more: ClickHouse builds a sorted, compressed table of 196 GB and syncs
+  it to disk, DataFusion writes zstd Parquet. SimdJson does the parser's share of a load: decompression and full
+  parsing (the tape of every document is built).
+- Decompression dominates: decompressing the billion documents without parsing them takes 40.0 s. Parsing 482 GB of
+  JSON adds 2.7 s to that (6%). One core parses these documents at about 2.8 GB/s (170 ns per document, `ndjson`
+  mode of the benchmark program).
+- 1 billion documents read 134 GB, more than the page cache can hold: those runs read the disk. The first run at
+  100 million, just after them, also reads the disk: 4.70 s.
+- .NET 10 (`GZipStream`, one run each): 0.67 s, 0.98 s, 5.16 s and 43.5 s.
+- Loaded documents: the other 759 lines are broken in the dataset (documents of more than 64 KiB split over two lines,
+  nesting deeper than 1,024 levels, invalid UTF-8). The systems disagree on a few of them: ClickHouse loads 999,999,258
+  documents, DataFusion 999,999,245. `--crosscheck` validates every line with System.Text.Json as well
+  (`Utf8JsonReader`, same maximum depth): it accepts and rejects the same lines, all one billion of them.
+
+## Compressed NDJSON: D. Lemire's demo
+
+[Parsing compressed JSON at 40 GB/s](https://lemire.me/blog/2026/10/01/parsing-compressed-json-at-40-gb-s/)
+(D. Lemire, October 2026) decompresses and parses 5 million small records (812 MB of NDJSON, 160 bytes each, with
+four escapes in one string), then answers a query: how many records, how many are active, and the sum of the scores of
+the active records whose user has the `admin` tag. `bench/Evariops.Formats.SimdJson.CompressedNdjson` is its C++ demo
+([simdjson_compressed_demo](https://github.com/simdjson/simdjson_compressed_demo)) in C#, with the same data (its
+generator, ported), the same readers and the same options, on
+[ManagedCompressions](https://github.com/Evariops/ManagedCompressions) (C#) for zstd and lz4 and on .NET's
+zlib-ng for gzip:
+
+- zstd and lz4: frames of 256 KiB of JSON, each cut after a newline. The file is mapped into memory; N threads take
+  frames, decompress them and parse their documents (`ParseMany`).
+- gzip: one stream. This thread decompresses it in chunks of 1 MiB, N threads parse them.
+- Uncompressed: N threads read slices of the file.
+- The time runs from the opening of the file to the last document. Throughput: bytes of decompressed NDJSON per second.
+
+```
+dotnet run -c Release -f net11.0 --project bench/Evariops.Formats.SimdJson.CompressedNdjson -- make-data .data/lemire/data.ndjson.zst 5000000
+dotnet run -c Release -f net11.0 --project bench/Evariops.Formats.SimdJson.CompressedNdjson -- run --threads 32 .data/lemire/data.ndjson.zst
+dotnet publish bench/Evariops.Formats.SimdJson.CompressedNdjson -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:IlcInstructionSet=native
+dotnet publish bench/Evariops.Formats.SimdJson.CompressedNdjson -c Release -f net11.0 -r linux-x64 --self-contained   # the JIT build
+# the demo:         git clone https://github.com/simdjson/simdjson_compressed_demo && cd simdjson_compressed_demo
+#                   CC=gcc-14 CXX=g++-14 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+```
+
+**Against the C++ demo, on the same machine**: WSL 2 (Ubuntu 24.04, 16 virtual processors of the Ryzen 9 7950X),
+the demo at 960e878 built with GCC 14.2 (its CMake build, Release: simdjson 5.0.1, zstd 1.5.7, lz4 1.10.0, the
+system's zlib 1.3) and SimdJson self-contained for linux-x64 (.NET 11.0.0, JIT), on the same files (written by the
+demo's `make_data`; its zstd file is byte for byte this program's). MB/s; the demo: median of 5 runs, as its
+`bench.sh`. SimdJson, first run: a new process, median of 3; warm: the best of 5 runs after the first, in the same
+process. lz4 also with ManagedCompressions [#138](https://github.com/Evariops/ManagedCompressions/pull/138):
+
+| Input | Threads | C++ demo | SimdJson, first run | SimdJson, warm |
+|---|---:|---:|---:|---:|
+| gzip | 1 | 1,107 | 1,082 | **1,144** |
+| gzip | 1 + 4 parsing | 1,511 | 3,024 | **3,603** |
+| zstd | 1 | **1,617** | 902 | 988 |
+| zstd | 16 | **18,973** | 5,501 | 13,044 |
+| lz4 | 1 | **1,524** | 1,025 | 1,107 |
+| lz4 (#138) | 1 | **1,529** | 1,102 | 1,180 |
+| lz4 | 16 | **17,759** | 6,037 | 13,656 |
+| lz4 (#138) | 16 | **18,683** | 6,809 | 15,611 |
+| uncompressed | 1 | **2,794** | 1,330 | 1,405 |
+| uncompressed | 16 | **31,116** | 7,917 | 16,307 |
+| *decompression only:* gzip | 1 | 1,716 | 4,802 | **4,897** |
+| *decompression only:* zstd | 1 | **3,291** | 2,435 | 2,809 |
+| *decompression only:* lz4 | 1 | 2,893 | 3,754 | **4,264** |
+| *decompression only:* lz4 (#138) | 1 | 2,901 | 5,100 | **5,809** |
+
+- **Where parsing dominates, the demo is faster**: 1.3 to 2 times on one thread, 1.2 to 1.9 times on 16 threads.
+  simdjson's On-Demand API reads the three fields the query needs and skips the rest: 58 ns per record on one thread
+  (from the uncompressed rate, stage 1 included). SimdJson builds the full tape of every document (every string
+  unescaped, every number parsed) before the query reads it: 116 ns, of which 82 to 86 for the tape (`ndjson` mode of
+  the benchmark program) and 20 to 35 for the query.
+- **Where decompression dominates, SimdJson is faster**: .NET's zlib-ng inflates this gzip file 2.9 times as fast as
+  zlib, and ManagedCompressions decodes these lz4 frames 1.5 to 2 times as fast as the demo's lz4frame (whose frames of
+  256 KiB have blocks of up to 4 MiB: it decodes them into its own buffer, then copies). libzstd decodes the zstd
+  frames 1.17 times as fast as ManagedCompressions here, and that gap belongs to Linux. With the decoders alone, in one
+  process (libzstd 1.5.7 through NativeCompressions, as ManagedCompressions' own benchmarks; every frame decoded into
+  the same buffer), ManagedCompressions runs at 0.82 to 0.85 times libzstd under WSL (JIT), on these frames with or
+  without their checksum, or on 211 MB of the same JSON in one frame. On Windows, same machine, it runs at 0.97 to
+  1.00 times libzstd under the JIT: the parity its README reports for x64 (1.01 to 1.10 times, on silesia.tar, under
+  Windows). Under Native AOT, 1.01 times without the checksum, 0.91 with it: System.IO.Hashing's XXH64 hashes 12 GB/s
+  under Native AOT, 20 under the JIT, where a loop of its own hashes 21 under both
+  ([#139](https://github.com/Evariops/ManagedCompressions/pull/139), opened from this work: 0.91 to 1.00 times).
+- The published figures of the demo come from a two-socket Intel Xeon Gold 6548N (64 cores, 128 threads, GCC 14):
+  about 1.1 GB/s on one thread with gzip, zstd or lz4, 2.5 GB/s for gzip with parsing threads, 40 GB/s (zstd) and
+  34 GB/s (lz4) on 64 threads. Uncompressed, its [results](https://github.com/lemire/Code-used-on-Daniel-Lemire-s-blog/tree/master/2026/09/jsonstream)
+  give 1.8 GB/s on one thread, 13.4 on 8, 24.5 on 16, 41.4 on 32 and 51.8 on 64. On one thread of the 7950X, the
+  demo is as fast with gzip, 1.4 to 1.5 times as fast with zstd and lz4.
+
+**Windows, JIT and Native AOT**: Windows 11, .NET 11.0.0, all 32 threads available, this program's files (`make-data`:
+the same NDJSON and zstd file; lz4 from ManagedCompressions' encoder, gzip from zlib-ng at level 6). GB/s; Native AOT:
+first run, median of 3:
+
+| Input | Threads | JIT, first run | JIT, warm | Native AOT |
+|---|---:|---:|---:|---:|
+| gzip | 1 | 0.92 | 1.09 | 0.96 |
+| zstd | 1 | 0.83 | 0.93 | 0.84 |
+| lz4 | 1 | 0.90 | 1.04 | 0.87 |
+| lz4 (#138) | 1 | 0.92 | 1.11 | 0.98 |
+| uncompressed | 1 | 1.05 | 1.26 | 1.09 |
+| gzip | 1 + 4 parsing | 2.68 | 4.48 | 4.31 |
+| zstd | 16 | 3.26 | 10.8 | 9.1 |
+| zstd | 32 | 2.87 | 13.7 | 11.3 |
+| lz4 | 16 | 3.87 | 10.4 | 8.4 |
+| lz4 | 32 | 3.91 | 13.3 | 10.5 |
+| lz4 (#138) | 32 | 3.72 | 14.2 | 11.6 |
+| uncompressed | 32 | 2.62 | 4.55 | 3.98 |
+
+- In a new process the JIT starts in tier 0 and compiles the hot methods again in the background, with dynamic PGO:
+  with 32 threads, the first run takes 4 to 5 times as long as the next ones (zstd: 283 ms, then 59 ms).
+  `TieredCompilation=0` brings it to 124 ms; ReadyToRun (with the AVX-512 instruction sets) does not help (338 ms,
+  194 ms without PGO). Native AOT is the fastest first run (72 ms) but stays 10% to 20% slower than the warm JIT,
+  which has PGO.
+- The benchmark sets `OptimizationPreference=Speed` for Native AOT (on one thread: lz4 decoding 525 to 264 ms, zstd
+  405 to 305 ms, parsing 612 to 548 ms) and, for the JIT, a call counting delay of 0
+  (`System.Runtime.TieredCompilation.CallCountingDelayMs`; first run on one thread, zstd: 1,193 to 984 ms).
+- With 32 threads, the uncompressed file is slower than the compressed ones: its 812 MB are read through `ReadFile`
+  (copies from the page cache), against 61 MB of zstd frames mapped into memory. Under WSL, `pread` keeps up. Windows
+  serves the file's pages at about 5 GB/s, whatever the threads: read, 4.8 to 5.1 GB/s from 8 threads on (WSL shut
+  down); mapped (`--map`), 3.5 to 4.5. Loaded into memory before the clock starts (`--in-memory`), the same slices
+  parse at 1.43 GB/s on one thread, 10.5 on 8, 17.8 on 16 and 17.7 on 32: the second thread of each core adds nothing.
+  Pinned one thread per core: 10.0 to 10.5 GB/s on 8 cores (one CCD, or four on each), 18.3 to 19.2 on the 16; four
+  cores with two threads each, 6.6.
+- ManagedCompressions [#138](https://github.com/Evariops/ManagedCompressions/pull/138), opened from this work: an XXH32
+  of its own (under Native AOT, System.IO.Hashing's calls a function for each 16 bytes) and the content checksum
+  computed while blocks decode. lz4 frames decode 1.4 times faster under the JIT, 1.8 (`OptimizationPreference=Speed`)
+  to 3.9 times faster under Native AOT.
+- Each run is a no-GC region; parsing allocates nothing per document anyway.

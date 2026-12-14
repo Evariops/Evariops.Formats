@@ -12,8 +12,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The readme on the package page. -->
-    <None Include="..\..\README.md" Pack="true" PackagePath="/" Visible="false" />
+    <!-- Its own readme on the package page: the repository's covers every package. -->
+    <None Include="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
   <ItemGroup>
