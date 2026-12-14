@@ -1,0 +1,25 @@
+T:System.Runtime.CompilerServices.Unsafe;Verifiable code only: use spans, indexers and Vector*.Create(span)
+T:System.Runtime.InteropServices.MemoryMarshal;Verifiable code only: use spans and BinaryPrimitives
+T:System.Runtime.InteropServices.CollectionsMarshal;Verifiable code only
+T:System.Runtime.InteropServices.NativeMemory;No unmanaged memory
+T:System.Runtime.InteropServices.Marshal;No unmanaged memory or interop
+M:System.Runtime.Intrinsics.Vector64.LoadUnsafe``1(``0@);Unchecked load: use Vector64.Create(span)
+M:System.Runtime.Intrinsics.Vector64.LoadUnsafe``1(``0@,System.UIntPtr);Unchecked load: use Vector64.Create(span)
+M:System.Runtime.Intrinsics.Vector64.StoreUnsafe``1(System.Runtime.Intrinsics.Vector64{``0},``0@);Unchecked store: use CopyTo(span)
+M:System.Runtime.Intrinsics.Vector64.StoreUnsafe``1(System.Runtime.Intrinsics.Vector64{``0},``0@,System.UIntPtr);Unchecked store: use CopyTo(span)
+M:System.Runtime.Intrinsics.Vector128.LoadUnsafe``1(``0@);Unchecked load: use Vector128.Create(span)
+M:System.Runtime.Intrinsics.Vector128.LoadUnsafe``1(``0@,System.UIntPtr);Unchecked load: use Vector128.Create(span)
+M:System.Runtime.Intrinsics.Vector128.StoreUnsafe``1(System.Runtime.Intrinsics.Vector128{``0},``0@);Unchecked store: use CopyTo(span)
+M:System.Runtime.Intrinsics.Vector128.StoreUnsafe``1(System.Runtime.Intrinsics.Vector128{``0},``0@,System.UIntPtr);Unchecked store: use CopyTo(span)
+M:System.Runtime.Intrinsics.Vector256.LoadUnsafe``1(``0@);Unchecked load: use Vector256.Create(span)
+M:System.Runtime.Intrinsics.Vector256.LoadUnsafe``1(``0@,System.UIntPtr);Unchecked load: use Vector256.Create(span)
+M:System.Runtime.Intrinsics.Vector256.StoreUnsafe``1(System.Runtime.Intrinsics.Vector256{``0},``0@);Unchecked store: use CopyTo(span)
+M:System.Runtime.Intrinsics.Vector256.StoreUnsafe``1(System.Runtime.Intrinsics.Vector256{``0},``0@,System.UIntPtr);Unchecked store: use CopyTo(span)
+M:System.Runtime.Intrinsics.Vector512.LoadUnsafe``1(``0@);Unchecked load: use Vector512.Create(span)
+M:System.Runtime.Intrinsics.Vector512.LoadUnsafe``1(``0@,System.UIntPtr);Unchecked load: use Vector512.Create(span)
+M:System.Runtime.Intrinsics.Vector512.StoreUnsafe``1(System.Runtime.Intrinsics.Vector512{``0},``0@);Unchecked store: use CopyTo(span)
+M:System.Runtime.Intrinsics.Vector512.StoreUnsafe``1(System.Runtime.Intrinsics.Vector512{``0},``0@,System.UIntPtr);Unchecked store: use CopyTo(span)
+M:System.Numerics.Vector.LoadUnsafe``1(``0@);Unchecked load: use new Vector<T>(span)
+M:System.Numerics.Vector.LoadUnsafe``1(``0@,System.UIntPtr);Unchecked load: use new Vector<T>(span)
+M:System.Numerics.Vector.StoreUnsafe``1(System.Numerics.Vector{``0},``0@);Unchecked store: use CopyTo(span)
+M:System.Numerics.Vector.StoreUnsafe``1(System.Numerics.Vector{``0},``0@,System.UIntPtr);Unchecked store: use CopyTo(span)

@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <AssemblyName>SimdJson</AssemblyName>
+    <RootNamespace>SimdJson</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>SIMD JSON parser for .NET 10 and 11 (port of the simdjson algorithms): Span-based API, no allocation per parse, and typed reads and writes generated at build time.</Description>
+    <PackageTags>json;simd;simdjson;parser;serializer;source-generator;avx512;avx2;neon;span;zero-allocation</PackageTags>
+    <!-- No version yet: nothing is published (PublicAPI.Shipped.txt is empty). -->
+    <Authors>Raphaël DUCOM</Authors>
+    <Copyright>Copyright (c) 2026 Raphaël DUCOM</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The readme and the license travel with the package. -->
+    <None Include="..\..\README.md" Pack="true" PackagePath="" Visible="false" />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The source generator of [SimdJsonSerializable] ships in this package, under analyzers/dotnet/cs, as
+      System.Text.Json's does: one package, no dependency. The reference only orders the builds.
+    -->
+    <ProjectReference Include="..\SimdJson.SourceGeneration\SimdJson.SourceGeneration.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="..\SimdJson.SourceGeneration\bin\$(Configuration)\netstandard2.0\SimdJson.SourceGeneration.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The library is verifiable code: no unsafe blocks (AllowUnsafeBlocks is off) and none of these APIs. -->
+    <AdditionalFiles Include="BannedSymbols.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SimdJson.Tests" />
+    <InternalsVisibleTo Include="SimdJson.Benchmarks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <!-- The public API is listed in PublicAPI.Shipped.txt / PublicAPI.Unshipped.txt (picked up by the package):
+         any change to it fails the build until the files are updated. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+
+</Project>

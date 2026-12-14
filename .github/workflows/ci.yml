@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # x64 on Windows and Linux; ARM64 runs the AdvSimd kernels, which only CI runs on hardware.
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      SIMDJSON_DATA_DIR: ${{ github.workspace }}/.data
+      # Missing test data fails the run instead of skipping the tests that read it.
+      SIMDJSON_REQUIRE_DATA: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Fetch the test data
+        shell: bash
+        run: tools/fetch-test-data.sh "$SIMDJSON_DATA_DIR"
+
+      - name: Build
+        run: dotnet build SimdJson.slnx -c Release -p:ContinuousIntegrationBuild=true
+
+      - name: Test
+        run: |
+          dotnet test tests/SimdJson.Tests -c Release --no-build
+          dotnet test tests/SimdJson.SourceGeneration.Tests -c Release --no-build
+
+      - name: Pack
+        if: matrix.os == 'ubuntu-latest'
+        run: dotnet pack src/SimdJson -c Release --no-build -o artifacts
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: package
+          path: artifacts/
