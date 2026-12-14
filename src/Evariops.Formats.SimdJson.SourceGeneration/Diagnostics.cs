@@ -1,3 +1,4 @@
+using System;
 using Microsoft.CodeAnalysis;
 
 namespace Evariops.Formats.SimdJson.SourceGeneration;
@@ -59,8 +60,9 @@ internal static class Diagnostics
         "SIMDJSON003" => UnsupportedAttribute,
         "SIMDJSON004" => NoConstructor,
         "SIMDJSON005" => DuplicateName,
+        "SIMDJSON006" => UnsupportedType,
         "SIMDJSON007" => GeneratorFailure,
-        _ => UnsupportedType,
+        _ => throw new ArgumentOutOfRangeException(nameof(id), id, "No diagnostic of the generator has this ID."),
     };
 
     public static DiagnosticInfo Create(DiagnosticDescriptor descriptor, LocationInfo? location, params string[] arguments)

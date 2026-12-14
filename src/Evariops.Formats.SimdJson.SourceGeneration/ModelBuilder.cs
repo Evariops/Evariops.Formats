@@ -16,8 +16,8 @@ namespace Evariops.Formats.SimdJson.SourceGeneration;
 internal static class ModelBuilder
 {
     public const string AttributeName = "Evariops.Formats.SimdJson.SimdJsonSerializableAttribute";
-    private const string InterfaceName = "Evariops.Formats.SimdJson.ISimdJsonSerializable<TSelf>";
-    private const string Stj = "System.Text.Json.Serialization.";
+    private const string SimdJson = "Evariops.Formats.SimdJson";
+    private const string Stj = "System.Text.Json.Serialization";
 
     // JsonIgnoreCondition values.
     private const int IgnoreNever = 0;
@@ -38,7 +38,7 @@ internal static class ModelBuilder
     {
         foreach (AttributeData attribute in compilation.Assembly.GetAttributes())
         {
-            if (attribute.AttributeClass?.ToDisplayString() == AttributeName)
+            if (IsType(attribute.AttributeClass, SimdJson, "SimdJsonSerializableAttribute"))
             {
                 return NamingPolicy(attribute) ?? NamingPolicies.Unspecified;
             }
@@ -102,19 +102,20 @@ internal static class ModelBuilder
         bool disallowUnmapped = false;
         foreach (AttributeData attribute in type.GetAttributes())
         {
-            string? name = attribute.AttributeClass?.ToDisplayString();
-            if (name == Stj + "JsonUnmappedMemberHandlingAttribute")
+            string? name = StjAttribute(attribute);
+            if (name == "JsonUnmappedMemberHandlingAttribute")
             {
                 disallowUnmapped = attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is int handling && handling == 1;
             }
-            else if (name is Stj + "JsonPolymorphicAttribute" or Stj + "JsonDerivedTypeAttribute" or Stj + "JsonConverterAttribute"
-                or Stj + "JsonNumberHandlingAttribute" or Stj + "JsonObjectCreationHandlingAttribute")
+            else if (name is "JsonPolymorphicAttribute" or "JsonDerivedTypeAttribute" or "JsonConverterAttribute"
+                or "JsonNumberHandlingAttribute" or "JsonObjectCreationHandlingAttribute")
             {
                 diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location, "[" + attribute.AttributeClass!.Name + "]", display));
             }
         }
 
-        // Members, then the constructor that binds some of them; nothing more to say about a type that cannot be generated.
+        // Members, then the constructor that binds some of them. Nothing more to say about a type that cannot be created
+        // or whose members cannot be described: generic, static, a ref struct, abstract or file-local (each reported above).
         bool unsupportedType = generic || type.IsStatic || type.IsRefLikeType || (type.IsAbstract && type.TypeKind == TypeKind.Class) || fileLocal;
         var suppressions = new SortedSet<string>(StringComparer.Ordinal);
         var memberContext = new MemberContext(type, compilation, diagnostics, display, namingPolicy, suppressions, cancellationToken);
@@ -150,7 +151,7 @@ internal static class ModelBuilder
 
         bool hasRequired = HasRequiredMembers(type);
         bool setsRequired = constructor is not null && constructor.GetAttributes().Any(a =>
-            a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute");
+            IsType(a.AttributeClass, "System.Diagnostics.CodeAnalysis", "SetsRequiredMembersAttribute"));
         bool implicitStructConstructor = type.IsValueType && (constructor is null || constructor.IsImplicitlyDeclared);
         bool constructorAccessor = hasRequired && !setsRequired && !implicitStructConstructor;
 
@@ -190,15 +191,18 @@ internal static class ModelBuilder
             type.IsValueType && constructor is null && !constructorAccessor,
             !unsupportedType && CanContainItself(type, cancellationToken),
             new EquatableArray<string>([.. suppressions]),
-            partial && !generic && !type.IsStatic && !type.IsRefLikeType && !fileLocal && !oldLanguage && reserved is null,
+            !oldLanguage && CanHavePart(type, cancellationToken),
             new EquatableArray<DiagnosticInfo>([.. diagnostics]));
     }
 
     /// <summary>
-    /// Whether a type marked <c>[SimdJsonSerializable]</c> gets generated code, as far as the declaration says (the
-    /// errors on its members aside): the types that hold it call that code.
+    /// Whether a type marked <c>[SimdJsonSerializable]</c> can get a generated part, as far as its declaration says: it and
+    /// its containers are partial, none is generic or file-local, it is not static or a ref struct, and no member of it
+    /// has a name that the generated code uses. (C# 11, the other condition, holds for a whole compilation.) The part of
+    /// a type with other errors (an abstract class, a member that cannot be read...) throws, so that the code that names
+    /// the type still compiles; the types that hold it call that part.
     /// </summary>
-    private static bool CanImplement(INamedTypeSymbol type, CancellationToken cancellationToken)
+    private static bool CanHavePart(INamedTypeSymbol type, CancellationToken cancellationToken)
     {
         for (INamedTypeSymbol? level = type; level is not null; level = level.ContainingType)
         {
@@ -298,7 +302,7 @@ internal static class ModelBuilder
                 }
                 foreach (AttributeData attribute in member.GetAttributes())
                 {
-                    if (attribute.AttributeClass?.ToDisplayString() == Stj + "JsonIgnoreAttribute"
+                    if (StjAttribute(attribute) == "JsonIgnoreAttribute"
                         && !attribute.NamedArguments.Any(a => a.Key == "Condition" && a.Value.Value is int condition && condition != IgnoreAlways))
                     {
                         return true;
@@ -325,14 +329,13 @@ internal static class ModelBuilder
         foreach (AttributeData attribute in symbol.GetAttributes())
         {
             string? id = null;
-            switch (attribute.AttributeClass?.ToDisplayString())
+            if (IsType(attribute.AttributeClass, "System.Diagnostics.CodeAnalysis", "ExperimentalAttribute"))
             {
-                case "System.Diagnostics.CodeAnalysis.ExperimentalAttribute":
-                    id = attribute.ConstructorArguments.Length >= 1 ? attribute.ConstructorArguments[0].Value as string : null;
-                    break;
-                case "System.ObsoleteAttribute":
-                    id = attribute.NamedArguments.FirstOrDefault(a => a.Key == "DiagnosticId").Value.Value as string;
-                    break;
+                id = attribute.ConstructorArguments.Length >= 1 ? attribute.ConstructorArguments[0].Value as string : null;
+            }
+            else if (IsType(attribute.AttributeClass, "System", "ObsoleteAttribute"))
+            {
+                id = attribute.NamedArguments.FirstOrDefault(a => a.Key == "DiagnosticId").Value.Value as string;
             }
             if (id is { Length: > 0 } && id.All(c => c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_'))
             {
@@ -366,7 +369,7 @@ internal static class ModelBuilder
 
     /// <summary>Whether <paramref name="symbol"/> is marked <c>[Obsolete(..., true)]</c>: using it is an error no pragma disables.</summary>
     private static bool IsObsoleteError(ISymbol symbol)
-        => symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute"
+        => symbol.GetAttributes().Any(a => IsType(a.AttributeClass, "System", "ObsoleteAttribute")
             && a.ConstructorArguments.Length == 2 && a.ConstructorArguments[1].Value is true);
 
     /// <summary><see cref="IsObsoleteError"/> for a type, its containers, its elements and its type arguments.</summary>
@@ -461,12 +464,12 @@ internal static class ModelBuilder
         LocationInfo? location = LocationInfo.From(member);
         foreach (AttributeData attribute in member.GetAttributes())
         {
-            switch (attribute.AttributeClass?.ToDisplayString())
+            switch (StjAttribute(attribute))
             {
-                case Stj + "JsonIncludeAttribute":
+                case "JsonIncludeAttribute":
                     include = true;
                     break;
-                case Stj + "JsonIgnoreAttribute":
+                case "JsonIgnoreAttribute":
                     ignore = IgnoreAlways;
                     foreach (KeyValuePair<string, TypedConstant> argument in attribute.NamedArguments)
                     {
@@ -476,16 +479,16 @@ internal static class ModelBuilder
                         }
                     }
                     break;
-                case Stj + "JsonPropertyNameAttribute":
+                case "JsonPropertyNameAttribute":
                     jsonName = attribute.ConstructorArguments.Length == 1 ? attribute.ConstructorArguments[0].Value as string : null;
                     break;
-                case Stj + "JsonPropertyOrderAttribute":
+                case "JsonPropertyOrderAttribute":
                     order = attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is int o ? o : 0;
                     break;
-                case Stj + "JsonRequiredAttribute":
+                case "JsonRequiredAttribute":
                     required = true;
                     break;
-                case Stj + "JsonConverterAttribute":
+                case "JsonConverterAttribute":
                     if (IsStringEnumConverter(attribute))
                     {
                         stringEnum = true;
@@ -496,9 +499,9 @@ internal static class ModelBuilder
                         unsupported = true;
                     }
                     break;
-                case Stj + "JsonExtensionDataAttribute":
-                case Stj + "JsonNumberHandlingAttribute":
-                case Stj + "JsonObjectCreationHandlingAttribute":
+                case "JsonExtensionDataAttribute":
+                case "JsonNumberHandlingAttribute":
+                case "JsonObjectCreationHandlingAttribute":
                     diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location, "[" + attribute.AttributeClass!.Name + "]", display + "." + member.Name));
                     unsupported = true;
                     break;
@@ -764,11 +767,11 @@ internal static class ModelBuilder
                     && SymbolEqualityComparer.Default.Equals(named.ContainingAssembly, target.ContainingAssembly)
                     && visited.Add(named))
                 {
-                    if (named.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == AttributeName))
+                    if (named.GetAttributes().Any(a => IsType(a.AttributeClass, SimdJson, "SimdJsonSerializableAttribute")))
                     {
                         pending.Push(named);
                     }
-                    else if (named.AllInterfaces.Any(i => i.OriginalDefinition.ToDisplayString() == InterfaceName))
+                    else if (named.AllInterfaces.Any(i => IsType(i.OriginalDefinition, SimdJson, "ISimdJsonSerializable", 1)))
                     {
                         return true;
                     }
@@ -803,7 +806,7 @@ internal static class ModelBuilder
     private static IMethodSymbol? ChooseConstructor(INamedTypeSymbol type, List<DiagnosticInfo> diagnostics, LocationInfo? location, string display)
     {
         IMethodSymbol[] constructors = [.. type.InstanceConstructors];
-        IMethodSymbol? marked = constructors.FirstOrDefault(c => c.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == Stj + "JsonConstructorAttribute"));
+        IMethodSymbol? marked = constructors.FirstOrDefault(c => c.GetAttributes().Any(a => StjAttribute(a) == "JsonConstructorAttribute"));
         if (marked is not null)
         {
             return marked.Parameters.Length == 0 && type.IsValueType && marked.IsImplicitlyDeclared ? null : marked;
@@ -884,7 +887,7 @@ internal static class ModelBuilder
             SpecialType.System_DateTime => ShapeKind.DateTime,
             _ => null,
         };
-        if (simple is null && type is INamedTypeSymbol { ContainingType: null } named && named.ContainingNamespace?.ToDisplayString() == "System")
+        if (simple is null && type is INamedTypeSymbol { ContainingType: null } named && IsNamespace(named.ContainingNamespace, "System"))
         {
             simple = named.MetadataName switch
             {
@@ -931,23 +934,23 @@ internal static class ModelBuilder
         if (type is INamedTypeSymbol namedType)
         {
             INamedTypeSymbol definition = namedType.OriginalDefinition;
-            string metadata = definition.ContainingNamespace?.ToDisplayString() + "." + definition.MetadataName;
+            string? metadata = IsNamespace(definition.ContainingNamespace, "System.Collections.Generic") ? definition.MetadataName : null;
             switch (metadata)
             {
-                case "System.Collections.Generic.List`1":
-                case "System.Collections.Generic.IList`1":
-                case "System.Collections.Generic.ICollection`1":
-                case "System.Collections.Generic.IEnumerable`1":
-                case "System.Collections.Generic.IReadOnlyList`1":
-                case "System.Collections.Generic.IReadOnlyCollection`1":
+                case "List`1":
+                case "IList`1":
+                case "ICollection`1":
+                case "IEnumerable`1":
+                case "IReadOnlyList`1":
+                case "IReadOnlyCollection`1":
                 {
                     TypeShape? element = GetShape(namedType.TypeArguments[0], false, assembly, cancellationToken, out reason);
                     return element is null ? null : new TypeShape(ShapeKind.List, name, display, false, element,
                         $"global::System.Collections.Generic.List<{element.TypeName}>", null, false);
                 }
-                case "System.Collections.Generic.Dictionary`2":
-                case "System.Collections.Generic.IDictionary`2":
-                case "System.Collections.Generic.IReadOnlyDictionary`2":
+                case "Dictionary`2":
+                case "IDictionary`2":
+                case "IReadOnlyDictionary`2":
                 {
                     if (namedType.TypeArguments[0].SpecialType != SpecialType.System_String)
                     {
@@ -963,16 +966,16 @@ internal static class ModelBuilder
             // A serializable type of this assembly: its generated methods are internal and called directly. Its code is
             // generated even when it has errors of its own (a part that throws), unless its declaration rules out a part.
             if (SymbolEqualityComparer.Default.Equals(namedType.ContainingAssembly, assembly)
-                && namedType.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == AttributeName))
+                && namedType.GetAttributes().Any(a => IsType(a.AttributeClass, SimdJson, "SimdJsonSerializableAttribute")))
             {
-                if (!CanImplement(namedType, cancellationToken))
+                if (!CanHavePart(namedType, cancellationToken))
                 {
                     reason = $"the type '{display}' cannot receive generated code (see the error reported on it)";
                     return null;
                 }
                 return new TypeShape(ShapeKind.Object, name, display, namedType.IsValueType, null, null, null, DirectCall: true);
             }
-            if (namedType.AllInterfaces.Any(i => i.OriginalDefinition.ToDisplayString() == InterfaceName
+            if (namedType.AllInterfaces.Any(i => IsType(i.OriginalDefinition, SimdJson, "ISimdJsonSerializable", 1)
                 && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], namedType)))
             {
                 return new TypeShape(ShapeKind.Object, name, display, namedType.IsValueType, null, null, null, DirectCall: false);
@@ -998,8 +1001,8 @@ internal static class ModelBuilder
             SpecialType.System_UInt64 => ShapeKind.UInt64,
             _ => ShapeKind.Int32,
         };
-        bool asString = stringEnum || type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == Stj + "JsonConverterAttribute" && IsStringEnumConverter(a));
-        bool flags = type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute");
+        bool asString = stringEnum || type.GetAttributes().Any(a => StjAttribute(a) == "JsonConverterAttribute" && IsStringEnumConverter(a));
+        bool flags = type.GetAttributes().Any(a => IsType(a.AttributeClass, "System", "FlagsAttribute"));
         if (asString && flags)
         {
             reason = $"the [Flags] enum '{display}' is written as names, which the generator does not support yet (write it as numbers)";
@@ -1013,7 +1016,7 @@ internal static class ModelBuilder
                 string jsonName = field.Name;
                 foreach (AttributeData attribute in field.GetAttributes())
                 {
-                    if (attribute.AttributeClass?.ToDisplayString() == Stj + "JsonStringEnumMemberNameAttribute"
+                    if (StjAttribute(attribute) == "JsonStringEnumMemberNameAttribute"
                         && attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is string custom)
                     {
                         jsonName = custom;
@@ -1046,9 +1049,46 @@ internal static class ModelBuilder
         {
             return false;
         }
-        string name = converter.OriginalDefinition.ToDisplayString();
-        return name is Stj + "JsonStringEnumConverter" or Stj + "JsonStringEnumConverter<TEnum>";
+        return IsType(converter, Stj, "JsonStringEnumConverter") || IsType(converter.OriginalDefinition, Stj, "JsonStringEnumConverter", 1);
     }
+
+    /// <summary>
+    /// Whether <paramref name="type"/> is <paramref name="ns"/>.<paramref name="name"/>, a top-level type with
+    /// <paramref name="arity"/> type parameters. Compared by names, without building display strings: the transform runs
+    /// again on every edit in the IDE.
+    /// </summary>
+    private static bool IsType(ITypeSymbol? type, string ns, string name, int arity = 0)
+        => type is INamedTypeSymbol { ContainingType: null } named && named.Arity == arity && named.Name == name
+            && IsNamespace(named.ContainingNamespace, ns);
+
+    /// <summary>Whether <paramref name="symbol"/> is the namespace <paramref name="ns"/> (dotted, not the global one).</summary>
+    private static bool IsNamespace(INamespaceSymbol? symbol, string ns)
+    {
+        int end = ns.Length;
+        for (; symbol is { IsGlobalNamespace: false }; symbol = symbol.ContainingNamespace)
+        {
+            string part = symbol.Name;
+            int start = end - part.Length;
+            if (start < 0 || string.CompareOrdinal(ns, start, part, 0, part.Length) != 0)
+            {
+                return false;
+            }
+            if (start == 0)
+            {
+                return symbol.ContainingNamespace is null or { IsGlobalNamespace: true };
+            }
+            if (ns[start - 1] != '.')
+            {
+                return false;
+            }
+            end = start - 1;
+        }
+        return false;
+    }
+
+    /// <summary>The name of <paramref name="attribute"/>'s class if it is an attribute of System.Text.Json.Serialization.</summary>
+    private static string? StjAttribute(AttributeData attribute)
+        => attribute.AttributeClass is { ContainingType: null, Arity: 0 } type && IsNamespace(type.ContainingNamespace, Stj) ? type.Name : null;
 
     private static string Declaration(INamedTypeSymbol type)
     {

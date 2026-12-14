@@ -19,6 +19,7 @@ internal sealed class Emitter
     private const string Kind = "global::Evariops.Formats.SimdJson.SimdJsonValueKind";
     private const string Error = "global::Evariops.Formats.SimdJson.SimdJsonError";
     private const string Equal = "global::System.MemoryExtensions.SequenceEqual";
+    private const string Bytes = "global::System.Buffers.Binary.BinaryPrimitives";
 
     private readonly TypeModel _type;
     private readonly string[] _jsonNames;
@@ -221,7 +222,7 @@ internal sealed class Emitter
         return _type.CreateAsDefault ? "default" : $"new {_type.FullName}({arguments})";
     }
 
-    private string Assignment(MemberModel member, int index, string value)
+    private static string Assignment(MemberModel member, int index, string value)
     {
         if (member.Setter == SetterKind.Init)
         {
@@ -481,13 +482,17 @@ internal sealed class Emitter
         {
             Line();
             Line($"private static bool SimdJsonReadGeneric<T>(ref {Reader} reader, out T value) where T : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<T>");
-            Line("    => T.TryReadJson(ref reader, out value);");
+            _indent++;
+            Line("=> T.TryReadJson(ref reader, out value);");
+            _indent--;
         }
         if (_genericWrite)
         {
             Line();
             Line($"private static void SimdJsonWriteGeneric<T>(ref {Writer} writer, T value) where T : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<T>");
-            Line("    => T.WriteJson(ref writer, value);");
+            _indent++;
+            Line("=> T.WriteJson(ref writer, value);");
+            _indent--;
         }
     }
 
@@ -788,8 +793,6 @@ internal sealed class Emitter
     }
 
     // ------------------------------------------------------------------ name matching
-
-    private const string Bytes = "global::System.Buffers.Binary.BinaryPrimitives";
 
     /// <summary>
     /// Dispatches on the UTF-8 name in <paramref name="span"/>: a <c>switch</c> on its length, then on its bytes read as
