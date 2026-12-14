@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <!--
+      Native AOT (dotnet publish -r <rid> -p:PublishAot=true -p:IlcInstructionSet=native): code optimized for speed
+      rather than blended with size. One thread, Zen 4: lz4 decoding 525 -> 264 ms, zstd 405 -> 305 ms, parsing
+      612 -> 548 ms.
+    -->
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- The program (not the library) maps the compressed file into memory, as the demo does. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      With the JIT, start counting calls at once rather than after 100 ms without new tier-0 code: a run lasts less
+      than a second, and with the default delay its hot methods can stay in tier-0 or OSR code for all of it.
+    -->
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" />
+    <PackageReference Include="ManagedCompressions.Zstd" Version="0.5.0" />
+    <PackageReference Include="ManagedCompressions.Lz4" Version="0.5.0" />
+  </ItemGroup>
+
+</Project>

@@ -32,16 +32,16 @@ jobs:
         run: tools/fetch-test-data.sh "$SIMDJSON_DATA_DIR"
 
       - name: Build
-        run: dotnet build SimdJson.slnx -c Release -p:ContinuousIntegrationBuild=true
+        run: dotnet build Evariops.Formats.slnx -c Release -p:ContinuousIntegrationBuild=true
 
       - name: Test
         run: |
-          dotnet test tests/SimdJson.Tests -c Release --no-build
-          dotnet test tests/SimdJson.SourceGeneration.Tests -c Release --no-build
+          dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
+          dotnet test tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release --no-build
 
       - name: Pack
         if: matrix.os == 'ubuntu-latest'
-        run: dotnet pack src/SimdJson -c Release --no-build -o artifacts
+        run: dotnet pack src/Evariops.Formats.SimdJson -c Release --no-build -o artifacts
 
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'ubuntu-latest'

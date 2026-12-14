@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests of the generator itself, run through CSharpGeneratorDriver: diagnostics, generated code, caching. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson.SourceGeneration\Evariops.Formats.SimdJson.SourceGeneration.csproj" />
+    <!-- For Evariops.Formats.SimdJson.dll, which the test compilations reference. -->
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>
