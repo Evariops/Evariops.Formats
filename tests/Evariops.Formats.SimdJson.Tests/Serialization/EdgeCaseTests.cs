@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -44,7 +45,7 @@ namespace Evariops.Formats.SimdJson.Tests.Serialization
             Assert.Equal(double.Epsilon, d.Tiny);
             Assert.Equal(BitConverter.SingleToInt32Bits(expected.Third), BitConverter.SingleToInt32Bits(d.Third));
             Assert.Equal(expected.Decimal, d.Decimal);
-            Assert.Equal("1.50", d.Decimal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal("1.50", d.Decimal.ToString(CultureInfo.InvariantCulture));
         }
 
         [Fact]

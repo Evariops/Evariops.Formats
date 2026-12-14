@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Evariops.Formats.SimdJson.Internal;
@@ -316,7 +317,7 @@ public class ParseManyTests
         {
             foreach (string shape in shapes)
             {
-                string document = string.Format(System.Globalization.CultureInfo.InvariantCulture, shape, number);
+                string document = string.Format(CultureInfo.InvariantCulture, shape, number);
                 // Alone (the number near the end of the input), and before whitespace and another document.
                 foreach (string input in new[] { document, document + "\n" + new string(' ', 32) + "[0]" })
                 {

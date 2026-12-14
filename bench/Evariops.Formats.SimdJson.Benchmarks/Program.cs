@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Columns;
@@ -311,7 +313,7 @@ internal static class QuickBench
         {
             if (path.EndsWith(".gz", StringComparison.Ordinal))
             {
-                using var gzip = new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionMode.Decompress);
+                using var gzip = new GZipStream(file, CompressionMode.Decompress);
                 gzip.CopyTo(memory);
             }
             else
@@ -618,7 +620,7 @@ internal static class QuickBench
                     numbers++;
                 }
             }
-            var line = new System.Text.StringBuilder($"{name,-16} n={n,8} numbers={numbers,7} strings={quotes,7} ");
+            var line = new StringBuilder($"{name,-16} n={n,8} numbers={numbers,7} strings={quotes,7} ");
             line.AppendJoin("  ", order.Select(c => $"{c}={results[c],8:F1}us"));
             if (results.TryGetValue('s', out double s1))
             {
@@ -737,7 +739,7 @@ internal static class QuickBench
             }
             byte[] output = new byte[json.Length * 2 + 256];
 
-            var line = new System.Text.StringBuilder($"{Path.GetFileName(name),-16}{strings.Length,8} strings ");
+            var line = new StringBuilder($"{Path.GetFileName(name),-16}{strings.Length,8} strings ");
             // STRINGS_VARIANTS picks the variants, e.g. "fast,256".
             foreach (string variant in (Environment.GetEnvironmentVariable("STRINGS_VARIANTS") ?? "fast,128,256,512").Split(','))
             {

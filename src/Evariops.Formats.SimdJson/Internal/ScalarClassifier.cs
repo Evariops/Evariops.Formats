@@ -1,8 +1,10 @@
+using System.Text.Unicode;
+
 namespace Evariops.Formats.SimdJson.Internal;
 
 /// <summary>
 /// Portable kernel without SIMD. Also used as the reference implementation by the tests.
-/// UTF-8 is validated up front with <see cref="System.Text.Unicode.Utf8.IsValid(ReadOnlySpan{byte})"/>.
+/// UTF-8 is validated up front with <see cref="Utf8.IsValid(ReadOnlySpan{byte})"/>.
 /// </summary>
 internal readonly struct ScalarClassifier : IBlockClassifier<ScalarClassifier>
 {
@@ -29,7 +31,7 @@ internal readonly struct ScalarClassifier : IBlockClassifier<ScalarClassifier>
 
     public ScalarClassifier(bool isValidUtf8) => _utf8Error = !isValidUtf8;
 
-    public static ScalarClassifier Create(ReadOnlySpan<byte> input) => new(System.Text.Unicode.Utf8.IsValid(input));
+    public static ScalarClassifier Create(ReadOnlySpan<byte> input) => new(Utf8.IsValid(input));
 
     public static bool UsesCompressFlatten => false;
 

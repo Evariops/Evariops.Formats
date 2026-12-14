@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
@@ -379,7 +380,7 @@ internal static partial class DoubleFormatter
     private static int DigitCount(ulong value)
     {
         // floor(log10(2) * bits) is the digit count of the smallest value of that bit length, minus one at most.
-        int guess = ((64 - System.Numerics.BitOperations.LeadingZeroCount(value)) * 1233) >> 12;
+        int guess = ((64 - BitOperations.LeadingZeroCount(value)) * 1233) >> 12;
         return guess + (value >= PowersOfTen[guess] ? 1 : 0);
     }
 

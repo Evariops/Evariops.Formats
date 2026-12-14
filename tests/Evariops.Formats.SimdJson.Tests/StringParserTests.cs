@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Runtime.Intrinsics;
 using System.Text;
+using System.Text.Json;
 using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson.Tests;
@@ -56,9 +58,9 @@ public class StringParserTests
         };
         string hex(int v) => rng.Next(3) switch
         {
-            0 => v.ToString("x4", System.Globalization.CultureInfo.InvariantCulture),
-            1 => v.ToString("X4", System.Globalization.CultureInfo.InvariantCulture),
-            _ => string.Concat(v.ToString("x4", System.Globalization.CultureInfo.InvariantCulture).Select(c => rng.Next(2) == 0 ? char.ToUpperInvariant(c) : c)),
+            0 => v.ToString("x4", CultureInfo.InvariantCulture),
+            1 => v.ToString("X4", CultureInfo.InvariantCulture),
+            _ => string.Concat(v.ToString("x4", CultureInfo.InvariantCulture).Select(c => rng.Next(2) == 0 ? char.ToUpperInvariant(c) : c)),
         };
         if (cp < 0x10000)
         {
@@ -100,7 +102,7 @@ public class StringParserTests
             // The string ends at every distance from the end of the input (the vector path needs 24 bytes).
             sb.Append(new string(']', i % 40));
             byte[] input = Encoding.UTF8.GetBytes(sb.ToString());
-            string expected = System.Text.Json.JsonDocument.Parse(input.AsMemory(0, input.Length - i % 40)).RootElement.GetString()!;
+            string expected = JsonDocument.Parse(input.AsMemory(0, input.Length - i % 40)).RootElement.GetString()!;
 
             foreach ((string name, ParseFn fn) in variants)
             {
@@ -130,7 +132,7 @@ public class StringParserTests
             for (int k = 0; k < length; k++)
             {
                 starts.Add(sb.Length);
-                sb.Append("\\u").Append(rng.Next(0x0800, 0xD800).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+                sb.Append("\\u").Append(rng.Next(0x0800, 0xD800).ToString("x4", CultureInfo.InvariantCulture));
             }
             int target = starts[rng.Next(starts.Count)];
             switch (rng.Next(4))
@@ -140,10 +142,10 @@ public class StringParserTests
                     sb.Remove(at, 1).Insert(at, bad[rng.Next(bad.Length)]);
                     break;
                 case 1: // a lone low surrogate
-                    sb.Remove(target + 2, 4).Insert(target + 2, rng.Next(0xDC00, 0xE000).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+                    sb.Remove(target + 2, 4).Insert(target + 2, rng.Next(0xDC00, 0xE000).ToString("x4", CultureInfo.InvariantCulture));
                     break;
                 case 2: // a high surrogate not followed by a low one
-                    sb.Remove(target + 2, 4).Insert(target + 2, rng.Next(0xD800, 0xDC00).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+                    sb.Remove(target + 2, 4).Insert(target + 2, rng.Next(0xD800, 0xDC00).ToString("X4", CultureInfo.InvariantCulture));
                     break;
                 default: // a backslash followed by something other than u
                     sb.Remove(target + 1, 1).Insert(target + 1, "x");
@@ -155,10 +157,10 @@ public class StringParserTests
             bool valid;
             try
             {
-                _ = System.Text.Json.JsonDocument.Parse(input.AsMemory(0, input.Length - i % 40)).RootElement.GetString();
+                _ = JsonDocument.Parse(input.AsMemory(0, input.Length - i % 40)).RootElement.GetString();
                 valid = true;
             }
-            catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException)
+            catch (Exception e) when (e is JsonException or InvalidOperationException)
             {
                 valid = false;
             }
@@ -187,7 +189,7 @@ public class StringParserTests
             // Trailing bytes after the closing quote vary so that the string ends at every distance from the end.
             sb.Append(new string(']', i % 70));
             byte[] input = Encoding.UTF8.GetBytes(sb.ToString());
-            string expected = System.Text.Json.JsonDocument.Parse(input.AsMemory(0, input.Length - i % 70)).RootElement.GetString()!;
+            string expected = JsonDocument.Parse(input.AsMemory(0, input.Length - i % 70)).RootElement.GetString()!;
 
             foreach ((string name, ParseFn fn) in variants)
             {
@@ -252,7 +254,7 @@ public class StringParserTests
                 }
                 else
                 {
-                    sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"\\u{rng.Next(0, 0xD800):x4}");
+                    sb.Append(CultureInfo.InvariantCulture, $"\\u{rng.Next(0, 0xD800):x4}");
                 }
             }
             sb.Append('"');
@@ -269,9 +271,9 @@ public class StringParserTests
             string? expected;
             try
             {
-                expected = System.Text.Json.JsonDocument.Parse(input.AsMemory(0, input.Length - trailing)).RootElement.GetString();
+                expected = JsonDocument.Parse(input.AsMemory(0, input.Length - trailing)).RootElement.GetString();
             }
-            catch (System.Text.Json.JsonException)
+            catch (JsonException)
             {
                 expected = null;
             }

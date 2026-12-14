@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -74,7 +75,7 @@ public class ApiTests
         var read = new List<string>();
         foreach (Primitives? p in parser.DeserializeMany<Primitives>(decimals))
         {
-            read.Add(p!.Decimal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            read.Add(p!.Decimal.ToString(CultureInfo.InvariantCulture));
         }
         Assert.Equal(["1.10", "2.200", "79228162514264337593543950335"], read);
     }
@@ -140,7 +141,7 @@ public class ApiTests
         var parser = new SimdJsonParser();
         byte[] json = [0xEF, 0xBB, 0xBF, .. "{\"Decimal\":12.50,\"Single\":1.00000005960464477539062501}"u8];
         Primitives value = parser.Deserialize<Primitives>(json)!;
-        Assert.Equal("12.50", value.Decimal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal("12.50", value.Decimal.ToString(CultureInfo.InvariantCulture));
         Assert.Equal(JsonSerializer.Deserialize<float>("1.00000005960464477539062501"), value.Single);
         Assert.Equal(12.50m, parser.DeserializeArray<Primitives>([0xEF, 0xBB, 0xBF, .. "[{\"Decimal\":12.50}]"u8])![0]!.Decimal);
     }

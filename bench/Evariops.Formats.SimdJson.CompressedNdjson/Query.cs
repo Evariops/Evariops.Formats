@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace Evariops.Formats.SimdJson.CompressedNdjson;
 
@@ -65,7 +66,7 @@ internal sealed class LineParser
                 int start = text[..documents.CurrentOffset].LastIndexOf((byte)'\n') + 1;
                 int length = text[start..].IndexOf((byte)'\n');
                 ReadOnlySpan<byte> line = length < 0 ? text[start..] : text.Slice(start, length);
-                throw new InvalidDataException($"invalid document ({error}): {System.Text.Encoding.UTF8.GetString(line[..Math.Min(line.Length, 200)])}");
+                throw new InvalidDataException($"invalid document ({error}): {Encoding.UTF8.GetString(line[..Math.Min(line.Length, 200)])}");
             }
             return;
         }
@@ -90,7 +91,7 @@ internal sealed class LineParser
             SimdJsonError error = _parser.TryParse(line, out SimdJsonElement document);
             if (error != SimdJsonError.None)
             {
-                throw new InvalidDataException($"invalid document ({error}): {System.Text.Encoding.UTF8.GetString(line[..Math.Min(line.Length, 200)])}");
+                throw new InvalidDataException($"invalid document ({error}): {Encoding.UTF8.GetString(line[..Math.Min(line.Length, 200)])}");
             }
             if (Query)
             {

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.ExceptionServices;
 using System.Text;
 
@@ -74,7 +75,7 @@ public class DepthTests
         Assert.Equal(64, Depth(new SimdJsonParser().Deserialize<WideEmployee>(OnThread(MediumStack, () => SimdJsonSerializer.SerializeToUtf8Bytes(Chain(64))))));
         Assert.Equal(SimdJsonError.DepthExceeded, Assert.Throws<SimdJsonException>(() => SimdJsonSerializer.SerializeToUtf8Bytes(Chain(65))).Error);
 
-        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        var buffer = new ArrayBufferWriter<byte>();
         Assert.Equal(SimdJsonError.DepthExceeded, Assert.Throws<SimdJsonException>(() => new SimdJsonSerializer().Serialize(Chain(65), buffer)).Error);
         Assert.Equal(SimdJsonError.DepthExceeded, Assert.Throws<SimdJsonException>(() =>
         {

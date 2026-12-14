@@ -33,6 +33,7 @@ internal static class TapeType
     public const byte False = (byte)'f';
     public const byte Null = (byte)'n';
 
+    /// <summary>The payload of a word, below its type byte (tests).</summary>
     public const ulong PayloadMask = (1UL << 56) - 1;
 
     /// <summary>The input offset in the type word of a number (inputs are below 2^30 bytes).</summary>

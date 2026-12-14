@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -241,7 +242,7 @@ internal static class ModelBuilder
     /// </summary>
     private static string HintName(INamedTypeSymbol type)
     {
-        var name = new System.Text.StringBuilder();
+        var name = new StringBuilder();
         var namespaces = new List<string>();
         for (INamespaceSymbol? ns = type.ContainingNamespace; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
         {

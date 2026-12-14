@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -11,7 +12,7 @@ public class EscapingAndContractTests
     private const char ParagraphSeparator = (char)0x2029;
 
     /// <summary>The six-character escape of <paramref name="code"/>, as System.Text.Json writes it.</summary>
-    private static string U(int code) => "\\" + "u" + code.ToString("X4", System.Globalization.CultureInfo.InvariantCulture);
+    private static string U(int code) => "\\" + "u" + code.ToString("X4", CultureInfo.InvariantCulture);
 
     [Fact]
     public void Html_sensitive_characters_are_escaped_on_request()

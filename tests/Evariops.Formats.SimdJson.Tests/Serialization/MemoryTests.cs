@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text;
+using System.Text.Json;
 
 namespace Evariops.Formats.SimdJson.Tests.Serialization;
 
@@ -32,7 +33,7 @@ public class MemoryTests
         writer.WriteString(mixed);
         writer.Flush();
         Assert.InRange(recording.LargestRequest, 1, mixed.Length + 2);
-        Assert.Equal(mixed, System.Text.Json.JsonSerializer.Deserialize<string>(recording.Output.WrittenSpan));
+        Assert.Equal(mixed, JsonSerializer.Deserialize<string>(recording.Output.WrittenSpan));
 
         // A reused serializer keeps a buffer of the size it needed, give or take its doubling.
         var serializer = new SimdJsonSerializer();

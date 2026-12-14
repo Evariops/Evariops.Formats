@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Runtime;
 using System.IO.Compression;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using ManagedCompressions.Lz4;
 using ManagedCompressions.Zstd;
 using Microsoft.Win32.SafeHandles;
@@ -377,7 +378,7 @@ internal static class FrameReader
                 // Each thread reads its slice of the file, then all of them decode.
                 long slice = (length / threads + 0xFFFF) & ~0xFFFFL;
                 long from = Math.Min(length, t * slice), to = Math.Min(length, from + slice);
-                Span<byte> mine = System.Runtime.InteropServices.MemoryMarshal.AsMemory(data).Span[(int)from..(int)to];
+                Span<byte> mine = MemoryMarshal.AsMemory(data).Span[(int)from..(int)to];
                 while (!mine.IsEmpty)
                 {
                     int read = RandomAccess.Read(handle, mine, from);

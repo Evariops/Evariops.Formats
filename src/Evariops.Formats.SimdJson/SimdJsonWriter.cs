@@ -10,7 +10,7 @@ namespace Evariops.Formats.SimdJson;
 
 /// <summary>
 /// Writes minified UTF-8 JSON. It is what the code generated for <see cref="ISimdJsonSerializable{TSelf}"/> writes
-/// with, and what <see cref="SimdJsonElement.WriteTo(System.Buffers.IBufferWriter{byte})"/> uses.
+/// with, and what <see cref="SimdJsonElement.WriteTo(IBufferWriter{byte})"/> uses.
 /// </summary>
 /// <remarks>
 /// <para>

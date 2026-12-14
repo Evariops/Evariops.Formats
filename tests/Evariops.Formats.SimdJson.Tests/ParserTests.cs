@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
+using System.Text.Json;
 
 namespace Evariops.Formats.SimdJson.Tests;
 
@@ -124,14 +126,14 @@ public class ParserTests
             {
                 for (int padding = 0; padding < 12; padding++)
                 {
-                    string json = string.Format(System.Globalization.CultureInfo.InvariantCulture, shape, token) + new string(' ', padding);
+                    string json = string.Format(CultureInfo.InvariantCulture, shape, token) + new string(' ', padding);
                     string? expected;
                     try
                     {
-                        using var document = System.Text.Json.JsonDocument.Parse(json);
-                        expected = System.Text.Json.JsonSerializer.Serialize(document.RootElement);
+                        using var document = JsonDocument.Parse(json);
+                        expected = JsonSerializer.Serialize(document.RootElement);
                     }
-                    catch (System.Text.Json.JsonException)
+                    catch (JsonException)
                     {
                         expected = null;
                     }
@@ -397,7 +399,7 @@ public class ParserTests
         {
             byte[] doc = random.Document(maxDepth: i % 7, maxWidth: (i % 13) + 1);
             SimdJsonElement root = parser.Parse(doc);
-            using var expected = System.Text.Json.JsonDocument.Parse(doc);
+            using var expected = JsonDocument.Parse(doc);
             DomComparer.AssertEqual(root, expected.RootElement);
         }
     }

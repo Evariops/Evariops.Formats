@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Evariops.Formats.SimdJson.Tests.Serialization;
 
@@ -17,7 +18,7 @@ public class ParityTests
     /// <summary>For comparing values: also writes the infinities that a float beyond its range reads as.</summary>
     private static readonly JsonSerializerOptions Compare = new(SerializationTests.Stj())
     {
-        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
     };
 
     // ------------------------------------------------------------------ reference files
@@ -213,7 +214,7 @@ public class ParityTests
             byte[] json = Encoding.UTF8.GetBytes("{\"Decimal\":" + number + "}");
             decimal expected = JsonSerializer.Deserialize<Primitives>(json)!.Decimal;
             decimal actual = new SimdJsonParser().Deserialize<Primitives>(json)!.Decimal;
-            Assert.Equal(expected.ToString(System.Globalization.CultureInfo.InvariantCulture), actual.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal(expected.ToString(CultureInfo.InvariantCulture), actual.ToString(CultureInfo.InvariantCulture));
         }
     }
 

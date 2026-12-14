@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson.Tests;
@@ -242,7 +243,7 @@ public class ConformanceTests
             };
     }
 
-    /// <summary>The SIMD UTF-8 validation agrees with <see cref="System.Text.Unicode.Utf8.IsValid"/>.</summary>
+    /// <summary>The SIMD UTF-8 validation agrees with <see cref="Utf8.IsValid"/>.</summary>
     [Fact]
     public void Utf8_validation_matches_the_BCL()
     {
@@ -270,7 +271,7 @@ public class ConformanceTests
             }
 
             byte[] json = [(byte)'"', .. body, (byte)'"'];
-            bool valid = System.Text.Unicode.Utf8.IsValid(json);
+            bool valid = Utf8.IsValid(json);
             foreach (SimdJsonParser parser in parsers)
             {
                 SimdJsonError error = parser.TryParse(json, out SimdJsonElement root);

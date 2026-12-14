@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text;
+using System.Text.Json;
 
 namespace Evariops.Formats.SimdJson.Tests;
 
@@ -280,25 +282,25 @@ public class NumberTests
             }
         }
 
-        using var system = System.Text.Json.JsonDocument.Parse(json);
+        using var system = JsonDocument.Parse(json);
         var bcl = new List<double>();
-        void Collect(System.Text.Json.JsonElement e)
+        void Collect(JsonElement e)
         {
             switch (e.ValueKind)
             {
-                case System.Text.Json.JsonValueKind.Array:
-                    foreach (System.Text.Json.JsonElement item in e.EnumerateArray())
+                case JsonValueKind.Array:
+                    foreach (JsonElement item in e.EnumerateArray())
                     {
                         Collect(item);
                     }
                     break;
-                case System.Text.Json.JsonValueKind.Object:
-                    foreach (System.Text.Json.JsonProperty p in e.EnumerateObject())
+                case JsonValueKind.Object:
+                    foreach (JsonProperty p in e.EnumerateObject())
                     {
                         Collect(p.Value);
                     }
                     break;
-                case System.Text.Json.JsonValueKind.Number:
+                case JsonValueKind.Number:
                     // double.Parse of the text, not GetDouble: on .NET 10, GetDouble rounds "13555243883405077.000" (a
                     // midpoint followed by zeros) up instead of to even.
                     bcl.Add(double.Parse(e.GetRawText(), NumberStyles.Float, CultureInfo.InvariantCulture));
@@ -338,7 +340,7 @@ public class NumberTests
         int e2 = (int)((bits >> 52) & 0x7FF) - 1075; // d = mantissa * 2^e2, midpoint = (2 * mantissa + 1) * 2^(e2 - 1)
         int intDigits = Math.Max(1, (int)Math.Floor(Math.Log10(d)) + 1);
         int fraction = Math.Clamp(rng.Next(15, 19) - intDigits, 1, 22);
-        System.Numerics.BigInteger scaled = new System.Numerics.BigInteger(2 * mantissa + 1) * System.Numerics.BigInteger.Pow(10, fraction);
+        BigInteger scaled = new BigInteger(2 * mantissa + 1) * BigInteger.Pow(10, fraction);
         scaled = e2 - 1 >= 0 ? scaled << (e2 - 1) : scaled >> (1 - e2);
         string digits = (scaled + rng.Next(-1, 2)).ToString(CultureInfo.InvariantCulture).PadLeft(fraction + 1, '0');
         string text = digits[..^fraction] + "." + digits[^fraction..];
