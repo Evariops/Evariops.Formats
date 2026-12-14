@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
@@ -14,54 +15,24 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        if (args.Length > 0 && args[0] is "quick" or "walk" or "stage1" or "numbers" or "strings" or "phases" or "ndjson" or "deserialize" or "serialize")
+        // The Stopwatch modes; anything else goes to BenchmarkDotNet.
+        Func<string[], int>? mode = args.Length == 0 ? null : args[0] switch
         {
-            // Less noise for the Stopwatch modes: one core, high priority.
-            using var process = Process.GetCurrentProcess();
-            process.PriorityClass = ProcessPriorityClass.High;
-            if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
-            {
-                // SIMDJSON_BENCH_CORE picks the logical processor (default 4); choose one whose SMT sibling is idle.
-                int core = int.TryParse(Environment.GetEnvironmentVariable("SIMDJSON_BENCH_CORE"), out int c) ? c : 4;
-                process.ProcessorAffinity = (nint)(1L << core);
-            }
-        }
-
-        if (args.Length > 0 && args[0] == "quick")
+            "quick" => QuickBench.Run,
+            "walk" => QuickBench.ParseAndWalk,
+            "strings" => QuickBench.StringsOnly,
+            "numbers" => QuickBench.NumbersOnly,
+            "stage1" => QuickBench.Stage1Only,
+            "ndjson" => QuickBench.Ndjson,
+            "phases" => QuickBench.Phases,
+            "deserialize" => SerializationBench.Deserialize,
+            "serialize" => SerializationBench.Serialize,
+            _ => null,
+        };
+        if (mode is not null)
         {
-            return QuickBench.Run(args.Skip(1).ToArray());
-        }
-        if (args.Length > 0 && args[0] == "walk")
-        {
-            return QuickBench.ParseAndWalk(args.Skip(1).ToArray());
-        }
-        if (args.Length > 0 && args[0] == "strings")
-        {
-            return QuickBench.StringsOnly(args.Skip(1).ToArray());
-        }
-        if (args.Length > 0 && args[0] == "numbers")
-        {
-            return QuickBench.NumbersOnly(args.Skip(1).ToArray());
-        }
-        if (args.Length > 0 && args[0] == "stage1")
-        {
-            return QuickBench.Stage1Only(args.Skip(1).ToArray());
-        }
-        if (args.Length > 0 && args[0] == "ndjson")
-        {
-            return QuickBench.Ndjson(args.Skip(1).ToArray());
-        }
-        if (args.Length > 0 && args[0] == "phases")
-        {
-            return QuickBench.Phases(args.Skip(1).ToArray());
-        }
-        if (args.Length > 0 && args[0] == "deserialize")
-        {
-            return SerializationBench.Deserialize(args.Skip(1).ToArray());
-        }
-        if (args.Length > 0 && args[0] == "serialize")
-        {
-            return SerializationBench.Serialize(args.Skip(1).ToArray());
+            Quiet();
+            return mode(args[1..]);
         }
 
         IConfig config = DefaultConfig.Instance
@@ -70,6 +41,32 @@ internal static class Program
             .WithOrderer(new BenchmarkDotNet.Order.DefaultOrderer(BenchmarkDotNet.Order.SummaryOrderPolicy.Declared));
         BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args, config);
         return 0;
+    }
+
+    /// <summary>
+    /// Less noise for the Stopwatch modes: one logical processor (SIMDJSON_BENCH_CORE, default 4: choose one whose SMT
+    /// sibling is idle) at high priority, where the machine has it and the system allows it.
+    /// </summary>
+    internal static void Quiet()
+    {
+        using var process = Process.GetCurrentProcess();
+        try
+        {
+            process.PriorityClass = ProcessPriorityClass.High;
+        }
+        catch (Win32Exception)
+        {
+            Console.Error.WriteLine("note: normal priority (raising it takes privileges here)");
+        }
+        int core = int.TryParse(Environment.GetEnvironmentVariable("SIMDJSON_BENCH_CORE"), out int c) ? c : 4;
+        if ((OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) && core >= 0 && core < Environment.ProcessorCount)
+        {
+            process.ProcessorAffinity = (nint)(1L << core);
+        }
+        else
+        {
+            Console.Error.WriteLine($"note: not pinned (no logical processor {core} here)");
+        }
     }
 }
 
@@ -335,6 +332,19 @@ internal static class QuickBench
             start += length + 1;
         }
 
+        // Stage 1 with the kernel a parser picks here: the measurements run on any CPU.
+        return SimdJsonParser.BestImplementation switch
+        {
+            SimdJsonImplementation.Avx512 => Ndjson<Internal.Avx512Classifier>(json, lines, maxLine),
+            SimdJsonImplementation.Avx2 => Ndjson<Internal.Avx2Classifier>(json, lines, maxLine),
+            SimdJsonImplementation.Vector128 => Ndjson<Internal.Vector128Classifier>(json, lines, maxLine),
+            _ => Ndjson<Internal.ScalarClassifier>(json, lines, maxLine),
+        };
+    }
+
+    private static int Ndjson<TClassifier>(byte[] json, List<(int Start, int Length)> lines, int maxLine)
+        where TClassifier : struct, Internal.IBlockClassifier<TClassifier>
+    {
         uint[] indices = new uint[json.Length + Internal.Stage1.IndexSlack];
         ulong[] tape = new ulong[maxLine + 4096];
         byte[] strings = new byte[maxLine + 4096];
@@ -345,7 +355,7 @@ internal static class QuickBench
         {
             foreach ((int start, int length) in lines)
             {
-                Internal.Stage1.Run<Internal.Avx512Classifier>(json.AsSpan(start, length), indices, out _);
+                Internal.Stage1.Run<TClassifier>(json.AsSpan(start, length), indices, out _);
             }
         }));
         double i = Ns(Measure(json, () =>
@@ -353,7 +363,7 @@ internal static class QuickBench
             foreach ((int start, int length) in lines)
             {
                 ReadOnlySpan<byte> line = json.AsSpan(start, length);
-                Internal.Stage1.Run<Internal.Avx512Classifier>(line, indices, out int n);
+                Internal.Stage1.Run<TClassifier>(line, indices, out int n);
                 Internal.TapeBuilder.Build<Internal.NoNumberOffsets>(line, indices, n, tape, strings, 1024, out _);
             }
         }));
@@ -364,7 +374,7 @@ internal static class QuickBench
                 parser.TryParse(json.AsSpan(start, length), out _);
             }
         }));
-        double b = Ns(Measure(json, () => Internal.Stage1.Run<Internal.Avx512Classifier>(json, indices, out _)));
+        double b = Ns(Measure(json, () => Internal.Stage1.Run<TClassifier>(json, indices, out _)));
         // Full parse, then one field per document through the element API: the cost of reading after parsing.
         long sink = 0;
         double q = Ns(Measure(json, () =>
@@ -423,7 +433,7 @@ internal static class QuickBench
         var structurals = new List<int>(lines.Count);
         foreach ((int start, int length) in lines)
         {
-            Internal.Stage1.Run<Internal.Avx512Classifier>(json.AsSpan(start, length), indices, out int n);
+            Internal.Stage1.Run<TClassifier>(json.AsSpan(start, length), indices, out int n);
             structurals.Add(n);
         }
         structurals.Sort();
@@ -667,7 +677,7 @@ internal static class QuickBench
     private static uint[] StructuralsWhere(byte[] json, Func<byte, bool> first)
     {
         uint[] indices = new uint[json.Length + Internal.Stage1.IndexSlack];
-        Internal.Stage1.Run(new Internal.Avx2Classifier(), json, indices, out int count);
+        Internal.Stage1.Run<Internal.ScalarClassifier>(json, indices, out int count);
         return indices.Take(count).Where(i => first(json[i])).ToArray();
     }
 

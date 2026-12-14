@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
@@ -132,12 +133,21 @@ internal static class Program
             start += length + 1;
         }
 
-        using var process = Process.GetCurrentProcess();
-        process.PriorityClass = ProcessPriorityClass.High;
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        using (var process = Process.GetCurrentProcess())
         {
+            try
+            {
+                process.PriorityClass = ProcessPriorityClass.High;
+            }
+            catch (Win32Exception)
+            {
+                Console.Error.WriteLine("note: normal priority (raising it takes privileges here)");
+            }
             int core = int.TryParse(Environment.GetEnvironmentVariable("SIMDJSON_BENCH_CORE"), out int c) ? c : 4;
-            process.ProcessorAffinity = (nint)(1L << core);
+            if ((OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) && core >= 0 && core < Environment.ProcessorCount)
+            {
+                process.ProcessorAffinity = (nint)(1L << core);
+            }
         }
 
         var parser = new SimdJsonParser();
@@ -169,14 +179,14 @@ internal static class Program
 /// <summary>Bytes read and documents parsed, per worker and in total.</summary>
 internal sealed class Counts
 {
-    /// <summary>Error slot for a document that parses but whose root is not an object.</summary>
-    public const int NotAnObject = 15;
+    /// <summary>Error slot for a document that parses but whose root is not an object: after the codes of SimdJsonError.</summary>
+    public static readonly int NotAnObject = Enum.GetValues<SimdJsonError>().Length;
 
     public long CompressedBytes;
     public long UncompressedBytes;
     public long Lines;
     public long Valid;
-    public readonly long[] Errors = new long[16];
+    public readonly long[] Errors = new long[NotAnObject + 1];
 
     public void Add(Counts other)
     {
