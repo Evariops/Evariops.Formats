@@ -4,33 +4,35 @@
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <AssemblyName>Evariops.Formats.SimdJson</AssemblyName>
     <RootNamespace>Evariops.Formats.SimdJson</RootNamespace>
+    <IsPackable>true</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>SIMD JSON parser for .NET 10 and 11 (port of the simdjson algorithms): Span-based API, no allocation per parse, and typed reads and writes generated at build time.</Description>
     <PackageTags>json;simd;simdjson;parser;serializer;source-generator;avx512;avx2;neon;span;zero-allocation</PackageTags>
-    <!-- No version yet: nothing is published (PublicAPI.Shipped.txt is empty). -->
-    <Authors>Raphaël DUCOM</Authors>
-    <Copyright>Copyright (c) 2026 Raphaël DUCOM</Copyright>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The readme and the license travel with the package. -->
-    <None Include="..\..\README.md" Pack="true" PackagePath="" Visible="false" />
-    <None Include="..\..\LICENSE" Pack="true" PackagePath="" Visible="false" />
+    <!-- The readme on the package page. -->
+    <None Include="..\..\README.md" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
     <!--
       The source generator of [SimdJsonSerializable] ships in this package, under analyzers/dotnet/cs, as
-      System.Text.Json's does: one package, no dependency. The reference only orders the builds.
+      System.Text.Json's does: one package, no dependency. The reference only orders the builds; the target below
+      asks the generator's project where its assembly is.
     -->
     <ProjectReference Include="..\Evariops.Formats.SimdJson.SourceGeneration\Evariops.Formats.SimdJson.SourceGeneration.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
-    <None Include="..\Evariops.Formats.SimdJson.SourceGeneration\bin\$(Configuration)\netstandard2.0\Evariops.Formats.SimdJson.SourceGeneration.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
+
+  <Target Name="PackSourceGenerator" BeforeTargets="_GetPackageFiles">
+    <MSBuild Projects="..\Evariops.Formats.SimdJson.SourceGeneration\Evariops.Formats.SimdJson.SourceGeneration.csproj" Targets="GetTargetPath">
+      <Output TaskParameter="TargetOutputs" ItemName="SourceGeneratorAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <None Include="@(SourceGeneratorAssembly)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <!-- The library is verifiable code: no unsafe blocks (AllowUnsafeBlocks is off) and none of these APIs. -->
@@ -39,17 +41,18 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Evariops.Formats.SimdJson.Tests" />
+    <!-- The benchmarks time the internal stages one by one (stage 1, the tape, the number batches). -->
     <InternalsVisibleTo Include="Evariops.Formats.SimdJson.Benchmarks" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <!-- The public API is listed in PublicAPI.Shipped.txt / PublicAPI.Unshipped.txt (picked up by the package):
          any change to it fails the build until the files are updated. -->
-    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0">
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>

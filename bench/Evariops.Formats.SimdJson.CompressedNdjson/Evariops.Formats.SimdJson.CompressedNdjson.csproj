@@ -3,7 +3,6 @@
   <PropertyGroup>
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <OutputType>Exe</OutputType>
-    <IsPackable>false</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
@@ -29,8 +28,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" />
-    <PackageReference Include="ManagedCompressions.Zstd" Version="0.5.0" />
-    <PackageReference Include="ManagedCompressions.Lz4" Version="0.5.0" />
+    <PackageReference Include="ManagedCompressions.Zstd" />
+    <PackageReference Include="ManagedCompressions.Lz4" />
   </ItemGroup>
 
 </Project>
