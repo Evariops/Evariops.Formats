@@ -47,6 +47,9 @@ CH_SERVER_CONFIG = """<clickhouse>
     <tmp_path>{w}/tmp/</tmp_path>
     <user_files_path>{w}/user_files/</user_files_path>
     <format_schema_path>{w}/format_schemas/</format_schema_path>
+    <!-- The table of a thousand files outgrows the 50 GB that ClickHouse lets a query drop by default. -->
+    <max_table_size_to_drop>0</max_table_size_to_drop>
+    <max_partition_size_to_drop>0</max_partition_size_to_drop>
     <!-- The users, profiles and quotas below: users_xml reads them from this very file. -->
     <user_directories>
         <users_xml><path>{w}/config.xml</path></users_xml>
@@ -142,7 +145,8 @@ def client(query=None, stdin=None, extra=()):
     command = [CH, 'client', '--port', '19000'] + list(extra)
     if query is not None:
         command += ['--query', query]
-    return subprocess.run(command, input=stdin, capture_output=True, text=True)
+    # An error can quote the bytes of an invalid document, which need not be UTF-8.
+    return subprocess.run(command, input=stdin, capture_output=True, text=True, errors='replace')
 
 
 def ch_start():
