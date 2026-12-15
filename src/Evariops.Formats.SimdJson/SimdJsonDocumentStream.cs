@@ -21,12 +21,16 @@ public ref struct SimdJsonDocumentStream
     private int _next;             // next structural
     private SimdJsonError _error;  // a stage 1 error before the first document, then the error that ended the stream
     private bool _done;            // no more documents: set at once on a stage 1 error or without a parser
-    // The current document, in parts (see Current): the parser's document, its root (tape index 1) and its generation;
-    // null, 0 and 0 without one, which make default.
+    // The current document, in parts (see Current): the parser's document, its root and its generation; null, 0 and 0
+    // without one, which make default.
     private SimdJsonDocument? _current;
     private int _root;
     private int _generation;
     private int _offset;
+    // The documents built by one call of the tape builder (see TapeBuilder.BuildNext): the tape index of the next one's
+    // root, and the structural after the last one.
+    private int _following;
+    private int _built;
     private bool _keepNumberOffsets; // for typed reads (see INumberOffsets)
 
     internal SimdJsonDocumentStream(SimdJsonParser parser, ReadOnlySpan<byte> utf8Json, int version, int count, int bound, SimdJsonError error)
@@ -44,7 +48,11 @@ public ref struct SimdJsonDocumentStream
     internal readonly ReadOnlySpan<byte> Input => _utf8Json;
 
     /// <summary>Makes the next documents keep the input offsets of their numbers, for typed reads.</summary>
-    internal void KeepNumberOffsets() => _keepNumberOffsets = true;
+    internal void KeepNumberOffsets()
+    {
+        _keepNumberOffsets = true;
+        _built = _next; // the next document starts a call, which tests the mode
+    }
 
     /// <summary>The current document's tape, generation and root, for a typed read.</summary>
     internal readonly SimdJsonDocument? CurrentDocument => _current;
@@ -93,33 +101,61 @@ public ref struct SimdJsonDocumentStream
     /// <exception cref="InvalidOperationException">The parser has parsed another input since this stream was created.</exception>
     public bool TryMoveNext(out SimdJsonError error)
     {
-        // The common case first, in as few instructions as possible: a document that is an array or an object, parsed
-        // by the tape builder of streams directly (each document of NDJSON pays for this path).
+        // The common case first, in as few instructions as possible: a document that is an array or an object, built
+        // by the tape builder of streams with the documents that follow it, and taken from the tape (each document of
+        // NDJSON pays for this path). Within the documents of one call, only the version needs a test: the others hold
+        // from the call (the end of the input, an error, typed reads and a default stream all start a call).
         int start = _next;
         SimdJsonParser? parser = _parser;
-        if (start < _count && !_done && parser is not null && !_keepNumberOffsets)
+        int root = _following;
+        if (start != _built)
+        {
+            if (parser!.InputVersion != _version)
+            {
+                SimdJsonParser.ThrowStreamReplaced();
+            }
+        }
+        else if (start < _count && !_done && parser is not null && !_keepNumberOffsets)
         {
             if (parser.InputVersion != _version)
             {
                 SimdJsonParser.ThrowStreamReplaced();
             }
-            SimdJsonDocument document = parser.Document;
-            int generation = ++document.Generation; // no tape length: nothing reads it for the documents of a stream
-            uint[] structurals = parser.Structurals;
-            int end = TapeBuilder.BuildNext<NoNumberOffsets>(_utf8Json, structurals, parser.Chars, document.Tape, document.Strings, start, _bound, parser.MaxDepth);
-            _offset = (int)structurals[start];
-            if (end > 0)
+            SimdJsonDocument built = parser.Document;
+            ulong[] tape = built.Tape;
+            int end = TapeBuilder.BuildNext<NoNumberOffsets>(_utf8Json, parser.Structurals, parser.Chars, tape, built.Strings, start, _bound, parser.MaxDepth);
+            if (end <= 0)
             {
-                _next = end;
-                _current = document;
-                _root = 1;
-                _generation = generation;
-                error = SimdJsonError.None;
-                return true;
+                // A scalar, or an error: the next call returns it, after the documents before it if any.
+                int before = end < 0 ? TapeBuilder.BuiltBefore(tape, start, _bound) : start;
+                if (before == start)
+                {
+                    _offset = parser.StructuralOffset(start);
+                    return Fallback(start, end, out error);
+                }
+                tape[0] = TapeType.Make(TapeType.Root, (uint)tape[1] + 1); // it held the depth
+                end = before;
             }
-            return Fallback(start, end, out error);
+            _built = end;
+            root = 1;
         }
-        return MoveNextSlow(out error);
+        else
+        {
+            return MoveNextSlow(out error);
+        }
+        // The root's opening word points at its closing root word, which holds the next structural; the next
+        // document's root follows it.
+        SimdJsonDocument document = parser.Document;
+        ulong[] words = document.Tape;
+        int after = (int)(uint)words[root];
+        _following = after + 1;
+        _next = (int)(uint)words[after];
+        _offset = (int)parser.Structurals[start];
+        _current = document;
+        _root = root;
+        _generation = ++document.Generation; // no tape length: nothing reads it for the documents of a stream
+        error = SimdJsonError.None;
+        return true;
     }
 
     /// <summary>
@@ -161,10 +197,9 @@ public ref struct SimdJsonDocumentStream
             return false;
         }
 
+        // Typed reads: the documents that the fast path does not take.
         int start = _next;
-        error = _keepNumberOffsets
-            ? _parser.ParseNext<KeepNumberOffsets>(_utf8Json, _version, ref _next, _count, _bound)
-            : _parser.ParseNext<NoNumberOffsets>(_utf8Json, _version, ref _next, _count, _bound);
+        error = _parser.ParseNextKeepingNumberOffsets(_utf8Json, _version, ref _next, _count, _bound);
         _offset = _parser.StructuralOffset(start);
         return Finish(error);
     }
@@ -172,6 +207,7 @@ public ref struct SimdJsonDocumentStream
     /// <summary>The end of <see cref="TryMoveNext"/> once a document is parsed, or not.</summary>
     private bool Finish(SimdJsonError error)
     {
+        _built = _next; // a document outside the calls of the tape builder of streams: the next one starts a call
         if (error != SimdJsonError.None)
         {
             _error = error;

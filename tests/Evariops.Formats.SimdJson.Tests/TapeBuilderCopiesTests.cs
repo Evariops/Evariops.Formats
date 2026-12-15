@@ -6,7 +6,7 @@ namespace Evariops.Formats.SimdJson.Tests;
 
 /// <summary>
 /// The tape builder exists three times: <see cref="TapeBuilder.Build{TOffsets}"/>, <see cref="TapeBuilder.BuildDeferred"/>
-/// (numbers parsed afterwards by a batch) and <see cref="TapeBuilder.BuildNext{TOffsets}"/> (one document of a stream),
+/// (numbers parsed afterwards by a batch) and <see cref="TapeBuilder.BuildNext{TOffsets}"/> (the documents of a stream),
 /// copies of one state machine kept apart for the register allocator. These tests run the three on the same documents
 /// and compare the tapes word for word, and the strings byte for byte, so that a fix made to one copy and not to the
 /// others fails here.
@@ -99,7 +99,7 @@ public class TapeBuilderCopiesTests
             }
             (ulong[] tape, byte[] strings) = Buffers(json, n);
             SimdJsonError error = TapeBuilder.Build<NoNumberOffsets>(json, idx, n, tape, strings, MaxDepth, out _);
-            (tape, strings) = Buffers(json, n);
+            (tape, strings) = Buffers(json, n, TapeBuilder.BatchWords);
             int end = TapeBuilder.BuildNext<NoNumberOffsets>(json, idx, Chars(json, idx), tape, strings, 0, n, MaxDepth);
             string text = Encoding.UTF8.GetString(json);
             if (error == SimdJsonError.None)
@@ -173,8 +173,8 @@ public class TapeBuilderCopiesTests
         return length == TapeType.LongString ? BitConverter.ToInt32(strings, (int)(word & 0x7FFFFFFF) - 4) : (int)length;
     }
 
-    private static (ulong[] Tape, byte[] Strings) Buffers(byte[] json, int n)
-        => (new ulong[(int)Math.Min((long)json.Length + 3, 2L * n + 2) + 8], new byte[json.Length + 128]);
+    private static (ulong[] Tape, byte[] Strings) Buffers(byte[] json, int n, int extraWords = 0)
+        => (new ulong[(int)Math.Min((long)json.Length + 3, 2L * n + 2) + 8 + extraWords], new byte[json.Length + 128]);
 
     private static (uint[] Index, int Count) Index(byte[] json)
     {
@@ -207,10 +207,17 @@ public class TapeBuilderCopiesTests
         where TOffsets : struct, INumberOffsets
     {
         (uint[] idx, int n) = Index(json);
-        (ulong[] tape, byte[] strings) = Buffers(json, n);
+        (ulong[] tape, byte[] strings) = Buffers(json, n, TapeBuilder.BatchWords);
         Assert.Equal(n, TapeBuilder.BuildNext<TOffsets>(json, idx, Chars(json, idx), tape, strings, 0, n, MaxDepth));
-        // The root word holds the length of the tape.
-        return (tape, strings, (int)(uint)tape[0]);
+        // The root word holds the length of the tape. Without the offsets, the closing root word holds the structural after
+        // the document, where the next document of the call would start; Build writes 0 there.
+        int length = (int)(uint)tape[0];
+        if (!TOffsets.Keep)
+        {
+            Assert.Equal(TapeType.Make(TapeType.Root, (uint)n), tape[length - 1]);
+            tape[length - 1] = TapeType.Make(TapeType.Root, 0);
+        }
+        return (tape, strings, length);
     }
 
     private static (ulong[], byte[], int) RunDeferred<TOffsets>(byte[] json, bool avx512)

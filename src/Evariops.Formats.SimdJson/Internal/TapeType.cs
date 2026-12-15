@@ -6,7 +6,9 @@ namespace Evariops.Formats.SimdJson.Internal;
 /// <remarks>
 /// Each tape word is 64 bits: the top 8 bits hold the type character, the low 56 bits the payload.
 /// <list type="bullet">
-/// <item><c>r</c>: root. Word 0 points one past the final root word; the final root word points to 0.</item>
+/// <item><c>r</c>: root. Word 0 points one past the final root word; the final root word points to 0. The documents
+/// of a stream that one call of the tape builder builds follow one another, each one ending with a root word that
+/// holds the structural after it (see <c>TapeBuilder.BuildNext</c>).</item>
 /// <item><c>{</c> / <c>[</c>: bits 0-31 = index one past the matching close word, bits 32-55 = element count (saturated at 0xFFFFFF).</item>
 /// <item><c>}</c> / <c>]</c>: index of the matching open word.</item>
 /// <item><c>"</c> (string value) / <c>k</c> (property name): bits 0-30 = offset of the unescaped UTF-8 bytes in the

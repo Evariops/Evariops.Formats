@@ -67,6 +67,46 @@ internal static class TapeBuilder
     /// <summary>Where the nesting depth lives in <see cref="Build"/> (see its remarks): true when number batches exist.</summary>
     private static bool DepthInTape => NumberBatchAvx2.IsSupported;
 
+    /// <summary>
+    /// The tape words after which <see cref="BuildNext{TOffsets}"/> starts no other document: a few small documents per
+    /// call (three records of D. Lemire's compressed-JSON demo, of 23 words each).
+    /// </summary>
+    /// <remarks>
+    /// More documents per call save few more instructions, and cost mispredictions: the branches of a reader that tests
+    /// the values of a document (a boolean, the length of an array) are predicted from the global history, which still
+    /// holds the branches of the document's build when a few documents separate them, and no longer does past that.
+    /// On the demo's records, 2 documents per call cost 0.03 more mispredictions per record, 3 documents 0.1, 4
+    /// documents 0.33, 22 documents (512 words) 0.66, which undoes the gain.
+    /// </remarks>
+    internal const int BatchWords = 64;
+
+    /// <summary>
+    /// The structural after the documents that <see cref="BuildNext{TOffsets}"/> built before the invalid one that ended
+    /// its call with an error; <paramref name="root"/> when it built none. Each document's root is followed by the next
+    /// one's, and the root of the invalid document still holds the parent frame of a root, 0 (see
+    /// <see cref="Build{TOffsets}"/>).
+    /// </summary>
+    internal static int BuiltBefore(ulong[] tape, int root, int bound)
+    {
+        int built = root;
+        if (root >= bound)
+        {
+            return built; // the call failed before it wrote the first document's root
+        }
+        int i = 1;
+        while ((uint)i < (uint)tape.Length && (tape[i] >> 56) is TapeType.StartObject or TapeType.StartArray)
+        {
+            int end = (int)(uint)tape[i]; // the closing root word
+            if ((uint)end >= (uint)tape.Length)
+            {
+                break;
+            }
+            built = (int)(uint)tape[end];
+            i = end + 1;
+        }
+        return built;
+    }
+
     /// <summary>Builds the tape of a document whose root is an object or an array.</summary>
     /// <param name="buf">The input.</param>
     /// <param name="idx">The structural indices (the first <paramref name="n"/> entries are valid).</param>
@@ -397,29 +437,46 @@ internal static class TapeBuilder
     }
 
     /// <summary>
-    /// <see cref="Build"/> for a document of a stream (<see cref="SimdJsonParser.ParseMany"/>): the document starts at
-    /// structural <paramref name="root"/> and ends where its root closes, before more documents.
+    /// <see cref="Build"/> for the documents of a stream (<see cref="SimdJsonParser.ParseMany"/>): the first one starts
+    /// at structural <paramref name="root"/> and ends where its root closes; with <see cref="NoNumberOffsets"/>, the
+    /// documents that follow it are built in the same call, one after the other on the tape, up to
+    /// <see cref="BatchWords"/> tape words.
     /// </summary>
     /// <param name="buf">The input.</param>
     /// <param name="idx">The structural indices.</param>
     /// <param name="chars">The structural characters: <c>chars[k] == buf[idx[k]]</c>.</param>
-    /// <param name="root">The structural that opens the document: <c>{</c> or <c>[</c>.</param>
+    /// <param name="root">The structural that opens the first document: <c>{</c> or <c>[</c>.</param>
     /// <param name="bound">
-    /// The structurals the document may read: the last one, <c>idx[bound - 1]</c>, is a closing bracket (the last one
+    /// The structurals the documents may read: the last one, <c>idx[bound - 1]</c>, is a closing bracket (the last one
     /// of the input), which keeps the reads of the next structural in range as in <see cref="Build"/>.
     /// </param>
-    /// <param name="tape">The tape; at least <c>min(buf.Length + 3, 2 * bound + 2)</c> words plus 8.</param>
+    /// <param name="tape">
+    /// The tape; at least <c>min(buf.Length + 3, 2 * bound + 2)</c> words plus 8, and <see cref="BatchWords"/> more with
+    /// <see cref="NoNumberOffsets"/>.
+    /// </param>
     /// <param name="strings">The string buffer; at least <c>buf.Length + 128</c> bytes.</param>
     /// <param name="maxDepth">Maximum nesting depth.</param>
     /// <returns>
-    /// On success, the structural after the one that closes the document (at least 1); 0 when the document is not an
-    /// array or an object (left to <see cref="BuildScalarDocument"/>); otherwise the error, negated.
+    /// On success, the structural after the last document built (at least 1); 0 when the first document is not an
+    /// array or an object (left to <see cref="BuildScalarDocument"/>); otherwise the error, negated, of the document
+    /// that ends the call: the documents before it are built (see <see cref="BuiltBefore"/>).
     /// </returns>
     /// <remarks>
+    /// <para>
     /// A copy of <see cref="Build{TOffsets}"/> rather than parameters added to it: the register allocator is sensitive to
     /// any change of the method (a start structural and an end position as parameters cost twitter 1% to 3%). Numbers
     /// are parsed in place, without <see cref="NumberBatch"/>: the documents of a stream are mostly small, and their
     /// structurals are not counted before their tape is built.
+    /// </para>
+    /// <para>
+    /// The documents of one call lie on the tape one after the other, each one as the document of <see cref="Build"/>
+    /// without its first root word: the root's opening word, which points at its closing root word, the values, the
+    /// closing root word, which holds the structural after the document (0 after the document of
+    /// <see cref="KeepNumberOffsets"/>, as after the document of <see cref="Build"/>). The next document's root follows.
+    /// <c>tape[0]</c> is the first document's root word, written last. The call stops before a document that is not an
+    /// array or an object, and an invalid document ends it with its error: the next call starts there. Building the
+    /// documents of small records in one call saves the call, its prologue and its checks for each of them.
+    /// </para>
     /// </remarks>
     public static int BuildNext<TOffsets>(ReadOnlySpan<byte> buf, uint[] idx, byte[] chars, ulong[] tape, byte[] strings, int root, int bound, int maxDepth)
         where TOffsets : struct, INumberOffsets
@@ -470,6 +527,7 @@ internal static class TapeBuilder
             }
             depth++;
         }
+    ObjectOpen:
         tape[tp] = frame; // parent frame, restored when this object closes
         frame = (ulong)(uint)tp << 32;
         tp++;
@@ -770,6 +828,7 @@ internal static class TapeBuilder
             }
             depth++;
         }
+    ArrayOpen:
         tape[tp] = frame; // parent frame, restored when this array closes
         frame = ((ulong)(uint)tp << 32) | ArrayBit;
         tp++;
@@ -815,8 +874,40 @@ internal static class TapeBuilder
         goto Continue;
 
     DocumentEnd:
-        tape[0] = TapeType.Make(TapeType.Root, (uint)(tp + 1));
-        tape[tp] = TapeType.Make(TapeType.Root, 0);
+        if (TOffsets.Keep)
+        {
+            // One document: the typed reads of a stream read it at tape index 1.
+            tape[0] = TapeType.Make(TapeType.Root, (uint)(tp + 1));
+            tape[tp] = TapeType.Make(TapeType.Root, 0);
+            return pos;
+        }
+        // The closing root word holds the structural after the document. The next document, an array or an object,
+        // follows it on the tape while the call has written fewer than BatchWords words (the tape of streams has them
+        // in addition to the words of any one document); it enters past the test of the depth, which is 1 again.
+        tape[tp++] = TapeType.Make(TapeType.Root, (uint)pos);
+        if (pos < bound && tp < BatchWords)
+        {
+            c = chars[pos];
+            if (c == (byte)'{')
+            {
+                pos++;
+                if (!DepthInTape)
+                {
+                    depth = 1;
+                }
+                goto ObjectOpen;
+            }
+            if (c == (byte)'[')
+            {
+                pos++;
+                if (!DepthInTape)
+                {
+                    depth = 1;
+                }
+                goto ArrayOpen;
+            }
+        }
+        tape[0] = TapeType.Make(TapeType.Root, (uint)tape[1] + 1);
         return pos;
     }
 

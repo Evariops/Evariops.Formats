@@ -121,6 +121,11 @@ public class ParseManyTests
     [InlineData("1\"a\"", 0, 0, SimdJsonError.InvalidNumber)]
     [InlineData("{\"a\":\"\\x\"}", 0, 0, SimdJsonError.InvalidEscape)]
     [InlineData("[1]\n[[[2]]]\n[3]", 1, 4, SimdJsonError.DepthExceeded)]
+    // After documents that the tape builder of streams builds in the same call as the invalid one.
+    [InlineData("[1]\n[2]\n[3]\n[4]\n{\"b\":}\n[5]", 4, 16, SimdJsonError.InvalidStructure)]
+    [InlineData("[1]\n[2]\n[[[3]]]", 2, 8, SimdJsonError.DepthExceeded)]
+    [InlineData("{\"a\":1}\n{\"a\":{\"b\":{}}}", 1, 8, SimdJsonError.DepthExceeded)]
+    [InlineData("[1]\n[2]\n[3", 2, 8, SimdJsonError.IncompleteArrayOrObject)]
     public void Ends_at_the_first_invalid_document(string input, int valid, int offset, SimdJsonError expected)
     {
         var parser = new SimdJsonParser(maxDepth: 2);
@@ -164,6 +169,39 @@ public class ParseManyTests
         Assert.False(stream.TryMoveNext(out SimdJsonError error));
         Assert.Equal(expected, error);
         Assert.Equal(0, stream.CurrentOffset);
+    }
+
+    [Fact]
+    public void Documents_built_in_one_call_have_their_own_root()
+    {
+        // Small documents: the tape builder of streams builds a few of them in one call, one after the other on the tape.
+        var parser = new SimdJsonParser(maxDepth: 3);
+        var text = new StringBuilder();
+        for (int i = 0; i < 40; i++)
+        {
+            text.Append(i % 3 == 0 ? "[[[1]],[2]]\n" : "").Append("{\"a\":[").Append(i).Append(",{\"b\":\"").Append(i).Append("\"}]}\n");
+        }
+        int k = 0;
+        foreach (SimdJsonElement document in parser.ParseMany(Utf8(text.ToString())))
+        {
+            if (document.ValueKind == SimdJsonValueKind.Array)
+            {
+                Assert.Equal("[[[1]],[2]]", document.ToJsonString()); // at the maximum depth
+                continue;
+            }
+            Assert.Equal(k, document["a"u8][0].GetInt64());
+            Assert.Equal(k.ToString(CultureInfo.InvariantCulture), document["a"u8][1]["b"u8].GetString());
+
+            // The path of a typed read's error starts at the root of the document, not at the first one of the call.
+            SimdJsonReader reader = document["a"u8][1].CreateReader();
+            Assert.True(reader.Read()); // {
+            Assert.True(reader.Read()); // "b"
+            Assert.True(reader.Read()); // its value
+            reader.Fail(SimdJsonError.UnexpectedType, "int");
+            Assert.Equal("$.a[1].b", reader.CreateException().Path);
+            k++;
+        }
+        Assert.Equal(40, k);
     }
 
     [Fact]
@@ -261,7 +299,7 @@ public class ParseManyTests
             {
                 using var expected = JsonDocument.Parse(documents[k], new JsonDocumentOptions { MaxDepth = 2048 });
                 DomComparer.AssertEqual(document, expected.RootElement);
-                TapeChecks.AssertNoNumberOffsets(parser, 1, SimdJsonElement.NextIndex(parser.Document, 1));
+                TapeChecks.AssertNoNumberOffsets(parser, document.TapeIndex, SimdJsonElement.NextIndex(parser.Document, document.TapeIndex));
                 Assert.Equal(single.Parse(documents[k]).ToJsonString(), document.ToJsonString());
                 k++;
             }

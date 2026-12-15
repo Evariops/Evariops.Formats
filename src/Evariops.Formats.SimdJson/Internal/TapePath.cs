@@ -12,7 +12,11 @@ internal static class TapePath
     /// <summary>The longest property name written into a path, in UTF-16 characters.</summary>
     private const int MaxNameLength = 64;
 
-    /// <summary>The path from the root (tape index 1) to the value, property name or closing bracket at <paramref name="target"/>.</summary>
+    /// <summary>
+    /// The path from the root of its document to the value, property name or closing bracket at
+    /// <paramref name="target"/>. The root is at tape index 1, or follows the closing root word of the document before
+    /// it among those that the tape builder of streams built together (see <see cref="TapeBuilder.BuildNext{TOffsets}"/>).
+    /// </summary>
     public static string Build(ulong[] tape, byte[] strings, int target)
     {
         var path = new StringBuilder("$");
@@ -27,7 +31,18 @@ internal static class TapePath
             target = (int)(uint)tape[target];
         }
 
+        // The document's root: each root points at its closing root word, which the next document's root follows.
         int i = 1;
+        while ((uint)i < (uint)tape.Length)
+        {
+            int after = (int)(uint)tape[i];
+            if (target <= after || (uint)(after + 1) >= (uint)tape.Length || SimdJsonElement.TypeOf(tape[i]) is not (TapeType.StartObject or TapeType.StartArray))
+            {
+                break;
+            }
+            i = after + 1;
+        }
+
         while (i != target && (uint)i < (uint)tape.Length)
         {
             ulong word = tape[i];

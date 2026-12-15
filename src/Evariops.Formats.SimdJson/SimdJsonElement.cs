@@ -666,6 +666,9 @@ public readonly struct SimdJsonElement
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static byte TypeOf(ulong word) => (byte)(word >> 56);
 
+    /// <summary>The value's tape index (tests).</summary>
+    internal int TapeIndex => _index;
+
     /// <summary>Whether <paramref name="word"/> is of type <paramref name="type"/>: compared in 64 bits, the type needs no zero extension from a byte.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool HasType(ulong word, byte type) => word >> 56 == type;
