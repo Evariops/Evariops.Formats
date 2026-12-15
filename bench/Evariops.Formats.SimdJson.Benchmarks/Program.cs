@@ -151,13 +151,19 @@ public class KernelBenchmarks
     public int Parse() => (int)_parser.Parse(_json).ValueKind;
 }
 
-/// <summary>Parse then read every value (sum of numbers, total string length).</summary>
+/// <summary>
+/// Parse, then read every value, the same way on every side: each string and property name as a .NET string
+/// (unescaped, UTF-8 validated, transcoded), each number as a double. The checksum adds the bits of every double, the
+/// length of every string and 1 per literal, as integers: exact in any order, so that a walk of the tree and a pass of a
+/// reader get the same one, which Setup checks. "SimdJson, UTF-8" reads the strings as UTF-8 spans instead, without a
+/// copy, and sums as the walk mode does: it compares with the other SimdJson rows only.
+/// </summary>
 public class ParseAndReadBenchmarks
 {
     private byte[] _json = [];
     private SimdJsonParser _parser = null!;
 
-    [Params("twitter", "citm_catalog", "canada")]
+    [Params("twitter", "citm_catalog", "canada", "gsoc-2018", "github_events", "mesh", "numbers", "update-center", "twitterescaped")]
     public string File { get; set; } = "";
 
     [GlobalSetup]
@@ -166,23 +172,82 @@ public class ParseAndReadBenchmarks
         _json = Data.Load(File);
         _parser = new SimdJsonParser();
         _parser.EnsureCapacity(_json.Length);
+        long[] sums = [SimdJson(), SimdJsonReader(), StjDocument(), StjReader()];
+        if (sums.Any(s => s != sums[0]))
+        {
+            throw new InvalidOperationException($"{File}: the checksums differ: {string.Join(", ", sums)}");
+        }
     }
 
     [Benchmark(Description = "SimdJson")]
-    public double SimdJson() => Walk(_parser.Parse(_json));
+    public long SimdJson() => Walk(_parser.Parse(_json));
 
     [Benchmark(Description = "SimdJson reader")]
-    public double SimdJsonReader() => ReadAll(_parser.Parse(_json).CreateReader());
+    public long SimdJsonReader() => ReadAll(_parser.Parse(_json).CreateReader());
 
     [Benchmark(Description = "STJ JsonDocument")]
-    public double StjDocument()
+    public long StjDocument()
     {
         using var doc = JsonDocument.Parse(_json);
         return Walk(doc.RootElement);
     }
 
+    [Benchmark(Description = "STJ Utf8JsonReader")]
+    public long StjReader()
+    {
+        var reader = new Utf8JsonReader(_json);
+        long sum = 0;
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.PropertyName:
+                case JsonTokenType.String:
+                    sum += reader.GetString()!.Length;
+                    break;
+                case JsonTokenType.Number:
+                    sum += Bits(reader.GetDouble());
+                    break;
+                case JsonTokenType.True:
+                case JsonTokenType.False:
+                case JsonTokenType.Null:
+                    sum += 1;
+                    break;
+            }
+        }
+        return sum;
+    }
+
+    [Benchmark(Description = "SimdJson, UTF-8")]
+    public double SimdJsonUtf8() => WalkUtf8(_parser.Parse(_json));
+
     /// <summary>Same sum as <see cref="Walk(SimdJsonElement)"/>, with the forward reader.</summary>
-    internal static double ReadAll(Evariops.Formats.SimdJson.SimdJsonReader reader)
+    internal static long ReadAll(Evariops.Formats.SimdJson.SimdJsonReader reader)
+    {
+        long sum = 0;
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case SimdJsonTokenType.PropertyName:
+                case SimdJsonTokenType.String:
+                    sum += reader.GetString().Length;
+                    break;
+                case SimdJsonTokenType.Number:
+                    sum += Bits(reader.GetDouble());
+                    break;
+                case SimdJsonTokenType.True:
+                case SimdJsonTokenType.False:
+                case SimdJsonTokenType.Null:
+                    sum += 1;
+                    break;
+            }
+        }
+        return sum;
+    }
+
+    /// <summary>Same sum as <see cref="WalkUtf8(SimdJsonElement)"/>, with the forward reader.</summary>
+    internal static double ReadAllUtf8(Evariops.Formats.SimdJson.SimdJsonReader reader)
     {
         double sum = 0;
         while (reader.Read())
@@ -206,7 +271,35 @@ public class ParseAndReadBenchmarks
         return sum;
     }
 
-    internal static double Walk(SimdJsonElement e)
+    internal static long Walk(SimdJsonElement e)
+    {
+        switch (e.ValueKind)
+        {
+            case SimdJsonValueKind.Object:
+                long o = 0;
+                foreach (SimdJsonProperty p in e.EnumerateObject())
+                {
+                    o += p.Name.Length + Walk(p.Value);
+                }
+                return o;
+            case SimdJsonValueKind.Array:
+                long a = 0;
+                foreach (SimdJsonElement item in e.EnumerateArray())
+                {
+                    a += Walk(item);
+                }
+                return a;
+            case SimdJsonValueKind.String:
+                return e.GetString().Length;
+            case SimdJsonValueKind.Number:
+                return Bits(e.GetDouble());
+            default:
+                return 1;
+        }
+    }
+
+    /// <summary>The walk of the <c>walk</c> mode and of the C++ harness: strings as UTF-8, their length in bytes.</summary>
+    internal static double WalkUtf8(SimdJsonElement e)
     {
         switch (e.ValueKind)
         {
@@ -214,14 +307,14 @@ public class ParseAndReadBenchmarks
                 double o = 0;
                 foreach (SimdJsonProperty p in e.EnumerateObject())
                 {
-                    o += p.Utf8Name.Length + Walk(p.Value);
+                    o += p.Utf8Name.Length + WalkUtf8(p.Value);
                 }
                 return o;
             case SimdJsonValueKind.Array:
                 double a = 0;
                 foreach (SimdJsonElement item in e.EnumerateArray())
                 {
-                    a += Walk(item);
+                    a += WalkUtf8(item);
                 }
                 return a;
             case SimdJsonValueKind.String:
@@ -233,19 +326,19 @@ public class ParseAndReadBenchmarks
         }
     }
 
-    private static double Walk(JsonElement e)
+    private static long Walk(JsonElement e)
     {
         switch (e.ValueKind)
         {
             case JsonValueKind.Object:
-                double o = 0;
+                long o = 0;
                 foreach (JsonProperty p in e.EnumerateObject())
                 {
                     o += p.Name.Length + Walk(p.Value);
                 }
                 return o;
             case JsonValueKind.Array:
-                double a = 0;
+                long a = 0;
                 foreach (JsonElement item in e.EnumerateArray())
                 {
                     a += Walk(item);
@@ -254,11 +347,14 @@ public class ParseAndReadBenchmarks
             case JsonValueKind.String:
                 return e.GetString()!.Length;
             case JsonValueKind.Number:
-                return e.GetDouble();
+                return Bits(e.GetDouble());
             default:
                 return 1;
         }
     }
+
+    /// <summary>The bits of a double, for the checksum; both zeros count as 0, as <c>-0</c> is an integer to SimdJson.</summary>
+    private static long Bits(double value) => value == 0 ? 0 : BitConverter.DoubleToInt64Bits(value);
 }
 
 /// <summary>Adds a GB/s column computed from the file size.</summary>
@@ -509,8 +605,8 @@ internal static class QuickBench
             var parser = new SimdJsonParser();
             double parse = Measure(json, () => parser.Parse(json));
             double checksum = 0;
-            double walk = Measure(json, () => checksum = ParseAndReadBenchmarks.Walk(parser.Parse(json)));
-            double read = Measure(json, () => ParseAndReadBenchmarks.ReadAll(parser.Parse(json).CreateReader()));
+            double walk = Measure(json, () => checksum = ParseAndReadBenchmarks.WalkUtf8(parser.Parse(json)));
+            double read = Measure(json, () => ParseAndReadBenchmarks.ReadAllUtf8(parser.Parse(json).CreateReader()));
             Console.WriteLine($"{name,-16}{json.Length / 1e6,8:F2}{parse,12:F2}{walk,17:F2}{read,14:F2}{checksum,22:R}");
         }
         return 0;
