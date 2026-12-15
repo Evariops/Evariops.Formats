@@ -109,22 +109,21 @@ internal sealed class LineParser
         long score = 0;
         foreach (SimdJsonProperty field in document.EnumerateObject())
         {
-            ReadOnlySpan<byte> key = field.Utf8Name;
-            if (key.SequenceEqual("active"u8))
+            if (field.NameEquals("active"u8))
             {
                 active = field.Value.GetBoolean();
             }
-            else if (key.SequenceEqual("user"u8))
+            else if (field.NameEquals("user"u8))
             {
                 foreach (SimdJsonElement tag in field.Value["tags"u8].EnumerateArray())
                 {
-                    if (tag.GetUtf8String().SequenceEqual("admin"u8))
+                    if (tag.ValueEquals("admin"u8))
                     {
                         admin = true;
                     }
                 }
             }
-            else if (key.SequenceEqual("score"u8))
+            else if (field.NameEquals("score"u8))
             {
                 score = field.Value.GetInt64();
             }
