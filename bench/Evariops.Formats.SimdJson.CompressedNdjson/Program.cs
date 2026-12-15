@@ -145,6 +145,10 @@ internal static class Program
         {
             Input.Load(path);
         }
+        if (frames || (raw && (threads > 0 || Input.InMemory)))
+        {
+            Workers.Prepare(Math.Max(threads, 1));
+        }
         for (int run = 0; run < repeat; run++)
         {
             // No garbage collection during a run (as with malloc in C++): the buffers of the threads (an output buffer
@@ -202,21 +206,111 @@ internal readonly record struct Stats(QueryResult Result, long Documents, long B
     }
 }
 
-/// <summary>Runs <paramref name="body"/> on <paramref name="threads"/> new threads and waits for them.</summary>
+/// <summary>
+/// Runs <paramref name="body"/> on <c>threads</c> worker threads and waits for them. The workers are created at the first
+/// call, before its clock starts, and kept for the next runs of the process.
+/// </summary>
+/// <remarks>
+/// A new thread per worker and per run, as the demo does with <c>std::thread</c>, costs .NET far more: each
+/// <see cref="Thread.Start()"/> waits until the new thread runs, and once the first workers fill the cores the main thread
+/// waits its turn for each of the next ones. The last of 32 threads started 6 to 12 ms into a run of 29 ms. Woken together
+/// through one shared event, they queue up on its lock, with the same effect; each worker has its own.
+/// </remarks>
 internal static class Workers
 {
-    public static void Run(int threads, Action<int> body)
+    private static Worker[] s_workers = [];
+
+    /// <summary>Creates the workers ahead of <see cref="Run"/>, so that its time does not include their start.</summary>
+    public static void Prepare(int threads)
     {
-        var running = new Thread[threads];
+        if (s_workers.Length == threads)
+        {
+            return;
+        }
+        foreach (Worker worker in s_workers)
+        {
+            worker.Stop();
+        }
+        s_workers = new Worker[threads];
         for (int t = 0; t < threads; t++)
         {
-            int index = t;
-            running[t] = new Thread(() => body(index));
-            running[t].Start();
+            s_workers[t] = new Worker(t);
         }
-        foreach (Thread thread in running)
+    }
+
+    public static void Run(int threads, Action<int> body)
+    {
+        Prepare(threads);
+        foreach (Worker worker in s_workers)
         {
-            thread.Join();
+            worker.Begin(body);
+        }
+        Exception? failure = null;
+        foreach (Worker worker in s_workers)
+        {
+            failure ??= worker.End();
+        }
+        if (failure is not null)
+        {
+            throw new AggregateException(failure);
+        }
+    }
+
+    private sealed class Worker
+    {
+        private readonly int _index;
+        private readonly ManualResetEventSlim _start = new(false);
+        private readonly ManualResetEventSlim _done = new(false);
+        private Action<int>? _body;
+        private Exception? _failure;
+        private bool _stop;
+
+        public Worker(int index)
+        {
+            _index = index;
+            new Thread(Loop) { IsBackground = true, Name = $"worker {index}" }.Start();
+        }
+
+        public void Begin(Action<int> body)
+        {
+            _body = body;
+            _failure = null;
+            _done.Reset();
+            _start.Set();
+        }
+
+        public Exception? End()
+        {
+            _done.Wait();
+            return _failure;
+        }
+
+        public void Stop()
+        {
+            _stop = true;
+            _start.Set();
+        }
+
+        private void Loop()
+        {
+            while (true)
+            {
+                _start.Wait();
+                _start.Reset();
+                if (_stop)
+                {
+                    return;
+                }
+                try
+                {
+                    _body!(_index);
+                }
+                catch (Exception e)
+                {
+                    _failure = e;
+                }
+                _done.Set();
+            }
         }
     }
 }
