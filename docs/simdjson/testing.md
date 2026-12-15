@@ -1,45 +1,82 @@
-# SimdJson: tests
+# How SimdJson is tested
 
-What the tests of [Evariops.Formats.SimdJson](../../src/Evariops.Formats.SimdJson/README.md) check, and the data they
-read.
+SimdJson makes a few promises, and each needs checking:
 
-## Test and benchmark data
+- it accepts exactly the valid JSON and refuses everything else;
+- it reads the same values as System.Text.Json, every `double` to the last bit;
+- its four kernels, AVX-512, AVX2, 128-bit and scalar, agree on every input;
+- typed reads and writes follow System.Text.Json's rules, value by value;
+- parsing and reading allocate nothing.
 
-The data files are not in the repository: the tests and the benchmarks read them from `.data` at its root (git-ignored), a directory or a link to one on a larger disk:
+The tests compare SimdJson with references that are not in doubt: System.Text.Json, `double.Parse`, `Utf8.IsValid` and the scalar kernel. Every test that parses runs once per kernel the machine supports.
+
+## Valid and invalid JSON
+
+[JSONTestSuite](https://github.com/nst/JSONTestSuite) holds 318 small files that probe the corners of the specification. SimdJson accepts every file the suite marks as valid (`y_`), with the same values as System.Text.Json, and refuses every file it marks as invalid (`n_`).
+
+Beyond those, 3,000 random documents cover escapes, Unicode and numbers of every shape, and 20,000 documents mutated byte by byte cover the inputs nobody would write by hand. On each, every kernel must reach the same verdict and the same values as System.Text.Json. UTF-8 validation is checked on 20,000 sequences against `Utf8.IsValid`.
+
+## The same values as System.Text.Json
+
+On simdjson's reference files, the tree SimdJson builds matches `JsonDocument`'s, doubles compared bit for bit, and `SimdJsonReader` returns the same tokens as `Utf8JsonReader`.
+
+Numbers get their own tests: 600,000 random values and the hard cases (subnormals, ties rounded to even, 2⁵³ + 1, more than 19 digits), each compared bit for bit with `double.Parse`. Writing a `double` is checked the other way round: the same bytes as `double.TryFormat` for every power of 2 and of 10 and their neighbours, 2 million random bit patterns, short decimals, integers and subnormals.
+
+## The kernels agree
+
+Stage 1, which finds the structure of a document, is written four times, once per kernel. Its structural indices must match the scalar kernel's on inputs dense in `\` and `"`, on inputs made only of operators (64 structurals in a block), and at every block boundary. Stage 2 has three copies of its tape builder, specialized by type arguments, and a test compares them word for word.
+
+## Typed reads and writes
+
+The generated code is tested against System.Text.Json with reflection and the same naming policy:
+
+- the reference files (twitter, citm_catalog, canada) read into typed models, on every kernel;
+- more than 8,000 numbers read into the 11 numeric types, compared by bits for floating-point types and by scale for `decimal`, and corpora of dates, times, `Guid`, Base64, `char`, `Uri` and enum names: both libraries accept with the same value, or both refuse;
+- random instances written to the same bytes (System.Text.Json with relaxed escaping), then read back;
+- 3,000 mutated documents, every model shape and attribute, error codes and paths, cycles, and struct reads that allocate nothing.
+
+The source generator has its own tests, which run it through Roslyn's `CSharpGeneratorDriver`: every diagnostic it reports, generated code that compiles without a warning and without unsafe code, pipeline steps that stay cached across unrelated edits, and naming policies that match `JsonNamingPolicy`.
+
+## Nothing allocated
+
+`GC.GetAllocatedBytesForCurrentThread` must not move while SimdJson parses, walks or reads every reference file, nor when a parse fails. Strings of 32 MiB and more are tested too: past a certain length, their length no longer fits in the tape word and is stored beside the string.
+
+## What runs on every pull request
+
+| Check | What it catches |
+|:--|:--|
+| The tests on Windows x64, Linux x64 and Linux ARM64, with .NET 10 and .NET 11 | a difference on one system or one runtime; on ARM64, a bug in the NEON paths, which only CI runs on hardware |
+| The tests with every kernel the runner supports | a kernel that disagrees with the others |
+| A Native AOT sample, published and run on Linux x64 | a trimming or AOT warning in the generated code (warnings are errors), or a value it reads or writes wrong |
+| The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package |
+| The repository's hooks: betterleaks and zizmor | a secret in a commit, an unsafe workflow |
+
+The tests fetch their data first, and on CI missing data fails the run instead of skipping tests. The benchmarks are built, so that they keep compiling, but never run: their figures mean something on a quiet machine only.
+
+## The data
+
+The data files are not in the repository. The tests and the benchmarks read them from `.data` at its root, which git ignores. `.data` can be a directory or a link to one on a larger disk.
 
 ```
 .data/
-  jsonexamples/     twitter, citm_catalog, canada, gsoc-2018, mesh, ... (simdjson-data repository)
-  JSONTestSuite/    test_parsing/ (318 y_/n_/i_ cases, MIT license, Nicolas Seriot)
-  bluesky/          file_0001.json.gz ... file_1000.json.gz (JSONBench, 134 GB; tools/download-bluesky.sh)
-  lemire/           data.ndjson, .gz, .zst, .lz4 (D. Lemire's compressed-JSON demo: Evariops.Formats.SimdJson.CompressedNdjson make-data)
+  JSONTestSuite/   test_parsing/: the 318 y_, n_ and i_ files of JSONTestSuite
+  jsonexamples/    twitter, citm_catalog, canada, gsoc-2018, mesh...: simdjson's reference files
+  bluesky/         file_0001.json.gz to file_1000.json.gz: JSONBench, 134 GB in all (benchmarks only)
+  lemire/          data.ndjson, .gz, .zst, .lz4: D. Lemire's compressed-JSON demo (benchmarks only)
 ```
 
-The path comes from the `SimdJsonDataDir` MSBuild property (set in `Directory.Build.props`). Override it with `-p:SimdJsonDataDir=...` at build time or with the `SIMDJSON_DATA_DIR` environment variable at run time.
+The tests need the first two. `tools/fetch-test-data.sh` fetches them from [JSONTestSuite](https://github.com/nst/JSONTestSuite) and [simdjson-data](https://github.com/simdjson/simdjson-data), each at a fixed commit, so that every run tests the same files. The benchmarks need the other two: `tools/download-bluesky.sh N` downloads the first N files of JSONBench, and the `make-data` command of `bench/Evariops.Formats.SimdJson.CompressedNdjson` writes D. Lemire's records.
 
-`tools/fetch-test-data.sh [dir]` fetches the two sets the tests read (JSONTestSuite and the 13 files of `jsonexamples`, from their public repositories, byte for byte as above) into `dir` (`.data` by default), each at a fixed commit. Without the data, the tests that read it are skipped and the others run; with `SIMDJSON_REQUIRE_DATA=1`, as the CI sets it, missing data fails them instead.
-
-The CI (`.github/workflows/ci.yml`) builds and tests on Windows x64, Linux x64 and Linux ARM64 (the AdvSimd kernels), with .NET 10 and 11; on Linux x64 it also publishes and runs the Native AOT sample, and packs and checks the package.
+`-p:SimdJsonDataDir=<dir>` at build time, or `SIMDJSON_DATA_DIR` at run time, points elsewhere than `.data`.
 
 ## Running the tests
 
-```
-dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release -f net10.0
-dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release -f net11.0
+```sh
+tools/fetch-test-data.sh
+dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
 ```
 
-593 tests per runtime in `Evariops.Formats.SimdJson.Tests`, each run against **every kernel** the machine supports:
+The first project runs on .NET 10 and on .NET 11, one after the other. Without the data, the tests that read it are skipped and the others run; `SIMDJSON_REQUIRE_DATA=1` makes missing data fail them, as on CI.
 
-- JSONTestSuite: every `y_` case is accepted (and matches System.Text.Json), every `n_` case is rejected.
-- Real-world files: the tree matches System.Text.Json (doubles compared bit for bit), and the forward reader returns the same tokens as `Utf8JsonReader`.
-- 3,000 random documents (escapes, Unicode, numbers of every shape) and 20,000 mutated documents: same results across kernels and with System.Text.Json.
-- Stage 1: structural indices match the scalar kernel, on inputs dense in `\` and `"`, on operator-only inputs (64 structurals per block) and at every block boundary.
-- UTF-8: 20,000 sequences compared with `Utf8.IsValid`.
-- Numbers: 600,000 random values and edge cases (subnormals, round-half-to-even, 2^53+1, more than 19 digits) compared bit for bit with `double.Parse`.
-- Strings of 32 MiB and more (length stored outside the tape word).
-- Zero allocation: parsing, a full walk and a forward read of every reference file, and failed parses.
-- Typed reads and writes, against System.Text.Json (reflection, the same naming policy): the reference files (twitter, citm_catalog, canada) into typed models on every kernel; 8,000+ numbers into the 11 numeric types (bits for floats, scale for decimals) and corpora of dates, times, `Guid`, Base64, `char`, `Uri` and enum names, where both accept with the same value or both reject; random instances written to the same bytes (relaxed escaping) and read back; 3,000 mutated documents; every model shape and attribute; error codes and paths; cycles; allocation-free struct reads.
-- Double formatting: the same bytes as `double.TryFormat` for every power of 2 and 10 and their neighbours, 2 million random bit patterns, and short decimals, integers and subnormals.
-
-`Evariops.Formats.SimdJson.SourceGeneration.Tests` (125 tests) runs the generator through `CSharpGeneratorDriver`: every diagnostic, generated code that compiles without warnings and without unsafe code, caching of the pipeline steps across unrelated edits, and the naming policies against `JsonNamingPolicy`. `samples/Evariops.Formats.SimdJson.AotSample` checks the generated code under Native AOT: its compilation reports no trimming or AOT warning, and the program checks what it reads and writes.
+To test another kernel than the best one, turn the instruction sets off: `DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to the 128-bit kernel, `DOTNET_EnableHWIntrinsic=0` to the scalar one.

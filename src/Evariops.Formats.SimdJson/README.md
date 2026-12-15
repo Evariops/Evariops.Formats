@@ -1,124 +1,113 @@
 # Evariops.Formats.SimdJson
 
-SimdJson is a SIMD JSON parser for .NET 10 and .NET 11 that implements the algorithms of [simdjson](https://github.com/simdjson/simdjson) (Langdale & Lemire). The API is built entirely on `Span<T>`, parsing allocates nothing once the buffers are sized, and the library is **100% verifiable code**: no `unsafe`, no pointers, no `Unsafe` or `MemoryMarshal`.
+A JSON parser for .NET 10 and .NET 11, built on the algorithms of [simdjson](https://github.com/simdjson/simdjson), with typed reads and writes generated at build time.
 
-This is an independent C# implementation of the published algorithms. It is not affiliated with or endorsed by the simdjson project.
+- **Fast.** On one core of an AMD Ryzen 9 7950X, it parses simdjson's reference files at 2.1 to 7.7 GB/s, and reads every value 1.5 to 5.7 times as fast as System.Text.Json's `JsonDocument`. Typed reads run 2.2 to 4.8 times as fast as System.Text.Json's source generator, typed writes 1.8 to 2.4 times ([performance](#performance)).
+- **No allocation.** The parser owns its buffers and reuses them. Once they have grown to the largest document, parsing and reading allocate nothing.
+- **Memory-safe.** The library is verifiable C#: no `unsafe`, no pointers, no `Unsafe` or `MemoryMarshal`. A bug or a misuse can throw or return wrong data, but never read or write memory outside the parser's buffers.
+- **System.Text.Json's rules.** Typed reads and writes use the System.Text.Json attributes you already know, convert values as it does, and work under trimming and Native AOT.
 
-- **SIMD stage 1**: indexes structural characters and validates UTF-8 in a single pass, with four kernels: AVX-512, AVX2, 128-bit (NEON on ARM64, SSSE3 on x64) and scalar. The kernel is chosen at startup from the CPU's capabilities; the runtime switches turn kernels off (`DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to 128-bit, `DOTNET_EnableHWIntrinsic=0` to scalar). With AVX-512 VBMI2, the structural indices are extracted with `vpcompressb`.
-- **Stage 2**: builds a *tape* of 64-bit words (simdjson's DOM) with an iterative state machine, without recursion.
-- **Numbers**: Clinger's fast path, then Eisel-Lemire with an exactly generated 128-bit table. Digits are converted with branch-free SIMD, with an exact fallback for more than 19 significant digits.
-- **Zero allocation**: the parser owns its buffers and reuses them. Tests check that parsing, a full walk and a forward read of the reference files allocate nothing (`GC.GetAllocatedBytesForCurrentThread`).
-- **Memory safety**: every buffer access is bounds-checked. A bug or a misuse (such as reading a document while another thread parses with the same parser) can throw or return wrong data, but never touches memory outside the parser's buffers. See [Safety](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/architecture.md#safety).
-- **Typed reads and writes**: `parser.Deserialize<T>()` and `serializer.Serialize<T>()` for types marked `[SimdJsonSerializable]`, with code generated at build time (no reflection, Native AOT compatible), the System.Text.Json attributes and rules, 2.3 to 5.7 times as fast as System.Text.Json's source generator when reading, 1.8 to 3 times when writing. See [Typed reads and writes](#typed-reads-and-writes).
+SimdJson is an independent C# implementation of the published algorithms. It is not affiliated with or endorsed by the simdjson project.
 
 ## Requirements
 
-.NET 10 or .NET 11. The library has no native part and no dependency: it runs wherever .NET runs, with SIMD kernels on
-x64 (AVX-512, AVX2, SSSE3) and ARM64 (NEON) and a scalar kernel elsewhere. The source generator of typed reads and
-writes ships in the package.
+.NET 10 or .NET 11. The package has no dependency and no native code, so it runs wherever .NET runs. On x64 it uses AVX-512, AVX2 or SSSE3, on ARM64 NEON, and a scalar version of the same algorithms on any other processor. The source generator ships in the package.
 
 ```sh
 dotnet add package Evariops.Formats.SimdJson
 ```
 
-## Usage
+## Reading a document
 
 ```csharp
 using Evariops.Formats.SimdJson;
 
-var parser = new SimdJsonParser();          // reusable, one per thread
-parser.EnsureCapacity(1 << 20);             // optional: pre-size for 1 MB inputs
+var parser = new SimdJsonParser();                 // keep it and reuse it, one per thread
+SimdJsonElement root = parser.Parse(utf8Json);     // a ReadOnlySpan<byte> in, the root value out
 
-SimdJsonElement root = parser.Parse(utf8Bytes);   // ReadOnlySpan<byte> in, root value out
+long id = root["user"u8]["id"u8].GetInt64();       // UTF-8 keys: no conversion
+string name = root["user"]["name"].GetString();    // string keys work too, compared without allocating
+ReadOnlySpan<byte> text = root["text"u8].GetUtf8String();   // the unescaped string, not copied
 
-long id = root["user"u8]["id"u8].GetInt64();       // UTF-8 keys (u8): no conversion
-string name = root["user"]["name"].GetString();    // UTF-16 keys: compared without allocating
-ReadOnlySpan<byte> text = root["text"u8].GetUtf8String(); // unescaped string, no copy
-
-foreach (SimdJsonElement item in root["items"u8].EnumerateArray())   // struct, no allocation
+foreach (SimdJsonElement item in root["items"u8].EnumerateArray())
 {
     double price = item["price"u8].GetDouble();
 }
 
-foreach (SimdJsonProperty p in root.EnumerateObject())
+foreach (SimdJsonProperty property in root.EnumerateObject())
 {
-    ReadOnlySpan<byte> key = p.Utf8Name;
-    SimdJsonElement value = p.Value;
+    Console.WriteLine($"{property.Name}: {property.Value.ValueKind}");
 }
 
 SimdJsonElement first = root.AtPointer("/statuses/0/id"u8);   // JSON Pointer (RFC 6901)
+```
 
-// Forward-only reader: the fastest way to visit every value (no recursion, no allocation).
-SimdJsonReader reader = root.CreateReader();       // any element can read its own value this way
+`parser.EnsureCapacity(bytes)` sizes the buffers ahead of the first document, if you know how large documents get. Elements and enumerators are structs, and enumerating allocates nothing.
+
+### Visiting every value
+
+To go through a whole document, `SimdJsonReader` is the fastest way: it reads the values in order, like `Utf8JsonReader`, and can skip what you do not need.
+
+```csharp
+SimdJsonReader reader = root.CreateReader();   // any element can read its own value this way
 while (reader.Read())
 {
     switch (reader.TokenType)
     {
-        case SimdJsonTokenType.PropertyName when reader.ValueEquals("skipme"u8):
-            reader.Skip();                         // skips the property value
+        case SimdJsonTokenType.PropertyName when reader.ValueEquals("debug"u8):
+            reader.Skip();                     // skips the property's value, however large
             break;
         case SimdJsonTokenType.Number:
             double n = reader.GetDouble();
             break;
     }
 }
+```
 
-// Many documents in one input (NDJSON, JSON Lines, concatenated JSON): stage 1 runs once over all of them.
+### Many documents in one input
+
+Newline-delimited JSON, JSON Lines and concatenated documents go through `ParseMany`. The SIMD pass runs once over the whole input, then each document is parsed as the loop reaches it.
+
+```csharp
 foreach (SimdJsonElement document in parser.ParseMany(utf8Lines))
 {
     long score = document["score"u8].GetInt64();   // valid until the next document
 }
+```
 
-// Without exceptions:
-SimdJsonError error = parser.TryParse(utf8Bytes, out SimdJsonElement parsed);
+Documents may be separated by whitespace or by nothing at all (`{"a":1}{"b":2}`), and a document may span several lines. The stream ends at the first invalid document, where the loop throws `SimdJsonException`. Calling `TryMoveNext` yourself gets the error code instead, and `CurrentOffset` says where the invalid document starts: skip its line and call `ParseMany` again on the rest. Stage 1 checks the whole input before the first document, though: invalid UTF-8, a control character in a string or an unclosed string anywhere fails the stream before it starts.
+
+### Without exceptions
+
+```csharp
+SimdJsonError error = parser.TryParse(utf8Json, out SimdJsonElement root);
 if (error != SimdJsonError.None)
 {
-    Console.WriteLine(error);   // e.g. SimdJsonError.InvalidUtf8; parsed is default (ValueKind Undefined)
+    Console.WriteLine(error);   // SimdJsonError.InvalidUtf8, for instance; root is then default
 }
 ```
 
-### Lifetime rules
+`TryParse` and `TryDeserialize` return an error code where `Parse` and `Deserialize` throw `SimdJsonException`, as the `OperationStatus` methods of .NET do: the code says why, without an exception. `TryMoveNext` returns false at the end of a stream and on an error, and its code tells them apart.
 
-- The root element returned by `Parse` reads the parser's buffers, which **the next parse overwrites**, successful or not (with `ParseMany`, the next document). A `SimdJsonElement` (16 bytes: buffers, index, generation), an enumerator or a `SimdJsonReader` from an earlier parse throws `InvalidOperationException` (for a reader: `Read` and the getters that read the parser's buffers).
-- Returned `ReadOnlySpan<byte>` values (strings, property names) point into the parser's buffers: copy them if you need them after the next parse.
-- A parser is not thread-safe: use one parser per thread.
+### How long values live
 
-### API surface
+An element reads the parser's buffers, and **the next parse overwrites them**, successful or not; with `ParseMany`, the next document does. So:
 
-| Type | Role |
-|---|---|
-| `SimdJsonParser` | `Parse` / `TryParse(ReadOnlySpan<byte>)`, which return the root `SimdJsonElement`, `ParseMany(ReadOnlySpan<byte>)`, `EnsureCapacity`, `MaxDepth` (1024 by default). Typed reads: `Deserialize<T>`, `TryDeserialize<T>`, `DeserializeArray<T>`, `DeserializeList<T>`, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
-| `SimdJsonDocumentStream` | The documents of `ParseMany`, a `ref struct` enumerated with `foreach`: `MoveNext` (throws `SimdJsonException` at the first invalid document), `TryMoveNext(out SimdJsonError)`, `Current`, `CurrentOffset` (where the current, or invalid, document starts). `SimdJsonDocumentStream<T>`: the same for `DeserializeMany<T>`. |
-| `SimdJsonElement` | `ValueKind`, `NumberType`, `Get/TryGet{Boolean, Int32, Int64, UInt64, Double}`, `GetUtf8String`, `TryCopyString(Span<char>)`, `ValueEquals(ReadOnlySpan<byte>/<char>)`, `[int]`, `[ReadOnlySpan<byte>]` and `[ReadOnlySpan<char>]` indexers, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo(IBufferWriter<byte>)` and `WriteTo(ref SimdJsonWriter)`, `ToJsonString`. |
-| `SimdJsonProperty` | `Utf8Name`, `Name`, `Value`, `NameEquals`. |
-| `SimdJsonArrayEnumerator` / `SimdJsonObjectEnumerator` | Struct enumerators (`foreach` without allocation), LINQ-compatible through `IEnumerable<T>`. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |
-| `SimdJsonReader` | Forward-only `ref struct` reader: `Read`, `TokenType` (`SimdJsonTokenType`), `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, `GetDouble`, `Get/TryGet{Int64, UInt64, Boolean}`, `NumberType`, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for typed reads, `TryGet` for every supported type (`Int32`, `Single`, `Decimal`, `DateTime`, `Guid`, `TimeSpan`, Base64...) and `Fail`. |
-| `SimdJsonSerializer` | Typed writes into a buffer it owns and reuses: `Serialize<T>(T)` (returns a span), `Serialize<T>(T, IBufferWriter<byte>)`, root arrays (`ReadOnlySpan<T>`, `IEnumerable<T>`), `EnsureCapacity`, `MaxDepth` (64 by default), `EscapeHtml`; static methods with one instance per thread and the default settings: `Deserialize<T>`, `TryDeserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
-| `SimdJsonWriter` | Minified UTF-8 `ref struct` writer: `WriteStartObject`... `WritePropertyName`, `WriteString` (string, UTF-8, dates, `Guid`...), `WriteNumber`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`, `EscapeHtml`. |
-| `SimdJsonSerializableAttribute` / `ISimdJsonSerializable<TSelf>` | The attribute that asks the source generator for an implementation of the interface (static `TryReadJson` and `WriteJson`), which can also be written by hand. The generated implementation is explicit: it adds nothing to the public surface of the type, and calls internal methods that other generated types call directly. |
-| `SimdJsonError` / `SimdJsonException` | Error code returned by `TryParse`, `TryMoveNext` and `TryDeserialize`; exception thrown by `Parse`, `MoveNext`, `Deserialize` and `Serialize`, which carries the code in `Error`, and for typed reads the JSON path of the value at fault in `Path`. |
+- an element, an enumerator or a reader from an earlier parse throws `InvalidOperationException` instead of reading another document's values;
+- a `ReadOnlySpan<byte>` you get from the parser, a string or a property name, points into its buffers: copy it to keep it past the next parse;
+- a parser is not thread-safe: use one per thread.
 
-Everything else is internal. The public API is listed in `src/Evariops.Formats.SimdJson/PublicAPI.*.txt`, and the build fails when it changes without them.
+### What the parser accepts
 
-Conventions of the API:
+SimdJson reads strict JSON (RFC 8259): no comments, no trailing commas. It validates all of the UTF-8, and skips a leading byte order mark. A lone surrogate such as `\uD800` is refused (`InvalidEscape`).
 
-- `TryParse` and `TryDeserialize` return the error code, `SimdJsonError.None` on success, as the `OperationStatus` methods of .NET do: the code says why, without an exception. `TryMoveNext` returns false at the end of a stream as on an error, and its code tells them apart.
-- `SimdJsonSerializer.Serialize<T>(T)` returns a span over the serializer's own buffer, valid until its next call: copy it to keep it, or use `SerializeToUtf8Bytes`, or write into an `IBufferWriter<byte>`.
-- The static methods of `SimdJsonSerializer` use the default settings; a `SimdJsonParser` or a `SimdJsonSerializer` of your own has the others (depth, HTML escaping).
-- There is no `Stream` or `async` API: a document is parsed whole (the SIMD passes need all of it), so read it into memory first.
+Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, anything beyond as `Double`; `-0` is the integer 0. A number beyond the range of `double`, such as `1e400`, is refused (`InvalidNumber`), as simdjson does. When `ToJsonString` and `WriteTo` write a value back, a double whose shortest form is an integer gets a `.0` (`1.0`, `-0.0`, `100.0` for `1e2`), so that it parses back as a double, with its sign.
 
-Parsing and reading allocate nothing, except the methods that return a `string` (`GetString`, `Name`, `ToJsonString`, `ToString`) and typed reads, which allocate the objects they return. Typed writes into a reused buffer allocate nothing, collections declared as interfaces and root sequences included when they hold a `List<T>`, an array or a `Dictionary` (another implementation, such as a `HashSet<T>` or a LINQ query, allocates the enumerator it gives).
-
-### Semantics
-
-- Strict JSON (RFC 8259). UTF-8 is fully validated. A leading UTF-8 BOM is skipped.
-- Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, and anything beyond as `Double`. `-0` is the integer 0. Out-of-range floats (`1e400`) are rejected (`InvalidNumber`), as in simdjson. `ToJsonString` and `WriteTo` write a double whose shortest form is an integer with `.0` (`1.0`, `-0.0`, `100.0` for `1e2`), so that it parses back as a double, with its sign.
-- Lone surrogates such as `\uD800` are rejected (`InvalidEscape`).
-- `ParseMany` reads documents separated by whitespace or by nothing (`{"a":1}{"b":2}`, `1 2`); a document may span lines. Each document is validated as by `Parse`, but stage 1 checks the whole input first: invalid UTF-8, a control character in a string or an unclosed string anywhere fails the stream before its first document. The stream ends at the first invalid document, and `CurrentOffset` tells where that document starts, so that a caller can skip its line and parse the rest.
+Documents can nest 1,024 levels deep by default (`MaxDepth`, a constructor argument). Parsing uses no stack at any depth.
 
 ## Typed reads and writes
 
-Mark a `partial` class, struct or record with `[SimdJsonSerializable]`: the source generator that ships in the package implements `ISimdJsonSerializable<T>` for it at build time, and the parser and the serializer read and write it with that code. There is no reflection and nothing is generated at run time, so it works under Native AOT and trimming.
+Mark a `partial` class, struct or record with `[SimdJsonSerializable]`. At build time, the source generator writes the code that reads and writes it: no reflection, nothing generated at run time, so it works under trimming and Native AOT.
 
 ```csharp
 using System.Text.Json.Serialization;
@@ -138,92 +127,139 @@ public sealed partial class User
     public required string Name { get; init; }
     public int Followers { get; set; }
 }
+```
 
-var parser = new SimdJsonParser();                    // reusable, one per thread
-Tweet tweet = parser.Deserialize<Tweet>(utf8Json)!;   // throws SimdJsonException, with the JSON path of the fault
-SimdJsonError error = parser.TryDeserialize(utf8Json, out Tweet? maybe);   // no exception, for invalid JSON or a mismatch
+Reading goes through the parser, writing through a serializer. Both keep their buffers from one call to the next:
 
-foreach (Tweet? t in parser.DeserializeMany<Tweet>(ndjson)) { }   // NDJSON: throws at a document that does not fit (TryMoveNext reports it and goes on)
+```csharp
+var parser = new SimdJsonParser();
+Tweet tweet = parser.Deserialize<Tweet>(utf8Json)!;
 
-var serializer = new SimdJsonSerializer();            // owns its output buffer and reuses it
-ReadOnlySpan<byte> json = serializer.Serialize(tweet);   // valid until the next call
-serializer.Serialize(tweet, bufferWriter);            // or into an IBufferWriter<byte>
+var serializer = new SimdJsonSerializer();
+ReadOnlySpan<byte> json = serializer.Serialize(tweet);   // the serializer's own buffer: valid until its next call
+serializer.Serialize(tweet, bufferWriter);               // or into an IBufferWriter<byte>
 
-string text = SimdJsonSerializer.SerializeToString(tweet);   // static methods: one serializer and one parser per thread
+foreach (Tweet? t in parser.DeserializeMany<Tweet>(ndjson)) { }   // one per line
+```
+
+With `DeserializeMany<T>`, a document that does not fit the type stops the loop with an exception, but not the stream: `TryMoveNext` reports it and reads the next one. Invalid JSON ends the stream, as with `ParseMany`.
+
+For occasional calls, the static methods of `SimdJsonSerializer` keep one parser and one serializer per thread for you:
+
+```csharp
+string text = SimdJsonSerializer.SerializeToString(tweet);
 Tweet? back = SimdJsonSerializer.Deserialize<Tweet>(utf8Json);
 ```
 
-`Deserialize<T>` requires `T : ISimdJsonSerializable<T>`: a type without generated code is a compile error, not an exception at run time.
+`Deserialize<T>` requires `T : ISimdJsonSerializable<T>`, so a type without generated code is a compile error rather than an exception at run time.
 
 ### What it supports
 
-The rules and attributes are those of System.Text.Json, so a type works with both libraries from one set of annotations, and the System.Text.Json attributes come with the framework (no package to add):
+The rules and attributes are System.Text.Json's, so one set of annotations serves both libraries. The attributes come with .NET: there is no package to add.
 
 | | Supported |
-|---|---|
-| Scalars | `bool`, every integer type, `float`, `double`, `decimal`, `char`, `string`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid`, `Uri`, `byte[]` (Base64), enums, `Nullable<T>` of these |
-| Objects | classes, structs and records marked `[SimdJsonSerializable]` (nested and recursive types included), and any type that implements `ISimdJsonSerializable<T>` by hand |
-| Collections | `T[]` (jagged arrays included), `List<T>` and the interfaces it implements (`IList<T>`, `IEnumerable<T>`, `IReadOnlyList<T>`...), `Dictionary<string, T>` and its interfaces |
-| Members | public properties with a public getter (written) or setter / `init` accessor (read), fields and non-public members with `[JsonInclude]`; members of base types, the type's own first (System.Text.Json's order) |
-| Creation | the public parameterless constructor, else the only public constructor, or the one marked `[JsonConstructor]` (parameters matched to members by name, ignoring case, their default values when the JSON lacks them); `init` and `required` members |
-| Attributes | `[JsonPropertyName]`, `[JsonIgnore]` and its conditions (`WhenWritingNull`, `WhenWritingDefault`...), `[JsonInclude]`, `[JsonRequired]`, `[JsonPropertyOrder]`, `[JsonConstructor]`, `[JsonUnmappedMemberHandling(Disallow)]`, enums as names with `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` (on the enum or the member) and `[JsonStringEnumMemberName]` |
-| Naming | `PropertyNamingPolicy` on the attribute (camelCase, snake_case, kebab-case: System.Text.Json's algorithms, applied at build time), or on the assembly (`[assembly: SimdJsonSerializable(...)]`) for every type in it |
+|:--|:--|
+| Scalars | `bool`, every integer type, `float`, `double`, `decimal`, `char`, `string`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid`, `Uri`, `byte[]` as Base64, enums, and `Nullable<T>` of these |
+| Objects | classes, structs and records marked `[SimdJsonSerializable]`, nested or recursive, and any type that implements `ISimdJsonSerializable<T>` by hand |
+| Collections | arrays, jagged ones included; `List<T>` and the interfaces it implements (`IList<T>`, `IEnumerable<T>`, `IReadOnlyList<T>`...); `Dictionary<string, T>` and its interfaces |
+| Members | public properties, written if they have a public getter and read if they have a setter or an `init` accessor; fields and non-public members marked `[JsonInclude]`; members of base types, after the type's own, in System.Text.Json's order |
+| Construction | the public parameterless constructor, or else the only public one, or the one marked `[JsonConstructor]`, whose parameters match members by name, ignoring case, and take their default value when the JSON lacks them; `init` and `required` members |
+| Attributes | `[JsonPropertyName]`, `[JsonIgnore]` and its conditions, `[JsonInclude]`, `[JsonRequired]`, `[JsonPropertyOrder]`, `[JsonConstructor]`, `[JsonUnmappedMemberHandling(Disallow)]`, enums as names with `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` and `[JsonStringEnumMemberName]` |
+| Naming | camelCase, snake_case and kebab-case, with System.Text.Json's algorithms, set on the type or for a whole assembly (`[assembly: SimdJsonSerializable(...)]`) |
 
-The rest (custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, non-string dictionary keys, generic types) is a build error (`SIMDJSON001` to `SIMDJSON006`) that names the member and the reason, never a silent difference. A type with such an error still gets a generated part that throws, so that the code that uses it compiles and the build fails on that one error. `SIMDJSON007` would report a failure of the generator itself on one type, without losing the others.
+Anything else is a build error that names the member and the reason, never a silent difference: custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, dictionary keys other than strings, and generic types (`SIMDJSON001` to `SIMDJSON006`). A type with such an error still gets generated code, which throws, so that the code using it compiles and the build reports that one error. `SIMDJSON007` reports a failure of the generator itself on one type, without losing the others.
 
-### Behavior
+### How values convert
 
-Values convert as System.Text.Json converts them, and the tests check it value by value: numbers into every numeric type (`"1.0"` does not fit an `int`, `float` beyond its range is an infinity, `decimal` keeps its scale: `12.50` stays `12.50`), ISO 8601 dates as System.Text.Json parses them (including `T24:00`, read as the next midnight from .NET 11 on: the rule follows the runtime that runs the code, as System.Text.Json does), `Guid` in the `"D"` format, enum names ignoring case. Unknown properties are skipped, the last of duplicate properties wins, names are matched case-sensitively, `null` reads into reference types and `Nullable<T>`.
+As System.Text.Json converts them, and the tests check it value by value. A number fits a numeric type or is refused: `1.0` does not fit an `int`, a `float` beyond its range becomes an infinity, a `decimal` keeps its scale (`12.50` stays `12.50`). Dates are ISO 8601 as System.Text.Json reads them, `T24:00` included, which reads as the next midnight from .NET 11 on: the rule follows the runtime that runs your code, as it does in System.Text.Json. `Guid` uses the `"D"` format, and enum names are matched ignoring case.
 
-Depth: typed reads and writes stop at 64 levels of nesting by default, as in System.Text.Json (`SimdJsonParser.DeserializeMaxDepth`, `SimdJsonSerializer.MaxDepth`). The generated code calls itself once per level of a type that contains itself, where `Parse` uses no stack at any depth and keeps its own `MaxDepth` (1024). Past the limit, and on a thread short of stack whatever the limit, the read or the write fails with `SimdJsonError.DepthExceeded`: a deep document or a cycle in an object graph ends with an error that can be caught, not with a stack overflow, which ends the process.
+Unknown properties are skipped, the last of duplicate properties wins, names match case-sensitively, and `null` reads into reference types and `Nullable<T>`.
 
-Differences, all deliberate:
+Typed reads and writes stop at 64 levels of nesting by default, as System.Text.Json does (`SimdJsonParser.DeserializeMaxDepth`, `SimdJsonSerializer.MaxDepth`). The generated code calls itself once per level of a type that contains itself, so past the limit, or on a thread short of stack whatever the limit, the call fails with `SimdJsonError.DepthExceeded`. A deep document or a cycle in an object graph ends with an error you can catch, not with a stack overflow, which would end the process.
 
-- **Escaping**: strings are escaped minimally (`"`, `\`, controls), and non-ASCII text is written as UTF-8. System.Text.Json's default also escapes non-ASCII and HTML-sensitive characters; with `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` it writes the same bytes as SimdJson, except for the few characters that encoder still escapes (U+007F to U+009F, U+2028, U+2029, characters outside the BMP...). **Security**: JSON embedded in an HTML page or in a `<script>` element must not let a string end it. Set `EscapeHtml` on the serializer or the writer: it also escapes `<`, `>`, `&`, `'`, U+2028 and U+2029, as six-character escapes like System.Text.Json's, in strings, dictionary keys and the strings of elements. Property names and enum names come from the code and are written as declared.
-- **Strict input**: the JSON is validated as by `Parse`: no comments or trailing commas, invalid UTF-8, numbers beyond the range of `double` (`1e400`) and lone surrogates (`\uD800`) are rejected, anywhere in the document, also in a property the type does not have (System.Text.Json skips such a value without reading it).
-- **`float` midpoints**: a number exactly halfway between two `float` values, written with more digits than a `double` keeps, rounds to the even one, as `float.Parse` and exact arithmetic do; System.Text.Json reads it with `Utf8Parser`, which rounds it up (about 2,000 of 300,000 numbers drawn at such midpoints). SimdJson is the correct one here.
+### Where it differs from System.Text.Json
 
-### Errors
+Three differences, all deliberate:
 
-`Deserialize<T>` throws `SimdJsonException`; `TryDeserialize<T>` returns the same code without throwing. For invalid JSON the code is the parser's. For valid JSON that does not fit the type, it is one of `UnexpectedType`, `NumberOutOfRange`, `InvalidValue`, `MissingRequiredProperty` or `UnknownProperty`, and `Path` says where: `The JSON number 40000 does not fit in short. Path: $.items[3].count.` The generated code reports the first error and returns at once, so a failed read costs no exception inside `TryDeserialize`, and no setter or constructor runs with a value that stands for an error.
+- **Escaping.** SimdJson escapes the minimum: `"`, `\` and control characters. It writes other text as UTF-8. That is what System.Text.Json writes with `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`, but for the few characters that encoder still escapes (U+007F to U+009F, U+2028, U+2029, characters outside the BMP...). System.Text.Json's default also escapes non-ASCII and HTML-sensitive characters.
+
+  If your JSON ends up in an HTML page or a `<script>` element, a string must not be able to end it: set `EscapeHtml` on the serializer or the writer. It then escapes `<`, `>`, `&`, `'`, U+2028 and U+2029 too, as six-character escapes like System.Text.Json's, in strings, dictionary keys and the strings of elements. Property names and enum names come from your code and are written as declared.
+- **Strict input.** The JSON is validated as `Parse` validates it, everywhere in the document, including in a property the type does not have, which System.Text.Json skips without reading. So comments, trailing commas, invalid UTF-8, numbers beyond the range of `double` and lone surrogates are refused.
+- **`float` rounding.** A number exactly halfway between two `float` values, written with more digits than a `double` keeps, rounds to the even one, as `float.Parse` and exact arithmetic do. System.Text.Json reads it through `Utf8Parser`, which rounds it up. This concerns about 2,000 of 300,000 numbers drawn at such midpoints, and SimdJson is the correct one.
+
+### When a read fails
+
+`Deserialize<T>` throws `SimdJsonException`, and `TryDeserialize<T>` returns the same code without throwing. For invalid JSON, the code is the parser's. For valid JSON that does not fit the type, it is one of `UnexpectedType`, `NumberOutOfRange`, `InvalidValue`, `MissingRequiredProperty` or `UnknownProperty`, and the exception's `Path` says where:
+
+```
+The JSON number 40000 does not fit in short. Path: $.items[3].count.
+```
+
+The generated code stops at the first error. A failed read inside `TryDeserialize` costs no exception, and no setter or constructor ever runs with a value that stands for an error.
+
+### Allocations
+
+Typed reads allocate the objects they return, and nothing else. Typed writes into a reused buffer allocate nothing, including collections declared as interfaces and root sequences, as long as they hold a `List<T>`, an array or a `Dictionary`; another implementation, such as a `HashSet<T>` or a LINQ query, allocates the enumerator it hands out. Elsewhere, only the methods that return a `string` allocate: `GetString`, `Name`, `ToJsonString` and `ToString`.
 
 ## Performance
 
-On one core of an AMD Ryzen 9 7950X, parsing runs at 1.9 to 6.5 GB/s on the reference files, 16% to 82% faster than
-simdjson 4.6.11 (C++) measured the same way. Typed reads are 2.3 to 5.7 times as fast as System.Text.Json's source
-generator, typed writes 1.8 to 3 times. Every figure, the method and how to reproduce them:
-[docs/simdjson/performance.md](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md).
+On one core of an AMD Ryzen 9 7950X, under Linux:
 
-## Known limitations
+- **Parsing** runs at 2.1 to 7.7 GB/s on simdjson's reference files; parsing and reading every value, 1.5 to 5.7 times as fast as `JsonDocument`. Against simdjson itself, built with GCC, SimdJson is 12 to 41 % faster on the files made mostly of numbers, which it converts eight at a time with AVX-512, and level to 24 % slower on the others.
+- **Typed reads** run 2.2 to 4.8 times as fast as System.Text.Json's source generator, and allocate less.
+- **Typed writes** run 1.8 to 2.4 times as fast.
 
-- **ARM64 is tested in CI only**: the AdvSimd paths (table lookup, movemask through pairwise additions, PMULL, `ExtractVector128`) run on the ARM64 runner of the CI, and nowhere else so far. On x64, the 128-bit kernel is tested through SSSE3. SIMD digit parsing is x86-only (SWAR fallback elsewhere).
-- `vpcompressb` index extraction needs AVX-512 VBMI2 (Zen 4 and later, Ice Lake and later). Other CPUs use the scalar extraction. So does the decoding of a block's short escapes at once (`\n`, `\"`...); other CPUs decode them one at a time.
-- Number batches need AVX2 and FMA (AVX-512 VBMI, DQ and CD for the 512-bit version). Without them (SSE-only x64, ARM64) numbers are parsed one at a time.
-- No lazy *On-Demand* parsing (in the style of `ondemand::parser`): documents are always fully parsed to the tape, then read through elements, the forward reader or the generated code.
-- Maximum input size: `int.MaxValue / 2` bytes (~1 GiB).
-- The parser is not thread-safe (like `simdjson::dom::parser`), and neither is the serializer: use one of each per thread, or the static methods of `SimdJsonSerializer`.
-- Typed reads and writes cover the subset described in [What it supports](#what-it-supports): no custom converters, polymorphism, extension data, `object` members, `[Flags]` enums as names, non-string dictionary keys or generic types (each is a build error). Root collections need an element type with generated code (`DeserializeArray<Tweet>`, not `Deserialize<List<int>>`). `Stream` and `async` APIs are not provided: read the input into memory first.
-- `decimal` is exact (with its scale) through `Deserialize`, which keeps the text of the numbers; a reader from `SimdJsonElement.CreateReader` has no text and reads a non-integer `decimal` from the shortest form of its `double`.
-- Naming policies are applied at build time, with the casing rules of the runtime that hosts the compiler (.NET Framework inside Visual Studio, .NET in the CLI), where System.Text.Json applies them at run time. ASCII names come out the same everywhere; a letter added to Unicode recently could be cased differently.
+Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson/performance.md](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md).
+
+## API at a glance
+
+| Type | What it does |
+|:--|:--|
+| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `TryDeserialize<T>`, `DeserializeArray<T>`, `DeserializeList<T>`, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
+| `SimdJsonElement` | A value of the document: `ValueKind`, `NumberType`, `GetInt64` and the other getters with their `TryGet` forms, `GetUtf8String`, `TryCopyString`, `ValueEquals`, indexers by position and by name, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo`, `ToJsonString`. |
+| `SimdJsonProperty` | A property: `Utf8Name`, `Name`, `Value`, `NameEquals`. |
+| `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |
+| `SimdJsonDocumentStream`, `SimdJsonDocumentStream<T>` | The documents of `ParseMany` and `DeserializeMany<T>`: `MoveNext`, `TryMoveNext`, `Current`, `CurrentOffset`. |
+| `SimdJsonReader` | The forward-only reader: `Read`, `TokenType`, `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, the number and Boolean getters, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for hand-written typed reads, a `TryGet` for every supported type and `Fail`. |
+| `SimdJsonSerializer` | Writes typed values into a buffer it owns and reuses: `Serialize<T>`, into its buffer or an `IBufferWriter<byte>`, root arrays and sequences, `EnsureCapacity`, `MaxDepth` (64), `EscapeHtml`. Its static methods use one instance per thread with the default settings: `Deserialize<T>`, `TryDeserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
+| `SimdJsonWriter` | A writer of minified UTF-8: `WriteStartObject`, `WritePropertyName`, `WriteString`, `WriteNumber`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`, `EscapeHtml`. |
+| `SimdJsonSerializableAttribute`, `ISimdJsonSerializable<TSelf>` | The attribute asks the generator to implement the interface, whose two static methods, `TryReadJson` and `WriteJson`, can also be written by hand. The generated implementation is explicit and adds nothing to the public surface of your type. |
+| `SimdJsonError`, `SimdJsonException` | The error codes, and the exception that carries one in `Error`, with the JSON path of the value at fault in `Path` for typed reads. |
+
+Everything else is internal. The public API is listed in `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt`, and the build fails when it changes without them.
+
+There is no `Stream` or `async` API: the SIMD passes need the whole document, so read it into memory first.
+
+## Limitations
+
+- **ARM64 runs on CI only.** The NEON paths are tested on CI's ARM64 runner and nowhere else so far. On x64, the 128-bit kernel is tested through SSSE3. Short numbers are converted with SIMD on x86 only; ARM64 converts their digits eight at a time in a 64-bit register.
+- **Some speedups need recent x64 processors.** Extracting structural positions with `vpcompressb`, and decoding a block's short escapes at once, need AVX-512 VBMI2: Zen 4 and later, Ice Lake and later. Number batches need AVX2 and FMA, and AVX-512 VBMI, DQ and CD for the 512-bit version. Without them, the same work is done one item at a time.
+- **No On-Demand API.** simdjson's `ondemand::parser` reads only the values you ask for. SimdJson always parses the whole document to the tape, then reads it through elements, the forward reader or the generated code.
+- **Documents up to about 1 GiB** (`int.MaxValue / 2` bytes).
+- **One parser, and one serializer, per thread**, as with `simdjson::dom::parser`, or the static methods of `SimdJsonSerializer`.
+- **Typed reads and writes cover a subset** of System.Text.Json, described in [What it supports](#what-it-supports). Root collections need an element type with generated code: `DeserializeArray<Tweet>`, not `Deserialize<List<int>>`.
+- **`decimal` keeps its exact value through `Deserialize`**, which reads the number's text. A reader created with `SimdJsonElement.CreateReader` has no text, and reads a non-integer `decimal` from the shortest form of its `double`.
+- **Naming policies are applied at build time**, with the casing rules of the runtime that hosts the compiler: .NET Framework inside Visual Studio, .NET on the command line. System.Text.Json applies them at run time. ASCII names come out the same everywhere; a letter added to Unicode recently could be cased differently.
 
 ## Documentation
 
-- [How it works](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/architecture.md): stage 1, the tape, numbers and strings, how typed reads and
-  writes are fast, and why the library is memory-safe.
-- [Performance](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md): every benchmark, against simdjson and System.Text.Json, and how to
-  run them.
-- [Tests](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/testing.md): what the tests check, and the data they read.
+| Where | What you find |
+|:--|:--|
+| [How it works](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/architecture.md) | the two passes over the input, the tape, numbers and strings, the generated code, and why it is memory-safe |
+| [Performance](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md) | every benchmark, against simdjson, System.Text.Json, ClickHouse and DataFusion, and how to run them |
+| [How it is tested](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/testing.md) | what the tests compare SimdJson with, what CI runs, and the data they read |
+| [Contributing](https://github.com/Evariops/Evariops.Formats/blob/main/CONTRIBUTING.md) | building, testing, pull requests and releases |
+| [Security](https://github.com/Evariops/Evariops.Formats/blob/main/SECURITY.md) | how to report a vulnerability, and what counts as one |
 
 ## Credits
 
-- simdjson ([repository](https://github.com/simdjson/simdjson), MIT): G. Langdale, D. Lemire, *Parsing Gigabytes of JSON per Second*, VLDB Journal 28(6), 2019.
-- UTF-8 validation: J. Keiser, D. Lemire, *Validating UTF-8 In Less Than One Instruction Per Byte*, 2021.
-- Numbers: D. Lemire, *Number Parsing at a Gigabyte per Second*, 2021. N. Mushtak, D. Lemire, *Fast Number Parsing Without Fallback*, 2023.
-- Data: [JSONTestSuite](https://github.com/nst/JSONTestSuite) (MIT), [simdjson-data](https://github.com/simdjson/simdjson-data).
+- simdjson ([repository](https://github.com/simdjson/simdjson), MIT): G. Langdale and D. Lemire, *Parsing Gigabytes of JSON per Second*, VLDB Journal 28(6), 2019.
+- UTF-8 validation: J. Keiser and D. Lemire, *Validating UTF-8 In Less Than One Instruction Per Byte*, 2021.
+- Numbers: D. Lemire, *Number Parsing at a Gigabyte per Second*, 2021; N. Mushtak and D. Lemire, *Fast Number Parsing Without Fallback*, 2023.
 - Double formatting: U. Adams, *Ryū: fast float-to-string conversion*, PLDI 2018 ([ryu](https://github.com/ulfjack/ryu), Apache-2.0 or BSL-1.0).
 - Naming policies and ISO 8601 dates follow [System.Text.Json](https://github.com/dotnet/runtime) (MIT).
+- Test data: [JSONTestSuite](https://github.com/nst/JSONTestSuite) (MIT) and [simdjson-data](https://github.com/simdjson/simdjson-data).
 
 ## License
 
-MIT (see [LICENSE](https://github.com/Evariops/Evariops.Formats/blob/main/LICENSE)). The code ported from simdjson, Ryu and System.Text.Json is credited
-[above](#credits).
+MIT (see [LICENSE](https://github.com/Evariops/Evariops.Formats/blob/main/LICENSE)). The code ported from simdjson, Ryu and System.Text.Json is credited [above](#credits).

@@ -4,63 +4,55 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![.NET 10 | 11](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)](https://dotnet.microsoft.com/download)
 
-Data formats for .NET, in fully managed C#: no native library and no P/Invoke, and code that the runtime can verify
-(no `unsafe`, no `Unsafe` or `MemoryMarshal`).
+Data formats for .NET, as fast as the best native code, in nothing but C#.
+
+The libraries in this repository have no native library, no P/Invoke and no `unsafe` code. The runtime can verify every line of them, so a bug can throw or return a wrong value, but never read or write memory it does not own: that matters for code that reads what the outside world sends it. They trim, compile with Native AOT, and run wherever .NET runs.
+
+## SimdJson
+
+The first of them is a JSON parser. It brings the algorithms of [simdjson](https://github.com/simdjson/simdjson) to .NET, and generates typed reads and writes at build time, under System.Text.Json's rules.
+
+```csharp
+var parser = new SimdJsonParser();                 // keep it and reuse it: once warm, it allocates nothing
+SimdJsonElement root = parser.Parse(utf8Json);
+long id = root["user"u8]["id"u8].GetInt64();
+
+User? user = parser.Deserialize<User>(utf8User);   // generated for a [SimdJsonSerializable] partial type
+```
+
+On an AMD Ryzen 9 7950X:
+
+| Doing the same work as | SimdJson is |
+|:--|:--|
+| simdjson 5.0.1, the C++ library it comes from, parsing on one core | 12 to 41 % faster on numbers, level to 24 % slower on text |
+| System.Text.Json, parsing and reading every value on one core | 1.5 to 5.7 times as fast as `JsonDocument`, 1.1 to 5.6 times as fast as `Utf8JsonReader` |
+| System.Text.Json's source generator, typed reads and writes | 2.2 to 4.8 times as fast to read, 1.8 to 2.4 times to write |
+| ClickHouse and serde_json, decompressing and validating JSONBench's billion documents on 32 threads | 30.6 s, where ClickHouse takes 52.6 s and serde_json 37.1 s |
+
+Each comparison gives both sides the same input and the same job, and checks that they agree on the result. All were measured on the same machine: [the figures, and how to reproduce them](docs/simdjson/performance.md).
+
+**[Start with SimdJson's README](src/Evariops.Formats.SimdJson/README.md).** For the curious: [how it works](docs/simdjson/architecture.md), [its performance](docs/simdjson/performance.md), [how it is tested](docs/simdjson/testing.md).
 
 ## Packages
 
 | Package | Format |
 |:--|:--|
-| [Evariops.Formats.SimdJson](src/Evariops.Formats.SimdJson/README.md) | JSON: SIMD parsing with the algorithms of simdjson, a forward reader, typed reads and writes generated at build time |
+| [Evariops.Formats.SimdJson](src/Evariops.Formats.SimdJson/README.md) | JSON: SIMD parsing, a forward reader, typed reads and writes generated at build time |
 
-Nothing is on nuget.org yet: a release keeps its package as an artifact of its CI run.
+Every package targets .NET 10 and .NET 11. Nothing is on nuget.org yet: each release keeps its packages as artifacts of its CI run.
 
-## Getting started
+## Building from source
 
-```csharp
-using Evariops.Formats.SimdJson;
+You need the .NET 11 SDK and the .NET 10 runtime. The tests read public data that the repository does not hold; a script fetches it:
 
-var parser = new SimdJsonParser();                        // reusable, one per thread
-SimdJsonElement root = parser.Parse(utf8Json);            // ReadOnlySpan<byte> in, no allocation
-long id = root["user"u8]["id"u8].GetInt64();
-
-User? user = parser.Deserialize<User>(utf8User);          // typed reads and writes
-string json = SimdJsonSerializer.SerializeToString(user);
-
-[SimdJsonSerializable]                                    // their code is generated at build time
-public sealed partial record User(long Id, string Name);
+```sh
+tools/fetch-test-data.sh
+dotnet build Evariops.Formats.slnx -c Release
+dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 ```
 
-The package's [README](src/Evariops.Formats.SimdJson/README.md) covers the API, the typed reads and writes, and how
-they differ from System.Text.Json.
-
-## Performance
-
-On one core of an AMD Ryzen 9 7950X, SimdJson parses the reference files at 1.9 to 6.5 GB/s, 16% to 82% faster than
-simdjson 4.6.11 (C++) measured the same way. Its typed reads are 2.3 to 5.7 times as fast as System.Text.Json's source
-generator, its typed writes 1.8 to 3 times. Every figure and how to reproduce it:
-[docs/simdjson/performance.md](docs/simdjson/performance.md).
-
-## Requirements
-
-.NET 10 or .NET 11. SimdJson has SIMD kernels for x64 (AVX-512, AVX2, SSSE3) and ARM64 (NEON), and a scalar kernel
-for any other processor.
-
-## Documentation
-
-- [Evariops.Formats.SimdJson](src/Evariops.Formats.SimdJson/README.md): usage, the API, typed reads and writes, the
-  known limitations.
-- [How it works](docs/simdjson/architecture.md): stage 1, the tape, numbers and strings, the source generator, and why
-  the library is memory-safe.
-- [Performance](docs/simdjson/performance.md): every benchmark, the method, and how to run it.
-- [Tests](docs/simdjson/testing.md): what the tests check, and the data they read.
-- [Contributing](CONTRIBUTING.md): building, testing, pull requests and releases; [reporting a vulnerability](SECURITY.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rest: the layout of the repository, pull requests and releases. [SECURITY.md](SECURITY.md) says how to report a vulnerability.
 
 ## License
 
-[MIT](LICENSE). SimdJson ports the algorithms of [simdjson](https://github.com/simdjson/simdjson) (MIT), the double
-formatting of [Ryu](https://github.com/ulfjack/ryu) (Apache-2.0 or BSL-1.0), and the naming policies and ISO 8601
-dates of [System.Text.Json](https://github.com/dotnet/runtime) (MIT): see the package's
-[credits](src/Evariops.Formats.SimdJson/README.md#credits).
-
-This project is not affiliated with or endorsed by the simdjson project.
+[MIT](LICENSE). Each package's README credits the work it builds on: SimdJson's [credits](src/Evariops.Formats.SimdJson/README.md#credits). This project is not affiliated with or endorsed by the simdjson project.
