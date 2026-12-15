@@ -100,7 +100,7 @@ public class TapeBuilderCopiesTests
             (ulong[] tape, byte[] strings) = Buffers(json, n);
             SimdJsonError error = TapeBuilder.Build<NoNumberOffsets>(json, idx, n, tape, strings, MaxDepth, out _);
             (tape, strings) = Buffers(json, n);
-            int end = TapeBuilder.BuildNext<NoNumberOffsets>(json, idx, 0, n, tape, strings, MaxDepth);
+            int end = TapeBuilder.BuildNext<NoNumberOffsets>(json, idx, Chars(json, idx), tape, strings, 0, n, MaxDepth);
             string text = Encoding.UTF8.GetString(json);
             if (error == SimdJsonError.None)
             {
@@ -142,7 +142,35 @@ public class TapeBuilderCopiesTests
         {
             Assert.True(expected.Tape[i] == actual.Tape[i], $"{what}: tape word {i} is 0x{actual.Tape[i]:X16}, expected 0x{expected.Tape[i]:X16}");
         }
-        Assert.True(expected.Strings.AsSpan().SequenceEqual(actual.Strings), $"{what}: the strings differ");
+        // The strings up to the end of the last one: past it, the buffer is slack that each builder fills with what its
+        // vector copies wrote there.
+        int used = UsedStrings(expected.Tape, expected.Length, expected.Strings);
+        Assert.True(expected.Strings.AsSpan(0, used).SequenceEqual(actual.Strings.AsSpan(0, used)), $"{what}: the strings differ");
+    }
+
+    /// <summary>The bytes of the string buffer that the strings of the tape use.</summary>
+    private static int UsedStrings(ulong[] tape, int length, byte[] strings)
+    {
+        int used = 0;
+        for (int i = 1; i < length; i++)
+        {
+            byte type = (byte)(tape[i] >> 56);
+            if (type is TapeType.String or TapeType.Key)
+            {
+                used = Math.Max(used, (int)(tape[i] & 0x7FFFFFFF) + StringLength(tape[i], strings));
+            }
+            else if (type is TapeType.Int64 or TapeType.UInt64 or TapeType.Double)
+            {
+                i++; // the number's value word
+            }
+        }
+        return used;
+    }
+
+    private static int StringLength(ulong word, byte[] strings)
+    {
+        uint length = (uint)(word >> TapeType.StringLengthShift) & TapeType.LongString;
+        return length == TapeType.LongString ? BitConverter.ToInt32(strings, (int)(word & 0x7FFFFFFF) - 4) : (int)length;
     }
 
     private static (ulong[] Tape, byte[] Strings) Buffers(byte[] json, int n)
@@ -164,12 +192,23 @@ public class TapeBuilderCopiesTests
         return (tape, strings, length);
     }
 
+    // The structural characters, as stage 1 writes them for streams.
+    private static byte[] Chars(byte[] json, uint[] idx)
+    {
+        var chars = new byte[idx.Length];
+        for (int k = 0; k < idx.Length; k++)
+        {
+            chars[k] = idx[k] < (uint)json.Length ? json[(int)idx[k]] : (byte)0;
+        }
+        return chars;
+    }
+
     private static (ulong[], byte[], int) RunBuildNext<TOffsets>(byte[] json)
         where TOffsets : struct, INumberOffsets
     {
         (uint[] idx, int n) = Index(json);
         (ulong[] tape, byte[] strings) = Buffers(json, n);
-        Assert.Equal(n, TapeBuilder.BuildNext<TOffsets>(json, idx, 0, n, tape, strings, MaxDepth));
+        Assert.Equal(n, TapeBuilder.BuildNext<TOffsets>(json, idx, Chars(json, idx), tape, strings, 0, n, MaxDepth));
         // The root word holds the length of the tape.
         return (tape, strings, (int)(uint)tape[0]);
     }

@@ -91,45 +91,62 @@ internal static partial class NumberParser
     {
         typeWord = value = 0;
         int length = end - src;
-        if (!Sse41.IsSupported || (uint)(length - 1) >= 16 || buf.Length - src < 16)
+        // One range test, in the form of the slice's own: the reads below are in the slice, of constant length, and
+        // test nothing more.
+        if (!Sse41.IsSupported || (uint)(length - 1) >= 16 || (ulong)(uint)src + 16 > (ulong)(uint)buf.Length)
         {
             return false;
         }
 
-        Vector128<byte> digits = Vector128.Create(buf.Slice(src, 16)) - Vector128.Create((byte)'0');
+        ReadOnlySpan<byte> bytes = buf.Slice(src, 16);
+        Vector128<byte> digits = Vector128.Create(bytes) - Vector128.Create((byte)'0');
         Vector128<byte> isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10));
-        int sign = buf[src] == (byte)'-' ? 1 : 0;
+        int sign = bytes[0] == (byte)'-' ? 1 : 0;
         // The bytes of the number that are not digits, the minus aside; the first one ends the integer part.
-        uint other = ~(isDigit.ExtractMostSignificantBits() | (uint)sign) & ((1u << length) - 1);
-        int integerEnd = BitOperations.TrailingZeroCount(other | (1u << length));
-        // A digit first, and a leading zero only alone.
-        if (integerEnd == sign || (buf[src + sign] == (byte)'0' && integerEnd - sign > 1))
-        {
-            return false;
-        }
-
+        uint other = LowBits(~(isDigit.ExtractMostSignificantBits() | (uint)sign), length);
         Vector128<byte> kept = digits & isDigit; // the minus reads as a leading zero
         if (other == 0)
         {
-            ulong magnitude = EightDigitPairs(Ssse3.Shuffle(kept, Vector128.Create(ShuffleWindow.Slice(length, 16))));
+            // An integer: a digit after the sign, and a leading zero only alone.
+            if (length == sign || (bytes[sign & 1] == (byte)'0' && length - sign > 1))
+            {
+                return false;
+            }
+            ulong magnitude = EightDigitPairs(Ssse3.Shuffle(kept, RightAlign(length)));
             ulong negate = 0 - (ulong)sign;
             typeWord = TapeType.Make(TapeType.Int64, 0);
             value = (magnitude ^ negate) - negate;
             return true;
         }
 
-        // A decimal: a period, then digits up to the end.
-        if ((other & (other - 1)) != 0 || buf[src + integerEnd] != (byte)'.' || integerEnd == length - 1)
+        // A decimal: digits, a period, then digits up to the end. integerEnd is below the length, at most 16: the mask
+        // of its read only tells the JIT so.
+        int integerEnd = BitOperations.TrailingZeroCount(other);
+        if (integerEnd == sign || (bytes[sign & 1] == (byte)'0' && integerEnd - sign > 1)
+            || (other & (other - 1)) != 0 || bytes[integerEnd & 15] != (byte)'.' || integerEnd == length - 1)
         {
             return false;
         }
         Vector128<byte> joined = Ssse3.Shuffle(kept, Vector128.Create(DropByte.Slice(16 * integerEnd, 16)));
-        ulong mantissa = EightDigitPairs(Ssse3.Shuffle(joined, Vector128.Create(ShuffleWindow.Slice(length - 1, 16))));
+        ulong mantissa = EightDigitPairs(Ssse3.Shuffle(joined, RightAlign(length - 1)));
         double d = mantissa / PowerOfTen[length - 1 - integerEnd];
         typeWord = TapeType.Make(TapeType.Double, 0);
         value = BitConverter.DoubleToUInt64Bits(d) | ((ulong)sign << 63);
         return true;
     }
+
+    /// <summary>The low <paramref name="count"/> bits of <paramref name="bits"/> (<paramref name="count"/> from 1 to 16).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint LowBits(uint bits, int count)
+        => Bmi2.IsSupported ? Bmi2.ZeroHighBits(bits, (uint)count) : bits & ((1u << count) - 1);
+
+    /// <summary>
+    /// The pshufb indices that right-align the first <paramref name="count"/> bytes (1 to 16), as a row of
+    /// <see cref="ShuffleWindow"/>: lane j reads byte j - (16 - count), and the lanes before them, whose index has its
+    /// high bit set, read zero. Computed rather than read from the table: no range test, no load.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> RightAlign(int count) => Vector128<byte>.Indices + Vector128.Create((byte)(240 + count));
 
     /// <summary>
     /// Parses the numbers of an array from structural <paramref name="pos"/> (a number) on, as long as a comma and

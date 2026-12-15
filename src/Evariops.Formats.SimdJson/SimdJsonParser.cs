@@ -52,6 +52,7 @@ public sealed partial class SimdJsonParser
     private readonly SimdJsonDocument _document;
 
     private uint[] _structurals = [];
+    private byte[] _chars = []; // the structural characters, for streams: _chars[k] is the input byte at _structurals[k]
     private byte[] _scratch = [];
     private int _capacity;
     private int _inputVersion; // changes with every input given to the parser: a stream checks that the structurals are still its own
@@ -337,9 +338,9 @@ public sealed partial class SimdJsonParser
         SimdJsonError error = _implementation switch
         {
             SimdJsonImplementation.Avx512 => StreamStage1(utf8Json, out n),
-            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n),
-            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier>(utf8Json, _structurals, out n),
-            _ => Stage1.Run<ScalarClassifier>(utf8Json, _structurals, out n),
+            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier>(utf8Json, _structurals, _chars, out n),
+            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier>(utf8Json, _structurals, _chars, out n),
+            _ => Stage1.Run<ScalarClassifier>(utf8Json, _structurals, _chars, out n),
         };
         if (error != SimdJsonError.None)
         {
@@ -379,12 +380,12 @@ public sealed partial class SimdJsonParser
             _branchFreeInputsLeft--;
             return _branchFreeEscapes
                 ? _branchFreeDense
-                    ? Stage1.Run<Avx512Classifier, BranchFree, BranchFree>(utf8Json, _structurals, out n, out _)
-                    : Stage1.Run<Avx512Classifier, BranchFree, Branching>(utf8Json, _structurals, out n, out _)
-                : Stage1.Run<Avx512Classifier, Branching, BranchFree>(utf8Json, _structurals, out n, out _);
+                    ? Stage1.Run<Avx512Classifier, BranchFree, BranchFree>(utf8Json, _structurals, _chars, out n, out _)
+                    : Stage1.Run<Avx512Classifier, BranchFree, Branching>(utf8Json, _structurals, _chars, out n, out _)
+                : Stage1.Run<Avx512Classifier, Branching, BranchFree>(utf8Json, _structurals, _chars, out n, out _);
         }
 
-        SimdJsonError error = Stage1.Run<Avx512Classifier, Branching, Branching>(utf8Json, _structurals, out n, out BlockCounts counts);
+        SimdJsonError error = Stage1.Run<Avx512Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out BlockCounts counts);
         _branchFreeEscapes = Mixed(counts.Escapes, counts.Blocks);
         _branchFreeDense = Mixed(counts.Dense, counts.Blocks);
         _branchFreeInputsLeft = _branchFreeEscapes || _branchFreeDense ? BranchFreeInputs : 0;
@@ -416,7 +417,7 @@ public sealed partial class SimdJsonParser
 
         uint[] idx = _structurals;
         int start = next;
-        int end = TapeBuilder.BuildNext<TOffsets>(utf8Json, idx, start, bound, _document.Tape, _document.Strings, MaxDepthOf<TOffsets>());
+        int end = TapeBuilder.BuildNext<TOffsets>(utf8Json, idx, _chars, _document.Tape, _document.Strings, start, bound, MaxDepthOf<TOffsets>());
         if (end > 0)
         {
             next = end;
@@ -426,8 +427,17 @@ public sealed partial class SimdJsonParser
         {
             return (SimdJsonError)(-end);
         }
+        return ParseScalarNext(utf8Json, start, ref next, count);
+    }
 
-        // A scalar, or a misplaced ',', ':', '}' or ']': a document of one structural, read up to the next one.
+    /// <summary>
+    /// The document of a stream at structural <paramref name="start"/> when it is not an array or an object: a scalar, or
+    /// a misplaced <c>,</c> <c>:</c> <c>}</c> or <c>]</c>; a document of one structural, read up to the next one. Moves
+    /// <paramref name="next"/> past it.
+    /// </summary>
+    internal SimdJsonError ParseScalarNext(ReadOnlySpan<byte> utf8Json, int start, ref int next, int count)
+    {
+        uint[] idx = _structurals;
         int limit = start + 1 < count ? (int)idx[start + 1] : utf8Json.Length;
         int needed = limit - (int)idx[start] + 64;
         if (_scratch.Length < needed)
@@ -441,8 +451,17 @@ public sealed partial class SimdJsonParser
     /// <summary>The input offset of structural <paramref name="k"/> of the current input.</summary>
     internal int StructuralOffset(int k) => (int)_structurals[k];
 
+    /// <summary>The version of the current input, which a stream compares with its own.</summary>
+    internal int InputVersion => _inputVersion;
+
+    /// <summary>The structural indices of the current input.</summary>
+    internal uint[] Structurals => _structurals;
+
+    /// <summary>The structural characters of the current input (streams only): <c>Chars[k]</c> is the byte at <c>Structurals[k]</c>.</summary>
+    internal byte[] Chars => _chars;
+
     [DoesNotReturn]
-    private static void ThrowStreamReplaced() =>
+    internal static void ThrowStreamReplaced() =>
         throw new InvalidOperationException("The parser has parsed another input since this stream was created.");
 
     /// <summary>
@@ -480,6 +499,7 @@ public sealed partial class SimdJsonParser
 
         // Structurals: at most one per input byte, plus the slack of the flattening step.
         _structurals = GC.AllocateUninitializedArray<uint>(capacity + Stage1.IndexSlack);
+        _chars = GC.AllocateUninitializedArray<byte>(capacity + Stage1.IndexSlack);
 
         // Tape (sized after stage 1): count (words - bytes) per token: brackets 0, ',' and ':' -1, strings <= -1,
         // literals <= -3, numbers <= +1. In an array of k elements the k-1 commas offset the elements, so a

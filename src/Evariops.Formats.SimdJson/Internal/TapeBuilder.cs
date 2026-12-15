@@ -46,7 +46,8 @@ internal struct KeepNumberOffsets : INumberOffsets
 /// <remarks>
 /// <para>
 /// The open container is described by a 64-bit frame kept in a register:
-/// bits 0-30 = tape index of the opening word, bit 31 = is array, bits 32-63 = element count.
+/// bits 0-30 = element count, bit 31 = is array, bits 32-63 = tape index of the opening word (the count in the low
+/// bits: one increment per value).
 /// While a container is open, its opening word holds the frame of the enclosing container; the final
 /// opening word is written when the container closes. No separate stack is needed.
 /// </para>
@@ -61,7 +62,7 @@ internal struct KeepNumberOffsets : INumberOffsets
 internal static class TapeBuilder
 {
     private const ulong ArrayBit = 1UL << 31;
-    private const ulong CountOne = 1UL << 32;
+    private const ulong CountOne = 1;
 
     /// <summary>Where the nesting depth lives in <see cref="Build"/> (see its remarks): true when number batches exist.</summary>
     private static bool DepthInTape => NumberBatchAvx2.IsSupported;
@@ -145,7 +146,7 @@ internal static class TapeBuilder
             depth++;
         }
         tape[tp] = frame; // parent frame, restored when this object closes
-        frame = (uint)tp;
+        frame = (ulong)(uint)tp << 32;
         tp++;
         at = (int)idx[pos++];
         c = buf[at];
@@ -314,8 +315,8 @@ internal static class TapeBuilder
 
     ObjectEnd:
         {
-            int start = (int)(uint)frame;
-            ulong count = Math.Min(frame >> 32, TapeType.MaxCount);
+            int start = (int)(frame >> 32);
+            ulong count = Math.Min(frame & (ArrayBit - 1), TapeType.MaxCount);
             ulong parent = tape[start];
             tape[start] = TapeType.Make(TapeType.StartObject, (count << 32) | (uint)(tp + 1));
             tape[tp++] = TapeType.Make(TapeType.EndObject, (uint)start);
@@ -341,7 +342,7 @@ internal static class TapeBuilder
             depth++;
         }
         tape[tp] = frame; // parent frame, restored when this array closes
-        frame = (uint)tp | ArrayBit;
+        frame = ((ulong)(uint)tp << 32) | ArrayBit;
         tp++;
         at = (int)idx[pos++];
         c = buf[at];
@@ -352,8 +353,8 @@ internal static class TapeBuilder
 
     ArrayEnd:
         {
-            int start = (int)(frame & (ArrayBit - 1));
-            ulong count = Math.Min(frame >> 32, TapeType.MaxCount);
+            int start = (int)(frame >> 32);
+            ulong count = Math.Min(frame & (ArrayBit - 1), TapeType.MaxCount);
             ulong parent = tape[start];
             tape[start] = TapeType.Make(TapeType.StartArray, (count << 32) | (uint)(tp + 1));
             tape[tp++] = TapeType.Make(TapeType.EndArray, (uint)start);
@@ -401,6 +402,7 @@ internal static class TapeBuilder
     /// </summary>
     /// <param name="buf">The input.</param>
     /// <param name="idx">The structural indices.</param>
+    /// <param name="chars">The structural characters: <c>chars[k] == buf[idx[k]]</c>.</param>
     /// <param name="root">The structural that opens the document: <c>{</c> or <c>[</c>.</param>
     /// <param name="bound">
     /// The structurals the document may read: the last one, <c>idx[bound - 1]</c>, is a closing bracket (the last one
@@ -419,7 +421,7 @@ internal static class TapeBuilder
     /// are parsed in place, without <see cref="NumberBatch"/>: the documents of a stream are mostly small, and their
     /// structurals are not counted before their tape is built.
     /// </remarks>
-    public static int BuildNext<TOffsets>(ReadOnlySpan<byte> buf, uint[] idx, int root, int bound, ulong[] tape, byte[] strings, int maxDepth)
+    public static int BuildNext<TOffsets>(ReadOnlySpan<byte> buf, uint[] idx, byte[] chars, ulong[] tape, byte[] strings, int root, int bound, int maxDepth)
         where TOffsets : struct, INumberOffsets
     {
         int tp = 1; // tape[0] is the root word, written last; until then it holds the depth (DepthInTape)
@@ -429,7 +431,6 @@ internal static class TapeBuilder
         int pos = root + 1; // next structural
         int at; // input offset of the current structural
         byte c;
-        ReadOnlySpan<uint> pair;
 
         tape[0] = 0;
 
@@ -470,10 +471,10 @@ internal static class TapeBuilder
             depth++;
         }
         tape[tp] = frame; // parent frame, restored when this object closes
-        frame = (uint)tp;
+        frame = (ulong)(uint)tp << 32;
         tp++;
+        c = chars[pos];
         at = (int)idx[pos++];
-        c = buf[at];
         if (c == (byte)'"')
         {
             goto ObjectKey;
@@ -486,32 +487,58 @@ internal static class TapeBuilder
 
     ObjectKey:
         {
-            int end = StringParser.Parse(buf, at + 1, strings, sp);
-            if (end < 0)
+            ulong word;
+            if (StringParser.HasShortPath)
             {
-                return -(int)SimdJsonError.InvalidEscape;
-            }
-            int length = end - sp;
-            if ((uint)length < TapeType.LongString)
-            {
-                tape[tp++] = TapeType.Make(TapeType.Key, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
-                sp = end;
+                int length = StringParser.TryShort(buf, at + 1, strings, sp);
+                if (length >= 0)
+                {
+                    word = TapeType.Make(TapeType.Key, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                    sp += length;
+                }
+                else
+                {
+                    Cursors moved = StringParser.ParseKeyToTape(buf, strings, tape, (uint)(at + 1) | ((ulong)(uint)sp << 32), (uint)tp | ((ulong)(uint)pos << 32));
+                    if (moved.End < 0)
+                    {
+                        return -(int)SimdJsonError.InvalidEscape;
+                    }
+                    sp = (int)moved.End;
+                    tp = (int)(uint)moved.TapeAndPos;
+                    pos = (int)(moved.TapeAndPos >> 32);
+                    goto AfterKey;
+                }
             }
             else
             {
-                tape[tp++] = LongStringWord(TapeType.Key, strings, sp, length);
-                sp = end + 4;
+                int end = StringParser.Parse(buf, at + 1, strings, sp);
+                if (end < 0)
+                {
+                    return -(int)SimdJsonError.InvalidEscape;
+                }
+                int length = end - sp;
+                if ((uint)length < TapeType.LongString)
+                {
+                    word = TapeType.Make(TapeType.Key, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                    sp = end;
+                }
+                else
+                {
+                    word = LongStringWord(TapeType.Key, strings, sp, length);
+                    sp = end + 4;
+                }
             }
+            tape[tp++] = word;
         }
-        // The colon and the value: one range check for both indices.
-        pair = new ReadOnlySpan<uint>(idx, pos, 2);
-        if (buf[(int)pair[0]] != (byte)':')
+    AfterKey:
+        // The colon and the value's first byte, from the structural characters of stage 1.
+        if (chars[pos] != (byte)':')
         {
             return -(int)SimdJsonError.InvalidStructure;
         }
-        at = (int)pair[1];
+        c = chars[pos + 1];
+        at = (int)idx[pos + 1];
         pos += 2;
-        c = buf[at];
         if (c != (byte)'"')
         {
             goto Value;
@@ -519,38 +546,63 @@ internal static class TapeBuilder
 
         // String values of objects have their own site, which continues in the object without testing the frame.
         {
-            int end = StringParser.Parse(buf, at + 1, strings, sp);
-            if (end < 0)
+            ulong word;
+            if (StringParser.HasShortPath)
             {
-                return -(int)SimdJsonError.InvalidEscape;
-            }
-            int length = end - sp;
-            if ((uint)length < TapeType.LongString)
-            {
-                tape[tp++] = TapeType.Make(TapeType.String, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
-                sp = end;
+                int length = StringParser.TryShort(buf, at + 1, strings, sp);
+                if (length >= 0)
+                {
+                    word = TapeType.Make(TapeType.String, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                    sp += length;
+                }
+                else
+                {
+                    Cursors moved = StringParser.ParseStringToTape(buf, strings, tape, (uint)(at + 1) | ((ulong)(uint)sp << 32), (uint)tp | ((ulong)(uint)pos << 32));
+                    if (moved.End < 0)
+                    {
+                        return -(int)SimdJsonError.InvalidEscape;
+                    }
+                    sp = (int)moved.End;
+                    tp = (int)(uint)moved.TapeAndPos;
+                    pos = (int)(moved.TapeAndPos >> 32);
+                    goto ObjectContinue;
+                }
             }
             else
             {
-                tape[tp++] = LongStringWord(TapeType.String, strings, sp, length);
-                sp = end + 4;
+                int end = StringParser.Parse(buf, at + 1, strings, sp);
+                if (end < 0)
+                {
+                    return -(int)SimdJsonError.InvalidEscape;
+                }
+                int length = end - sp;
+                if ((uint)length < TapeType.LongString)
+                {
+                    word = TapeType.Make(TapeType.String, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                    sp = end;
+                }
+                else
+                {
+                    word = LongStringWord(TapeType.String, strings, sp, length);
+                    sp = end + 4;
+                }
             }
+            tape[tp++] = word;
         }
 
     ObjectContinue:
         // The next structural is never the last one here, so the one after it exists (the index buffer has slack
         // past the last structural in any case): read both indices with one range check.
         frame += CountOne;
-        pair = new ReadOnlySpan<uint>(idx, pos, 2);
-        c = buf[(int)pair[0]];
+        c = chars[pos];
         if (c == (byte)',')
         {
-            at = (int)pair[1];
-            pos += 2;
-            if (buf[at] != (byte)'"')
+            if (chars[pos + 1] != (byte)'"')
             {
                 return -(int)SimdJsonError.InvalidStructure;
             }
+            at = (int)idx[pos + 1];
+            pos += 2;
             goto ObjectKey;
         }
         pos++;
@@ -563,22 +615,48 @@ internal static class TapeBuilder
     Value:
         if (c == (byte)'"')
         {
-            int end = StringParser.Parse(buf, at + 1, strings, sp);
-            if (end < 0)
+            ulong word;
+            if (StringParser.HasShortPath)
             {
-                return -(int)SimdJsonError.InvalidEscape;
-            }
-            int length = end - sp;
-            if ((uint)length < TapeType.LongString)
-            {
-                tape[tp++] = TapeType.Make(TapeType.String, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
-                sp = end;
+                int length = StringParser.TryShort(buf, at + 1, strings, sp);
+                if (length >= 0)
+                {
+                    word = TapeType.Make(TapeType.String, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                    sp += length;
+                }
+                else
+                {
+                    Cursors moved = StringParser.ParseStringToTape(buf, strings, tape, (uint)(at + 1) | ((ulong)(uint)sp << 32), (uint)tp | ((ulong)(uint)pos << 32));
+                    if (moved.End < 0)
+                    {
+                        return -(int)SimdJsonError.InvalidEscape;
+                    }
+                    sp = (int)moved.End;
+                    tp = (int)(uint)moved.TapeAndPos;
+                    pos = (int)(moved.TapeAndPos >> 32);
+                    goto Continue;
+                }
             }
             else
             {
-                tape[tp++] = LongStringWord(TapeType.String, strings, sp, length);
-                sp = end + 4;
+                int end = StringParser.Parse(buf, at + 1, strings, sp);
+                if (end < 0)
+                {
+                    return -(int)SimdJsonError.InvalidEscape;
+                }
+                int length = end - sp;
+                if ((uint)length < TapeType.LongString)
+                {
+                    word = TapeType.Make(TapeType.String, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)sp);
+                    sp = end;
+                }
+                else
+                {
+                    word = LongStringWord(TapeType.String, strings, sp, length);
+                    sp = end + 4;
+                }
             }
+            tape[tp++] = word;
         }
         else if (c == (byte)'{')
         {
@@ -588,10 +666,16 @@ internal static class TapeBuilder
         {
             goto ArrayBegin;
         }
-        else if (((uint)(c - '0') <= 9) | (c == (byte)'-')) // | rather than ||: no branch on the sign, often random
+        else if (c < (byte)'a')
         {
+            // A number, or no value: the literals are the values from 'a' on, and the number parsers reject any other
+            // byte, which is tested only then (the error is the one of a wrong structure, as for any other byte).
             if ((frame & ArrayBit) != 0)
             {
+                if (!IsNumberStart(c))
+                {
+                    return -(int)SimdJsonError.InvalidStructure;
+                }
                 // The numbers of an array, with the ones that follow, in one call.
                 int count = NumberParser.ParseRun<TOffsets>(buf, idx, pos - 1, tape, tp);
                 if (count < 0)
@@ -607,6 +691,10 @@ internal static class TapeBuilder
                 // Inlined at this single site: number-heavy documents gain up to 25% over a call.
                 if (!NumberParser.TryParseShort(buf, at, (int)idx[pos], out ulong typeWord, out ulong value))
                 {
+                    if (!IsNumberStart(c))
+                    {
+                        return -(int)SimdJsonError.InvalidStructure;
+                    }
                     SimdJsonError error = NumberParser.Parse(buf, at, out typeWord, out value);
                     if (error != SimdJsonError.None)
                     {
@@ -639,13 +727,12 @@ internal static class TapeBuilder
             goto ObjectContinue;
         }
         frame += CountOne;
-        pair = new ReadOnlySpan<uint>(idx, pos, 2);
-        c = buf[(int)pair[0]];
+        c = chars[pos];
         if (c == (byte)',')
         {
-            at = (int)pair[1];
+            c = chars[pos + 1];
+            at = (int)idx[pos + 1];
             pos += 2;
-            c = buf[at];
             goto Value;
         }
         pos++;
@@ -657,8 +744,8 @@ internal static class TapeBuilder
 
     ObjectEnd:
         {
-            int start = (int)(uint)frame;
-            ulong count = Math.Min(frame >> 32, TapeType.MaxCount);
+            int start = (int)(frame >> 32);
+            ulong count = Math.Min(frame & (ArrayBit - 1), TapeType.MaxCount);
             ulong parent = tape[start];
             tape[start] = TapeType.Make(TapeType.StartObject, (count << 32) | (uint)(tp + 1));
             tape[tp++] = TapeType.Make(TapeType.EndObject, (uint)start);
@@ -684,10 +771,10 @@ internal static class TapeBuilder
             depth++;
         }
         tape[tp] = frame; // parent frame, restored when this array closes
-        frame = (uint)tp | ArrayBit;
+        frame = ((ulong)(uint)tp << 32) | ArrayBit;
         tp++;
+        c = chars[pos];
         at = (int)idx[pos++];
-        c = buf[at];
         if (c != (byte)']')
         {
             goto Value;
@@ -695,8 +782,8 @@ internal static class TapeBuilder
 
     ArrayEnd:
         {
-            int start = (int)(frame & (ArrayBit - 1));
-            ulong count = Math.Min(frame >> 32, TapeType.MaxCount);
+            int start = (int)(frame >> 32);
+            ulong count = Math.Min(frame & (ArrayBit - 1), TapeType.MaxCount);
             ulong parent = tape[start];
             tape[start] = TapeType.Make(TapeType.StartArray, (count << 32) | (uint)(tp + 1));
             tape[tp++] = TapeType.Make(TapeType.EndArray, (uint)start);
@@ -800,7 +887,7 @@ internal static class TapeBuilder
         }
         depth++;
         tape[tp] = frame; // parent frame, restored when this object closes
-        frame = (uint)tp;
+        frame = (ulong)(uint)tp << 32;
         tp++;
         at = (int)idx[pos++];
         c = buf[at];
@@ -956,8 +1043,8 @@ internal static class TapeBuilder
 
     ObjectEnd:
         {
-            int start = (int)(uint)frame;
-            ulong count = Math.Min(frame >> 32, TapeType.MaxCount);
+            int start = (int)(frame >> 32);
+            ulong count = Math.Min(frame & (ArrayBit - 1), TapeType.MaxCount);
             ulong parent = tape[start];
             tape[start] = TapeType.Make(TapeType.StartObject, (count << 32) | (uint)(tp + 1));
             tape[tp++] = TapeType.Make(TapeType.EndObject, (uint)start);
@@ -972,7 +1059,7 @@ internal static class TapeBuilder
         }
         depth++;
         tape[tp] = frame; // parent frame, restored when this array closes
-        frame = (uint)tp | ArrayBit;
+        frame = ((ulong)(uint)tp << 32) | ArrayBit;
         tp++;
         at = (int)idx[pos++];
         c = buf[at];
@@ -983,8 +1070,8 @@ internal static class TapeBuilder
 
     ArrayEnd:
         {
-            int start = (int)(frame & (ArrayBit - 1));
-            ulong count = Math.Min(frame >> 32, TapeType.MaxCount);
+            int start = (int)(frame >> 32);
+            ulong count = Math.Min(frame & (ArrayBit - 1), TapeType.MaxCount);
             ulong parent = tape[start];
             tape[start] = TapeType.Make(TapeType.StartArray, (count << 32) | (uint)(tp + 1));
             tape[tp++] = TapeType.Make(TapeType.EndArray, (uint)start);
@@ -1120,7 +1207,7 @@ internal static class TapeBuilder
     /// least 32 MiB of input, and the buffer slack covers the 4 extra bytes of every one of them.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static ulong LongStringWord(byte type, byte[] strings, int offset, int length)
+    internal static ulong LongStringWord(byte type, byte[] strings, int offset, int length)
     {
         strings.AsSpan(offset, length).CopyTo(strings.AsSpan(offset + 4));
         BinaryPrimitives.WriteInt32LittleEndian(strings.AsSpan(offset, 4), length);
@@ -1149,30 +1236,50 @@ internal static class TapeBuilder
         return ParseLiteral(c, buf, p, out word0);
     }
 
+    /// <summary>Whether <paramref name="c"/> can start a number: a digit or a minus.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsNumberStart(byte c) => (uint)(c - '0') <= 9 || c == (byte)'-';
+
     /// <summary>true / false / null. If the literal matches, the byte after it is before the next structural.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static SimdJsonError ParseLiteral(byte c, ReadOnlySpan<byte> buf, int p, out ulong word)
     {
+        // One range test per literal, in the form of the slice's own: the reads in the slice test nothing more.
         switch (c)
         {
             case (byte)'t':
                 word = TapeType.Make(TapeType.True, 0);
-                return buf.Length - p >= 5
-                    && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p, 4)) == TrueLiteral
-                    && CharTables.IsStructuralOrWhitespace(buf[p + 4])
-                    ? SimdJsonError.None : SimdJsonError.InvalidLiteral;
+                if ((ulong)(uint)p + 5 <= (ulong)(uint)buf.Length)
+                {
+                    ReadOnlySpan<byte> text = buf.Slice(p, 5);
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(text) == TrueLiteral && CharTables.IsStructuralOrWhitespace(text[4]))
+                    {
+                        return SimdJsonError.None;
+                    }
+                }
+                return SimdJsonError.InvalidLiteral;
             case (byte)'f':
                 word = TapeType.Make(TapeType.False, 0);
-                return buf.Length - p >= 6
-                    && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p + 1, 4)) == AlseLiteral
-                    && CharTables.IsStructuralOrWhitespace(buf[p + 5])
-                    ? SimdJsonError.None : SimdJsonError.InvalidLiteral;
+                if ((ulong)(uint)p + 6 <= (ulong)(uint)buf.Length)
+                {
+                    ReadOnlySpan<byte> text = buf.Slice(p, 6);
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(text.Slice(1)) == AlseLiteral && CharTables.IsStructuralOrWhitespace(text[5]))
+                    {
+                        return SimdJsonError.None;
+                    }
+                }
+                return SimdJsonError.InvalidLiteral;
             case (byte)'n':
                 word = TapeType.Make(TapeType.Null, 0);
-                return buf.Length - p >= 5
-                    && BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(p, 4)) == NullLiteral
-                    && CharTables.IsStructuralOrWhitespace(buf[p + 4])
-                    ? SimdJsonError.None : SimdJsonError.InvalidLiteral;
+                if ((ulong)(uint)p + 5 <= (ulong)(uint)buf.Length)
+                {
+                    ReadOnlySpan<byte> text = buf.Slice(p, 5);
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(text) == NullLiteral && CharTables.IsStructuralOrWhitespace(text[4]))
+                    {
+                        return SimdJsonError.None;
+                    }
+                }
+                return SimdJsonError.InvalidLiteral;
             default:
                 word = 0;
                 return SimdJsonError.InvalidStructure;

@@ -13,7 +13,8 @@ internal struct Avx512Classifier : IBlockClassifier<Avx512Classifier>
 
     public static Avx512Classifier Create(ReadOnlySpan<byte> input) => default;
 
-    public static bool UsesCompressFlatten => Avx512Vbmi2.IsSupported;
+    // VBMI2 for the compression, VBMI for the mask (vpmultishiftqb) and the structural characters (vpermb).
+    public static bool UsesCompressFlatten => Avx512Vbmi2.IsSupported && Avx512Vbmi.IsSupported;
 
     public static bool IsSupported =>
         Avx512F.IsSupported && Avx512BW.IsSupported && Vector512.IsHardwareAccelerated;

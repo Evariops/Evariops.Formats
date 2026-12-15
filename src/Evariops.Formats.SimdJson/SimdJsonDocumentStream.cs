@@ -20,7 +20,7 @@ public ref struct SimdJsonDocumentStream
     private readonly int _bound;   // structurals up to the last closing bracket
     private int _next;             // next structural
     private SimdJsonError _error;  // a stage 1 error before the first document, then the error that ended the stream
-    private bool _done;
+    private bool _done;            // no more documents: set at once on a stage 1 error or without a parser
     // The current document, in parts (see Current): the parser's document, its root (tape index 1) and its generation;
     // null, 0 and 0 without one, which make default.
     private SimdJsonDocument? _current;
@@ -37,6 +37,7 @@ public ref struct SimdJsonDocumentStream
         _count = count;
         _bound = bound;
         _error = error;
+        _done = error != SimdJsonError.None;
     }
 
     /// <summary>The input, after its byte order mark: where the offsets of the documents' numbers point.</summary>
@@ -92,10 +93,62 @@ public ref struct SimdJsonDocumentStream
     /// <exception cref="InvalidOperationException">The parser has parsed another input since this stream was created.</exception>
     public bool TryMoveNext(out SimdJsonError error)
     {
+        // The common case first, in as few instructions as possible: a document that is an array or an object, parsed
+        // by the tape builder of streams directly (each document of NDJSON pays for this path).
+        int start = _next;
+        SimdJsonParser? parser = _parser;
+        if (start < _count && !_done && parser is not null && !_keepNumberOffsets)
+        {
+            if (parser.InputVersion != _version)
+            {
+                SimdJsonParser.ThrowStreamReplaced();
+            }
+            SimdJsonDocument document = parser.Document;
+            int generation = ++document.Generation; // no tape length: nothing reads it for the documents of a stream
+            uint[] structurals = parser.Structurals;
+            int end = TapeBuilder.BuildNext<NoNumberOffsets>(_utf8Json, structurals, parser.Chars, document.Tape, document.Strings, start, _bound, parser.MaxDepth);
+            _offset = (int)structurals[start];
+            if (end > 0)
+            {
+                _next = end;
+                _current = document;
+                _root = 1;
+                _generation = generation;
+                error = SimdJsonError.None;
+                return true;
+            }
+            return Fallback(start, end, out error);
+        }
+        return MoveNextSlow(out error);
+    }
+
+    /// <summary>
+    /// <see cref="TryMoveNext"/> after the tape builder of streams returned <paramref name="end"/>, not a document: an
+    /// error, or a scalar document (0).
+    /// </summary>
+    private bool Fallback(int start, int end, out SimdJsonError error)
+    {
         _current = null;
         _root = 0;
         _generation = 0;
-        if (_error != SimdJsonError.None || _done || _parser is null)
+        if (end < 0)
+        {
+            error = (SimdJsonError)(-end);
+            _error = error;
+            _done = true;
+            return false;
+        }
+        error = _parser!.ParseScalarNext(_utf8Json, start, ref _next, _count);
+        return Finish(error);
+    }
+
+    /// <summary><see cref="TryMoveNext"/> at the end of the stream, after an error, and for typed reads.</summary>
+    private bool MoveNextSlow(out SimdJsonError error)
+    {
+        _current = null;
+        _root = 0;
+        _generation = 0;
+        if (_done || _parser is null)
         {
             _done = true;
             error = _error;
@@ -113,13 +166,19 @@ public ref struct SimdJsonDocumentStream
             ? _parser.ParseNext<KeepNumberOffsets>(_utf8Json, _version, ref _next, _count, _bound)
             : _parser.ParseNext<NoNumberOffsets>(_utf8Json, _version, ref _next, _count, _bound);
         _offset = _parser.StructuralOffset(start);
+        return Finish(error);
+    }
+
+    /// <summary>The end of <see cref="TryMoveNext"/> once a document is parsed, or not.</summary>
+    private bool Finish(SimdJsonError error)
+    {
         if (error != SimdJsonError.None)
         {
             _error = error;
             _done = true;
             return false;
         }
-        SimdJsonDocument document = _parser.Document;
+        SimdJsonDocument document = _parser!.Document;
         _current = document;
         _root = 1;
         _generation = document.Generation;

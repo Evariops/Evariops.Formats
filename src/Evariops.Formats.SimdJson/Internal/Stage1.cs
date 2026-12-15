@@ -8,7 +8,7 @@ namespace Evariops.Formats.SimdJson.Internal;
 
 /// <summary>
 /// Classifies one 64-byte block into bitmasks (bit i = byte i) and validates UTF-8 incrementally.
-/// Implemented by one struct per SIMD width; the JIT specializes <see cref="Stage1.Run{T}(ReadOnlySpan{byte}, Span{uint}, out int)"/> for each.
+/// Implemented by one struct per SIMD width; the JIT specializes <see cref="Stage1.Run{T}(ReadOnlySpan{byte}, uint[], out int)"/> for each.
 /// </summary>
 internal interface IBlockClassifier<TSelf>
     where TSelf : struct, IBlockClassifier<TSelf>
@@ -47,6 +47,27 @@ internal struct Branching : IBlockChoice
 internal struct BranchFree : IBlockChoice
 {
     public static bool IsBranchFree => true;
+}
+
+/// <summary>
+/// Whether stage 1 writes the structural characters (<see cref="WithChars"/>, for streams) or not (<see cref="NoChars"/>):
+/// a type rather than a test of the buffer in each block.
+/// </summary>
+internal interface ICharsChoice
+{
+    static abstract bool Writes { get; }
+}
+
+/// <summary>Stage 1 writes the structural characters.</summary>
+internal struct WithChars : ICharsChoice
+{
+    public static bool Writes => true;
+}
+
+/// <summary>Stage 1 writes the structural indices only.</summary>
+internal struct NoChars : ICharsChoice
+{
+    public static bool Writes => false;
 }
 
 /// <summary>
@@ -119,7 +140,12 @@ internal struct StructuralScanner
         ulong realQuote = quote & ~escaped;
         ulong inString = PrefixXor(realQuote) ^ _prevInString;
         _prevInString = (ulong)((long)inString >> 63);
-        UnescapedError |= control & inString;
+        // A branch rather than an accumulated mask: a control character in a string is an error, rare, and the loop of
+        // stage 1 then carries one register less (it spilled three of its values at each block).
+        if ((control & inString) != 0)
+        {
+            UnescapedError = 1;
+        }
 
         // 3. Structural characters: operators plus the first byte of every scalar (strings included).
         ulong scalar = ~(op | whitespace);
@@ -169,35 +195,70 @@ internal static class Stage1
     /// </summary>
     /// <remarks>The kernel state is created here rather than by the caller: the caller then has no large struct
     /// local to zero on every parse (the AVX-512 state alone is 192 bytes).</remarks>
-    public static SimdJsonError Run<T>(ReadOnlySpan<byte> input, Span<uint> indices, out int count)
+    public static SimdJsonError Run<T>(ReadOnlySpan<byte> input, uint[] indices, out int count)
         where T : struct, IBlockClassifier<T>
-        => Run<T, Branching, Branching>(T.Create(input), input, indices, out count, out _);
+        => Run<T, Branching, Branching, NoChars>(T.Create(input), input, indices, default, out count, out _);
 
     /// <summary>
-    /// Same as <see cref="Run{T}(ReadOnlySpan{byte}, Span{uint}, out int)"/>, with a choice of branches: for the escapes
+    /// Same as <see cref="Run{T}(ReadOnlySpan{byte}, uint[], out int)"/>, and writes the structural characters to
+    /// <paramref name="chars"/> (<c>chars[k] == input[indices[k]]</c>; length at least <c>input.Length + IndexSlack</c>),
+    /// which the tape builder of streams reads instead of the input.
+    /// </summary>
+    public static SimdJsonError Run<T>(ReadOnlySpan<byte> input, uint[] indices, byte[] chars, out int count)
+        where T : struct, IBlockClassifier<T>
+        => Run<T, Branching, Branching, WithChars>(T.Create(input), input, indices, chars, out count, out _);
+
+    /// <summary>
+    /// Same as <see cref="Run{T, TEscapes, TDense}(ReadOnlySpan{byte}, uint[], out int, out BlockCounts)"/>, and writes
+    /// the structural characters to <paramref name="chars"/>, as <see cref="Run{T}(ReadOnlySpan{byte}, uint[], byte[], out int)"/>.
+    /// </summary>
+    public static SimdJsonError Run<T, TEscapes, TDense>(ReadOnlySpan<byte> input, uint[] indices, byte[] chars, out int count, out BlockCounts counts)
+        where T : struct, IBlockClassifier<T>
+        where TEscapes : struct, IBlockChoice
+        where TDense : struct, IBlockChoice
+        => Run<T, TEscapes, TDense, WithChars>(T.Create(input), input, indices, chars, out count, out counts);
+
+    /// <summary>
+    /// Same as <see cref="Run{T}(ReadOnlySpan{byte}, uint[], out int)"/>, with a choice of branches: for the escapes
     /// (<typeparamref name="TEscapes"/>) and for blocks of more than 16 structurals (<typeparamref name="TDense"/>,
     /// AVX-512 VBMI2 flattening only). <paramref name="counts"/> tells what the blocks showed, for the branches of
     /// choice <see cref="Branching"/>.
     /// </summary>
-    public static SimdJsonError Run<T, TEscapes, TDense>(ReadOnlySpan<byte> input, Span<uint> indices, out int count, out BlockCounts counts)
+    public static SimdJsonError Run<T, TEscapes, TDense>(ReadOnlySpan<byte> input, uint[] indices, out int count, out BlockCounts counts)
         where T : struct, IBlockClassifier<T>
         where TEscapes : struct, IBlockChoice
         where TDense : struct, IBlockChoice
-        => Run<T, TEscapes, TDense>(T.Create(input), input, indices, out count, out counts);
+        => Run<T, TEscapes, TDense, NoChars>(T.Create(input), input, indices, default, out count, out counts);
 
-    /// <summary>Same as <see cref="Run{T}(ReadOnlySpan{byte}, Span{uint}, out int)"/> with a given kernel state (tests).</summary>
-    public static SimdJsonError Run<T>(T classifier, ReadOnlySpan<byte> input, Span<uint> indices, out int count)
+    /// <summary>Same as <see cref="Run{T}(ReadOnlySpan{byte}, uint[], out int)"/> with a given kernel state (tests).</summary>
+    public static SimdJsonError Run<T>(T classifier, ReadOnlySpan<byte> input, uint[] indices, out int count)
         where T : struct, IBlockClassifier<T>
-        => Run<T, Branching, Branching>(classifier, input, indices, out count, out _);
+        => Run<T, Branching, Branching, NoChars>(classifier, input, indices, default, out count, out _);
 
     /// <summary>
-    /// Same as <see cref="Run{T, TEscapes, TDense}(ReadOnlySpan{byte}, Span{uint}, out int, out BlockCounts)"/> with a
+    /// Same as <see cref="Run{T, TEscapes, TDense}(ReadOnlySpan{byte}, uint[], out int, out BlockCounts)"/> with a
     /// given kernel state (tests).
     /// </summary>
-    public static SimdJsonError Run<T, TEscapes, TDense>(T classifier, ReadOnlySpan<byte> input, Span<uint> indices, out int count, out BlockCounts counts)
+    public static SimdJsonError Run<T, TEscapes, TDense>(T classifier, ReadOnlySpan<byte> input, uint[] indices, out int count, out BlockCounts counts)
         where T : struct, IBlockClassifier<T>
         where TEscapes : struct, IBlockChoice
         where TDense : struct, IBlockChoice
+        => Run<T, TEscapes, TDense, NoChars>(classifier, input, indices, default, out count, out counts);
+
+    /// <summary>The stage 1 of all the others: the structural characters go to <paramref name="chars"/> with <see cref="WithChars"/>.</summary>
+    /// <remarks>
+    /// Each block is flattened at the next turn of the loop, as simdjson does (<c>indexer.write(idx - 64, prev_structurals)</c>):
+    /// the flattening then waits for nothing, and its long chain (mask, compression, stores) runs while the next block is
+    /// classified. On the demo's records, stage 1 went from 35 to 28 cycles per block.
+    /// </remarks>
+    /// <remarks>
+    /// The buffers come as spans: the JIT tests them for null once, here, rather than at each block.
+    /// </remarks>
+    private static SimdJsonError Run<T, TEscapes, TDense, TChars>(T classifier, ReadOnlySpan<byte> input, Span<uint> indices, Span<byte> chars, out int count, out BlockCounts counts)
+        where T : struct, IBlockClassifier<T>
+        where TEscapes : struct, IBlockChoice
+        where TDense : struct, IBlockChoice
+        where TChars : struct, ICharsChoice
     {
         StructuralScanner scanner = default;
         int tail = 0;
@@ -206,27 +267,56 @@ internal static class Stage1
         int escapeBlocks = 0;
         int denseBlocks = 0;
 
-        for (; idx <= len - 64; idx += 64)
+        // The constants of the flattening, loaded once: the JIT does not hoist them out of the loop.
+        Vector512<byte> shifts = default, lanes = default;
+        if (T.UsesCompressFlatten)
         {
-            classifier.Classify(input.Slice(idx, 64), out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
-            ulong structurals = scanner.Next<TEscapes>(backslash, quote, whitespace, op, control, ref escapeBlocks);
+            shifts = (Vector512<byte>.Indices + Vector512.Create((byte)57)) & Vector512.Create((byte)63);
+            lanes = Vector512<byte>.Indices;
+        }
+        // The rest of the input rather than an offset into it: the JIT then drops the range checks of the blocks.
+        ReadOnlySpan<byte> rest = input;
+        if (rest.Length >= 64)
+        {
+            // With the compression, the block whose characters are written next stays in a register: loaded here, the
+            // classifier's load of the same bytes reuses it.
+            Vector512<byte> previousBytes = T.UsesCompressFlatten && TChars.Writes ? Vector512.Create(rest) : default;
+            classifier.Classify(rest.Slice(0, 64), out ulong backslash0, out ulong quote0, out ulong whitespace0, out ulong op0, out ulong control0);
+            ulong pending = scanner.Next<TEscapes>(backslash0, quote0, whitespace0, op0, control0, ref escapeBlocks);
+            ReadOnlySpan<byte> previous = rest.Slice(0, 64);
+            rest = rest.Slice(64);
+            while (rest.Length >= 64)
+            {
+                Vector512<byte> bytes = T.UsesCompressFlatten && TChars.Writes ? Vector512.Create(rest) : default;
+                classifier.Classify(rest.Slice(0, 64), out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
+                ulong structurals = scanner.Next<TEscapes>(backslash, quote, whitespace, op, control, ref escapeBlocks);
+                tail = T.UsesCompressFlatten
+                    ? FlattenCompress<TDense, TChars>(indices, chars, previousBytes, tail, (uint)idx, pending, ref denseBlocks, shifts, lanes)
+                    : Flatten<TChars>(indices, chars, previous, tail, (uint)idx, pending);
+                pending = structurals;
+                previousBytes = bytes;
+                previous = rest.Slice(0, 64);
+                rest = rest.Slice(64);
+                idx += 64;
+            }
             tail = T.UsesCompressFlatten
-                ? FlattenCompress<TDense>(indices, tail, (uint)idx, structurals, ref denseBlocks)
-                : Flatten(indices, tail, (uint)idx, structurals);
+                ? FlattenCompress<TDense, TChars>(indices, chars, previousBytes, tail, (uint)idx, pending, ref denseBlocks, shifts, lanes)
+                : Flatten<TChars>(indices, chars, previous, tail, (uint)idx, pending);
+            idx += 64;
         }
 
-        if (idx < len)
+        if (!rest.IsEmpty)
         {
             // Last partial block: copied to a buffer padded with spaces so that the kernels always see 64 bytes.
             // (This stackalloc also keeps the method out of on-stack replacement: it is fully optimized at once.)
             Span<byte> block = stackalloc byte[64];
             block.Fill((byte)' ');
-            input.Slice(idx).CopyTo(block);
+            rest.CopyTo(block);
             classifier.Classify(block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
             ulong structurals = scanner.Next<TEscapes>(backslash, quote, whitespace, op, control, ref escapeBlocks);
             tail = T.UsesCompressFlatten
-                ? FlattenCompress<TDense>(indices, tail, (uint)idx, structurals, ref denseBlocks)
-                : Flatten(indices, tail, (uint)idx, structurals);
+                ? FlattenCompress<TDense, TChars>(indices, chars, TChars.Writes ? Vector512.Create((ReadOnlySpan<byte>)block) : default, tail, (uint)idx, structurals, ref denseBlocks, shifts, lanes)
+                : Flatten<TChars>(indices, chars, block, tail, (uint)idx, structurals);
         }
 
         count = tail;
@@ -252,11 +342,21 @@ internal static class Stage1
     /// past the real end, within <see cref="IndexSlack"/>), which keeps the common case free of data-dependent branches.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int Flatten(Span<uint> indices, int tail, uint idx, ulong bits)
+    private static int Flatten<TChars>(Span<uint> indices, Span<byte> chars, ReadOnlySpan<byte> block, int tail, uint idx, ulong bits)
+        where TChars : struct, ICharsChoice
     {
         if (bits == 0)
         {
             return tail;
+        }
+        if (TChars.Writes)
+        {
+            ulong rest = bits;
+            for (int i = tail; rest != 0; i++)
+            {
+                chars[i] = block[BitOperations.TrailingZeroCount(rest)];
+                rest &= rest - 1;
+            }
         }
 
         int cnt = BitOperations.PopCount(bits);
@@ -300,11 +400,14 @@ internal static class Stage1
     /// AVX-512 VBMI2 version: packs the positions of the set bits with <c>vpcompressb</c>, widens them to 32 bits
     /// and stores 16 entries at a time. Blocks with up to 16 structurals take a single branch-free path; with
     /// <see cref="BranchFree"/>, blocks with up to 32, the first 32 entries being always written. With
-    /// <see cref="Branching"/>, <paramref name="denseBlocks"/> counts the blocks of more than 16 structurals.
+    /// <see cref="Branching"/>, <paramref name="denseBlocks"/> counts the blocks of more than 16 structurals. The
+    /// structural characters of <paramref name="block"/> go to <paramref name="chars"/> (<c>vpermb</c>) with <see cref="WithChars"/>. <paramref name="shifts"/>
+    /// and <paramref name="lanes"/> are constants that the caller loads once.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int FlattenCompress<TDense>(Span<uint> indices, int tail, uint idx, ulong bits, ref int denseBlocks)
+    private static int FlattenCompress<TDense, TChars>(Span<uint> indices, Span<byte> chars, Vector512<byte> block, int tail, uint idx, ulong bits, ref int denseBlocks, Vector512<byte> shifts, Vector512<byte> lanes)
         where TDense : struct, IBlockChoice
+        where TChars : struct, ICharsChoice
     {
         if (bits == 0)
         {
@@ -313,16 +416,14 @@ internal static class Stage1
 
         int cnt = BitOperations.PopCount(bits);
 
-        // There is no public API to turn an integer into a vector mask: spread byte k of the mask over lanes
-        // 8k..8k+7, then keep the lanes whose own bit is set.
-        Vector512<byte> spread = Avx512BW.Shuffle(Vector512.Create(bits).AsByte(), Vector512.Create(
-            (byte)0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
-            2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
-            4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5,
-            6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7));
-        Vector512<byte> select = Vector512.Create(0x8040201008040201UL).AsByte();
-        Vector512<byte> mask = Vector512.Equals(spread & select, select);
-        Vector512<byte> positions = Avx512Vbmi2.Compress(Vector512<byte>.Zero, mask, Vector512<byte>.Indices);
+        // There is no public API to turn an integer into a vector mask: vpmultishiftqb brings bit k of the mask to the
+        // top bit of byte k (shifts holds 8k - 7, modulo 64, in byte k), which is what the compression tests.
+        Vector512<byte> mask = Avx512Vbmi.MultiShift(shifts, Vector512.Create(bits));
+        Vector512<byte> positions = Avx512Vbmi2.Compress(Vector512<byte>.Zero, mask, lanes);
+        if (TChars.Writes)
+        {
+            Avx512Vbmi.PermuteVar64x8(block, positions).CopyTo(chars.Slice(tail, 64));
+        }
 
         Span<uint> dst = indices.Slice(tail, 64);
         Vector512<uint> start = Vector512.Create(idx);
