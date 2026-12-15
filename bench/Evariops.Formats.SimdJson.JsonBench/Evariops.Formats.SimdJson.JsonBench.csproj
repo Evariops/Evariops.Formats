@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" />
+    <PackageReference Include="ManagedCompressions.Zlib" />
   </ItemGroup>
 
   <ItemGroup>

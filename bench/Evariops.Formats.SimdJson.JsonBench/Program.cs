@@ -7,15 +7,17 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using ManagedCompressions.Zlib;
 using Microsoft.Win32.SafeHandles;
 
 namespace Evariops.Formats.SimdJson.JsonBench;
 
 /// <summary>
-/// The load step of JSONBench (https://github.com/ClickHouse/ClickBench/tree/main/json) for a parser:
-/// read the first N <c>file_*.json.gz</c> files of the Bluesky dataset, decompress them, split them into lines
-/// and parse every document (strict JSON, UTF-8 validated, root must be an object). Nothing is stored: the result is
-/// the number of valid documents and the time from the start of <c>Main</c> to the last document parsed.
+/// JSONBench's dataset (https://github.com/ClickHouse/ClickBench/tree/main/json) read by a parser: the first N
+/// <c>file_*.json.gz</c> files of the Bluesky dataset, decompressed, split into lines, and every document parsed (strict
+/// JSON, UTF-8 validated, the root an object). Nothing is stored. Without <c>--query</c>, the result is the number of
+/// valid documents; with <c>--query &lt;1-5&gt;</c>, the result of one of JSONBench's five queries, computed on the
+/// valid documents (see <see cref="Query"/>). The time is from the start of <c>Main</c> to the result.
 /// </summary>
 internal static class Program
 {
@@ -25,8 +27,9 @@ internal static class Program
 
         if (args.Length < 1 || !int.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out int fileCount) || fileCount < 1)
         {
-            Console.Error.WriteLine("usage: Evariops.Formats.SimdJson.JsonBench <number of files> [--dir <directory>] [--threads <n>] [--no-share]");
+            Console.Error.WriteLine("usage: Evariops.Formats.SimdJson.JsonBench <number of files> [--dir <directory>] [--threads <n>] [--query <1-5>] [--no-share] [--zlib-ng]");
             Console.Error.WriteLine("  files are file_0001.json.gz ... in <directory> (default: <SimdJsonDataDir>/bluesky)");
+            Console.Error.WriteLine("  --query runs one of JSONBench's five queries on the documents; --zlib-ng decompresses with .NET's zlib-ng");
             Console.Error.WriteLine("  diagnostics: --no-parse (decompress and split only), --in-memory (parse one file from memory, one core)");
             return 2;
         }
@@ -56,6 +59,17 @@ internal static class Program
                 case "--no-parse":
                     Worker.Parse = false;
                     break;
+                case "--query" when i + 1 < args.Length:
+                    Worker.QueryNumber = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                    if (Worker.QueryNumber is < 1 or > Query.Count)
+                    {
+                        Console.Error.WriteLine($"--query takes 1 to {Query.Count}");
+                        return 2;
+                    }
+                    break;
+                case "--zlib-ng":
+                    Worker.ZlibNg = true;
+                    break;
                 case "--in-memory":
                     inMemory = true;
                     break;
@@ -80,11 +94,17 @@ internal static class Program
         }
 
         threads = Math.Max(threads, 1);
-        Counts total = new Pipeline(files, threads).Run();
+        var pipeline = new Pipeline(files, threads);
+        Counts total = pipeline.Run();
+        List<string>? result = null;
+        if (Worker.QueryNumber != 0)
+        {
+            result = Query.Merge(pipeline.Workers.Select(w => w.Query!).ToArray());
+        }
         double seconds = Stopwatch.GetElapsedTime(startTicks).TotalSeconds;
 
         double gb = total.UncompressedBytes / 1e9;
-        Console.WriteLine($"files               {files.Length} ({threads} threads, .NET {Environment.Version}, {(Pipeline.Share ? "shared chunks" : "one file per thread")})");
+        Console.WriteLine($"files               {files.Length} ({threads} threads, .NET {Environment.Version}, {(Pipeline.Share ? "shared chunks" : "one file per thread")}, {(Worker.ZlibNg ? "zlib-ng" : "ManagedCompressions.Zlib")})");
         Console.WriteLine($"compressed          {total.CompressedBytes / 1e9:F3} GB");
         Console.WriteLine($"uncompressed        {gb:F3} GB");
         Console.WriteLine($"lines               {total.Lines:N0}");
@@ -97,11 +117,20 @@ internal static class Program
                 Console.WriteLine($"  {(e == Counts.NotAnObject ? "not an object" : ((SimdJsonError)e).ToString()),-18}{total.Errors[e]:N0}");
             }
         }
-        Console.WriteLine($"load time           {seconds:F3} s (GC: {GC.CollectionCount(0)} gen0, {GC.CollectionCount(1)} gen1, {GC.CollectionCount(2)} gen2)");
+        Console.WriteLine($"{(result is null ? "load time  " : $"query {Worker.QueryNumber} time")}        {seconds:F3} s (GC: {GC.CollectionCount(0)} gen0, {GC.CollectionCount(1)} gen1, {GC.CollectionCount(2)} gen2)");
         Console.WriteLine($"throughput          {gb / seconds:F2} GB/s uncompressed, {total.Valid / seconds / 1e6:F1} M documents/s");
         if (Worker.CrossCheck)
         {
             Console.WriteLine($"System.Text.Json    {Worker.Disagreements:N0} disagreements");
+        }
+        if (result is not null)
+        {
+            Console.WriteLine("result");
+            foreach (string row in result)
+            {
+                Console.WriteLine(row);
+            }
+            return 0;
         }
         Console.WriteLine($"{{\"num_loaded_documents\": {total.Valid}, \"load_time\": {seconds.ToString("F3", CultureInfo.InvariantCulture)}}}");
         return 0;
@@ -115,7 +144,7 @@ internal static class Program
     {
         byte[] data;
         using (var file = File.OpenRead(path))
-        using (var gzip = new GZipStream(file, CompressionMode.Decompress))
+        using (var gzip = new ZlibCompressionStream(file, CompressionMode.Decompress, ZlibFormat.Gzip, leaveOpen: false))
         using (var memory = new MemoryStream())
         {
             gzip.CopyTo(memory);
@@ -222,9 +251,12 @@ internal sealed class Pipeline(string[] files, int threads)
     private int _decompressing;      // threads that may still hand over a chunk
     private int _idle;               // threads waiting for chunks
 
+    /// <summary>The workers of the last <see cref="Run"/>, with their counts and partial query results.</summary>
+    public Worker[] Workers { get; private set; } = [];
+
     public Counts Run()
     {
-        var workers = new Worker[threads];
+        var workers = Workers = new Worker[threads];
         var running = new Thread[threads];
         for (int t = 0; t < threads; t++)
         {
@@ -305,25 +337,42 @@ internal sealed class Worker(Pipeline pipeline)
 
     public static int ChunkSize { get; set; } = 4 << 20;
 
+    /// <summary>The query to run on the documents, 1 to 5; 0 to count them only.</summary>
+    public static int QueryNumber { get; set; }
+
+    /// <summary>
+    /// Decompress with .NET's zlib-ng (GZipDecoder on .NET 11, GZipStream on .NET 10) rather than ManagedCompressions.Zlib.
+    /// </summary>
+    public static bool ZlibNg { get; set; }
+
     private readonly SimdJsonParser _parser = new();
     private byte[] _buffer = new byte[ChunkSize];
-#if NET11_0_OR_GREATER
     private readonly byte[] _input = new byte[1 << 20];
-    private readonly GZipDecoder _decoder = new();
+    private readonly ZlibStreamDecoder _decoder = new(ZlibFormat.Gzip);
+#if NET11_0_OR_GREATER
+    private readonly GZipDecoder? _zlibNg = ZlibNg ? new() : null;
 #endif
 
     public Counts Counts { get; } = new();
 
+    /// <summary>This thread's part of the query's result, merged with the others' at the end.</summary>
+    public Query? Query { get; } = QueryNumber == 0 ? null : Query.Create(QueryNumber);
+
     public void Load(string path)
     {
+#if !NET11_0_OR_GREATER
+        if (ZlibNg)
+        {
+            LoadWithGZipStream(path);
+            return;
+        }
+#endif
         // _buffer[0..filled) holds decompressed bytes: the complete lines are parsed (or handed over) as soon as they
-        // arrive, and the partial last line is moved to the front.
+        // arrive, and the partial last line is moved to the front. The decoder takes 1 MiB reads of the file.
         int filled = 0;
-#if NET11_0_OR_GREATER
-        // GZipDecoder (span API, .NET 11) on 1 MiB reads: about 20% faster than GZipStream over a FileStream.
         using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
         Counts.CompressedBytes += RandomAccess.GetLength(handle);
-        _decoder.Reset();
+        ResetDecoder();
         long fileOffset = 0;
         int inStart = 0, inEnd = 0;   // _input[inStart..inEnd) is compressed input not consumed yet
         while (true)
@@ -332,7 +381,7 @@ internal sealed class Worker(Pipeline pipeline)
             {
                 Array.Resize(ref _buffer, _buffer.Length * 2);   // a line longer than the buffer
             }
-            OperationStatus status = _decoder.Decompress(_input.AsSpan(inStart, inEnd - inStart), _buffer.AsSpan(filled), out int consumed, out int written);
+            OperationStatus status = Decompress(_input.AsSpan(inStart, inEnd - inStart), _buffer.AsSpan(filled), out int consumed, out int written);
             inStart += consumed;
             if (written > 0)
             {
@@ -357,7 +406,7 @@ internal sealed class Worker(Pipeline pipeline)
                 }
                 if (status == OperationStatus.Done)
                 {
-                    _decoder.Reset();   // another gzip member follows
+                    ResetDecoder();   // another gzip member follows
                 }
             }
             else if (status == OperationStatus.InvalidData)
@@ -365,7 +414,37 @@ internal sealed class Worker(Pipeline pipeline)
                 throw new InvalidDataException($"{path}: invalid gzip data");
             }
         }
-#else
+        ParseRest(filled);
+    }
+
+    private OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int consumed, out int written)
+    {
+#if NET11_0_OR_GREATER
+        if (_zlibNg is not null)
+        {
+            return _zlibNg.Decompress(source, destination, out consumed, out written);
+        }
+#endif
+        return _decoder.Decompress(source, destination, out consumed, out written);
+    }
+
+    private void ResetDecoder()
+    {
+#if NET11_0_OR_GREATER
+        if (_zlibNg is not null)
+        {
+            _zlibNg.Reset();
+            return;
+        }
+#endif
+        _decoder.Reset();
+    }
+
+#if !NET11_0_OR_GREATER
+    /// <summary>.NET 10's zlib-ng, which has no span API: GZipStream over a FileStream.</summary>
+    private void LoadWithGZipStream(string path)
+    {
+        int filled = 0;
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
         Counts.CompressedBytes += file.Length;
         using var gzip = new GZipStream(file, CompressionMode.Decompress);
@@ -383,8 +462,13 @@ internal sealed class Worker(Pipeline pipeline)
             Counts.UncompressedBytes += read;
             filled = ParseCompleteLines(filled + read);
         }
+        ParseRest(filled);
+    }
 #endif
-        // The end of the file: the lines of the last partial chunk, then a last line without a newline, if any.
+
+    /// <summary>The end of a file: the lines of the last partial chunk, then a last line without a newline, if any.</summary>
+    private void ParseRest(int filled)
+    {
         int end = _buffer.AsSpan(0, filled).LastIndexOf((byte)'\n') + 1;
         ParseLines(_buffer.AsSpan(0, end));
         if (end < filled)
@@ -460,6 +544,7 @@ internal sealed class Worker(Pipeline pipeline)
         {
             Counts.Valid++;
             valid = true;
+            Query?.Add(root);
         }
         if (CrossCheck)
         {
