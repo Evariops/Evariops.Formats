@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
@@ -69,14 +70,14 @@ public readonly struct SimdJsonElement
     /// <exception cref="InvalidOperationException">The value is not <c>true</c> or <c>false</c>.</exception>
     public bool GetBoolean()
     {
-        byte type = TypeOf(Word(CheckedDocument(), _index));
-        if (type == TapeType.True)
+        ulong word = Word(CheckedDocument(), _index);
+        if (HasType(word, TapeType.True))
         {
             return true;
         }
-        if (type != TapeType.False)
+        if (!HasType(word, TapeType.False))
         {
-            ThrowWrongType(SimdJsonValueKind.True, type);
+            ThrowWrongType(SimdJsonValueKind.True, TypeOf(word));
         }
         return false;
     }
@@ -95,7 +96,7 @@ public readonly struct SimdJsonElement
     public long GetInt64()
     {
         ulong[] tape = CheckedDocument().Tape;
-        if (TypeOf(tape[_index]) != TapeType.Int64)
+        if (!HasType(tape[_index], TapeType.Int64))
         {
             ThrowNumber("Int64");
         }
@@ -107,7 +108,7 @@ public readonly struct SimdJsonElement
     public bool TryGetInt64(out long value)
     {
         ulong[] tape = CheckedDocument().Tape;
-        if (TypeOf(tape[_index]) == TapeType.Int64)
+        if (HasType(tape[_index], TapeType.Int64))
         {
             value = (long)tape[_index + 1];
             return true;
@@ -220,7 +221,7 @@ public readonly struct SimdJsonElement
     {
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.String)
+        if (!HasType(word, TapeType.String))
         {
             ThrowWrongType(SimdJsonValueKind.String, TypeOf(word));
         }
@@ -233,7 +234,7 @@ public readonly struct SimdJsonElement
     {
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.String)
+        if (!HasType(word, TapeType.String))
         {
             value = default;
             return false;
@@ -269,7 +270,11 @@ public readonly struct SimdJsonElement
 
     /// <summary>Whether the value is a string equal to <paramref name="utf8Text"/>.</summary>
     public bool ValueEquals(ReadOnlySpan<byte> utf8Text)
-        => TryGetUtf8String(out ReadOnlySpan<byte> value) && value.SequenceEqual(utf8Text);
+    {
+        SimdJsonDocument doc = CheckedDocument();
+        ulong word = Word(doc, _index);
+        return HasType(word, TapeType.String) && StringEquals(doc.Strings, word, utf8Text);
+    }
 
     /// <summary>Whether the value is a string equal to <paramref name="text"/> (compared without allocating).</summary>
     public bool ValueEquals(ReadOnlySpan<char> text)
@@ -283,7 +288,7 @@ public readonly struct SimdJsonElement
     {
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.StartArray)
+        if (!HasType(word, TapeType.StartArray))
         {
             ThrowWrongType(SimdJsonValueKind.Array, TypeOf(word));
         }
@@ -310,7 +315,7 @@ public readonly struct SimdJsonElement
     {
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.StartArray)
+        if (!HasType(word, TapeType.StartArray))
         {
             ThrowWrongType(SimdJsonValueKind.Array, TypeOf(word));
         }
@@ -339,7 +344,7 @@ public readonly struct SimdJsonElement
     {
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.StartArray)
+        if (!HasType(word, TapeType.StartArray))
         {
             ThrowWrongType(SimdJsonValueKind.Array, TypeOf(word));
         }
@@ -354,7 +359,7 @@ public readonly struct SimdJsonElement
     {
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.StartObject)
+        if (!HasType(word, TapeType.StartObject))
         {
             ThrowWrongType(SimdJsonValueKind.Object, TypeOf(word));
         }
@@ -397,7 +402,7 @@ public readonly struct SimdJsonElement
     {
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.StartObject)
+        if (!HasType(word, TapeType.StartObject))
         {
             ThrowWrongType(SimdJsonValueKind.Object, TypeOf(word));
         }
@@ -406,9 +411,13 @@ public readonly struct SimdJsonElement
         int i = _index + 1;
         ulong[] tape = doc.Tape;
         byte[] strings = doc.Strings;
+        // The length first, from the name's word: a name of another length is skipped without reading the strings.
+        // A name of 32 MiB or more has the marker as its length (see TapeType), compared in full.
+        uint length = Math.Min((uint)utf8PropertyName.Length, TapeType.LongString);
         while (i < end)
         {
-            if (StringAt(strings, tape[i]).SequenceEqual(utf8PropertyName))
+            ulong key = tape[i];
+            if (((uint)(key >> TapeType.StringLengthShift) & TapeType.LongString) == length && SameString(strings, key, utf8PropertyName))
             {
                 value = new SimdJsonElement(doc, i + 1, _generation);
                 return true;
@@ -435,7 +444,7 @@ public readonly struct SimdJsonElement
 
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.StartObject)
+        if (!HasType(word, TapeType.StartObject))
         {
             ThrowWrongType(SimdJsonValueKind.Object, TypeOf(word));
         }
@@ -461,7 +470,7 @@ public readonly struct SimdJsonElement
     {
         SimdJsonDocument doc = CheckedDocument();
         ulong word = Word(doc, _index);
-        if (TypeOf(word) != TapeType.StartObject)
+        if (!HasType(word, TapeType.StartObject))
         {
             ThrowWrongType(SimdJsonValueKind.Object, TypeOf(word));
         }
@@ -657,38 +666,104 @@ public readonly struct SimdJsonElement
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static byte TypeOf(ulong word) => (byte)(word >> 56);
 
+    /// <summary>Whether <paramref name="word"/> is of type <paramref name="type"/>: compared in 64 bits, the type needs no zero extension from a byte.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasType(ulong word, byte type) => word >> 56 == type;
+
     /// <summary>Tape index of the value that follows the value at <paramref name="index"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int NextIndex(SimdJsonDocument doc, int index) => NextIndex(doc.Tape, index);
 
     /// <summary>Tape index of the value that follows the value at <paramref name="index"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static int NextIndex(ulong[] tape, int index)
+    internal static int NextIndex(ulong[] tape, int index) => NextIndex(tape[index], index);
+
+    /// <summary>Tape index of the value that follows the value at <paramref name="index"/>, whose word is <paramref name="word"/>.</summary>
+    /// <remarks>
+    /// Branches on the type rather than a table lookup: when they are predicted (the fields of a record come in the same
+    /// order), the next index is the current one plus a constant, and a loop over the values of a container does not
+    /// wait for the word, then for the table, at each value. With the table, a walk of the demo's records cost twice as
+    /// many cycles. The low 5 bits of the types tell them apart: one bit per type, and one test each for the containers
+    /// ('[' and '{'), whose word points past their end, and for the numbers ('d', 'l' and 'u'), of two words.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int NextIndex(ulong word, int index)
     {
-        ulong word = tape[index];
-        byte type = TypeOf(word);
-        if (type == TapeType.StartObject || type == TapeType.StartArray)
+        // The type, rotated to the low byte; a shift of a 32-bit value takes the low 5 bits of its count.
+        uint bit = 1u << (int)BitOperations.RotateRight(word, 56);
+        if ((bit & ContainerBits) != 0)
         {
             return (int)(uint)word;
         }
-        return type is TapeType.Int64 or TapeType.UInt64 or TapeType.Double ? index + 2 : index + 1;
+        if ((bit & NumberBits) != 0)
+        {
+            return index + 2;
+        }
+        return index + 1;
     }
+
+    // The types of NextIndex, as bits of their low 5 bits: '[' and '{' share theirs, which no other type has, and
+    // those of 'd', 'l' and 'u' differ from those of the others.
+    private const uint ContainerBits = 1u << (TapeType.StartArray & 31);
+    private const uint NumberBits = (1u << (TapeType.Double & 31)) | (1u << (TapeType.Int64 & 31)) | (1u << (TapeType.UInt64 & 31));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ReadOnlySpan<byte> StringAt(SimdJsonDocument doc, ulong word) => StringAt(doc.Strings, word);
+
+    /// <summary>Whether the string of <paramref name="word"/> (a string or a name) equals <paramref name="utf8Text"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool StringEquals(byte[] strings, ulong word, ReadOnlySpan<byte> utf8Text)
+        => ((uint)(word >> TapeType.StringLengthShift) & TapeType.LongString) == Math.Min((uint)utf8Text.Length, TapeType.LongString)
+            && SameString(strings, word, utf8Text);
+
+    /// <summary>
+    /// Whether the string of <paramref name="word"/> equals <paramref name="utf8Text"/>, whose length the word's length field
+    /// matches (see <see cref="StringEquals"/>).
+    /// </summary>
+    /// <remarks>
+    /// Below the marker of long strings, that length is the text's: the span takes it from the text, a constant when the
+    /// text is a literal, and the comparison then neither tests the lengths again nor loops.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool SameString(byte[] strings, ulong word, ReadOnlySpan<byte> utf8Text)
+    {
+        if ((uint)utf8Text.Length >= TapeType.LongString)
+        {
+            return StringAt(strings, word).SequenceEqual(utf8Text);
+        }
+        // As in StringAt: the length of the buffer first, and one range test.
+        uint available = (uint)strings.Length;
+        int offset = (int)(word & 0x7FFFFFFF);
+        if ((ulong)(uint)offset + (uint)utf8Text.Length > available)
+        {
+            ThrowStringOutOfRange();
+        }
+        return new ReadOnlySpan<byte>(strings, offset, utf8Text.Length).SequenceEqual(utf8Text);
+    }
 
     /// <summary>The unescaped bytes of the string whose tape word is <paramref name="word"/> (see <see cref="TapeType"/>).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ReadOnlySpan<byte> StringAt(byte[] strings, ulong word)
     {
+        // The length of the buffer first: the JIT then knows it is not null, and the span drops its null test.
+        uint available = (uint)strings.Length;
         int offset = (int)(word & 0x7FFFFFFF);
-        int length = (int)((word >> TapeType.StringLengthShift) & TapeType.LongString);
-        if (length == (int)TapeType.LongString)
+        uint length = (uint)(word >> TapeType.StringLengthShift) & TapeType.LongString;
+        if (length == TapeType.LongString)
         {
-            length = BinaryPrimitives.ReadInt32LittleEndian(strings.AsSpan(offset - 4, 4));
+            // A string of 32 MiB or more: its length is in the 4 bytes before it. Inline, without a call: around one,
+            // the JIT reloads the tape and tests the document's generation again after any name of a loop.
+            length = BinaryPrimitives.ReadUInt32LittleEndian(strings.AsSpan(offset - 4, 4));
         }
-        return new ReadOnlySpan<byte>(strings, offset, length);
+        if ((ulong)(uint)offset + length > available)
+        {
+            ThrowStringOutOfRange();
+        }
+        return new ReadOnlySpan<byte>(strings, offset, (int)length);
     }
+
+    [DoesNotReturn]
+    private static void ThrowStringOutOfRange() => throw new ArgumentOutOfRangeException("word");
 
     private static int ContainerCount(SimdJsonDocument doc, int index, ulong word) => ContainerCount(doc.Tape, index, word);
 
@@ -705,7 +780,7 @@ public readonly struct SimdJsonElement
     private static int CountByWalking(ulong[] tape, int index, ulong word)
     {
         int end = (int)(uint)word - 1;
-        bool isObject = TypeOf(word) == TapeType.StartObject;
+        bool isObject = HasType(word, TapeType.StartObject);
         int count = 0;
         for (int i = index + 1; i < end; count++)
         {
@@ -731,26 +806,21 @@ public readonly struct SimdJsonElement
     internal static SimdJsonValueKind KindOf(byte type) => (SimdJsonValueKind)KindTable[type];
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowStale(SimdJsonDocument? doc) => throw new InvalidOperationException(doc is null
         ? "The element is not initialized."
         : "The element belongs to a document that has been replaced by a newer parse.");
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowWrongType(SimdJsonValueKind expected, byte actual)
         => throw new InvalidOperationException($"The value is {KindOf(actual)}, expected {expected}.");
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowNumber(string type)
         => throw new InvalidOperationException($"The value is not a number that fits in {type}.");
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowKeyNotFound() => throw new KeyNotFoundException("The property was not found.");
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowIndexOutOfRange() => throw new IndexOutOfRangeException();
 }

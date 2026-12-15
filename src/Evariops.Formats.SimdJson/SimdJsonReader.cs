@@ -773,10 +773,8 @@ public ref struct SimdJsonReader
     ];
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowStale() => throw new InvalidOperationException("The reader belongs to a document that has been replaced by a newer parse.");
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private readonly void ThrowWrongToken(string expected) => throw new InvalidOperationException($"The token is {_tokenType}, expected {expected}.");
 }

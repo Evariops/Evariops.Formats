@@ -442,7 +442,6 @@ public sealed partial class SimdJsonParser
     internal int StructuralOffset(int k) => (int)_structurals[k];
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowStreamReplaced() =>
         throw new InvalidOperationException("The parser has parsed another input since this stream was created.");
 
@@ -511,6 +510,5 @@ public sealed partial class SimdJsonParser
     }
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowParseError(SimdJsonError error) => throw new SimdJsonException(error);
 }

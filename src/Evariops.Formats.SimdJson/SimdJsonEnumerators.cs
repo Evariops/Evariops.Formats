@@ -12,12 +12,14 @@ public readonly struct SimdJsonProperty
     private readonly SimdJsonDocument _doc;
     private readonly int _keyIndex;
     private readonly int _generation;
+    private readonly ulong _keyWord; // the tape word of the name, read by the enumerator with the value's
 
-    internal SimdJsonProperty(SimdJsonDocument doc, int keyIndex, int generation)
+    internal SimdJsonProperty(SimdJsonDocument doc, int keyIndex, int generation, ulong keyWord)
     {
         _doc = doc;
         _keyIndex = keyIndex;
         _generation = generation;
+        _keyWord = keyWord;
     }
 
     /// <summary>The unescaped UTF-8 name (points into the document, overwritten by the next parse).</summary>
@@ -27,7 +29,7 @@ public readonly struct SimdJsonProperty
         get
         {
             CheckGeneration();
-            return SimdJsonElement.StringAt(_doc, SimdJsonElement.Word(_doc, _keyIndex));
+            return SimdJsonElement.StringAt(_doc.Strings, _keyWord);
         }
     }
 
@@ -49,7 +51,13 @@ public readonly struct SimdJsonProperty
     }
 
     /// <summary>Whether the name equals <paramref name="utf8Text"/>.</summary>
-    public bool NameEquals(ReadOnlySpan<byte> utf8Text) => Utf8Name.SequenceEqual(utf8Text);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool NameEquals(ReadOnlySpan<byte> utf8Text)
+    {
+        // The length first, from the name's word: a name of another length is not read.
+        CheckGeneration();
+        return SimdJsonElement.StringEquals(_doc.Strings, _keyWord, utf8Text);
+    }
 
     /// <summary>Whether the name equals <paramref name="text"/> (compared without allocating).</summary>
     public bool NameEquals(ReadOnlySpan<char> text) => TextHelpers.Utf8EqualsUtf16(Utf8Name, text);
@@ -74,7 +82,6 @@ public readonly struct SimdJsonProperty
     }
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowStale(SimdJsonDocument? doc) => throw new InvalidOperationException(doc is null
         ? "The property is not initialized."
         : "The property belongs to a document that has been replaced by a newer parse.");
@@ -159,7 +166,6 @@ public struct SimdJsonArrayEnumerator : IEnumerable<SimdJsonElement>, IEnumerato
     }
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowStale() => throw new InvalidOperationException("The array belongs to a document that has been replaced by a newer parse.");
 }
 
@@ -174,6 +180,7 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
     private readonly int _generation;
     private int _current;
     private int _next;
+    private ulong _keyWord;
 
     internal SimdJsonObjectEnumerator(SimdJsonDocument doc, int start, int end, int generation)
     {
@@ -189,7 +196,7 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
     public readonly SimdJsonProperty Current
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => new(_doc, _current, _generation);
+        get => new(_doc, _current, _generation, _keyWord);
     }
 
     readonly object IEnumerator.Current => Current;
@@ -212,8 +219,13 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
         {
             return false;
         }
+        // The name's word, kept for Current, and the value's, for the next property.
+        // The array's indexer rather than a span of the two words: the value's accessors (GetBoolean...) read the same
+        // word, and the JIT then reuses this read.
+        ulong[] tape = doc.Tape;
+        _keyWord = tape[next];
         _current = next;
-        _next = SimdJsonElement.NextIndex(doc, next + 1);
+        _next = SimdJsonElement.NextIndex(tape[next + 1], next + 1);
         return true;
     }
 
@@ -242,6 +254,5 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
     }
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowStale() => throw new InvalidOperationException("The object belongs to a document that has been replaced by a newer parse.");
 }

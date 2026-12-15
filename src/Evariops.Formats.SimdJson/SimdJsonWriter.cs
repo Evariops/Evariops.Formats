@@ -573,7 +573,6 @@ public ref struct SimdJsonWriter
     }
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private readonly void ThrowDepthExceeded()
     {
         if (_maxDepth == 0)
@@ -585,22 +584,18 @@ public ref struct SimdJsonWriter
     }
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowNotFinite(string paramName) =>
         throw new ArgumentException("NaN and infinities are not valid JSON numbers.", paramName);
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowInvalidUtf8(string paramName) =>
         throw new ArgumentException("The bytes are not valid UTF-8.", paramName);
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowNotInitialized() =>
         throw new InvalidOperationException("The writer is not initialized: create it with an IBufferWriter<byte>.");
 
     [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowBufferWriterTooSmall() =>
         throw new InvalidOperationException("The IBufferWriter<byte> returned a span smaller than requested.");
 }
