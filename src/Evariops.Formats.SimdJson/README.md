@@ -2,7 +2,7 @@
 
 A JSON parser for .NET 10 and .NET 11, built on the algorithms of [simdjson](https://github.com/simdjson/simdjson), with typed reads and writes generated at build time.
 
-- **Fast.** On one core of an AMD Ryzen 9 7950X, it parses simdjson's reference files at 2.1 to 7.7 GB/s, and reads every value 1.5 to 5.7 times as fast as System.Text.Json's `JsonDocument`. Typed reads run 2.2 to 4.8 times as fast as System.Text.Json's source generator, typed writes 1.8 to 2.4 times ([performance](#performance)).
+- **Fast.** On one core of an AMD Ryzen 9 7950X, it parses simdjson's reference files at 2.1 to 8.3 GB/s, and reads every value 1.5 to 5.9 times as fast as System.Text.Json's `JsonDocument`. Typed reads run 2.3 to 4.9 times as fast as System.Text.Json's source generator, typed writes 1.9 to 2.4 times ([performance](#performance)).
 - **No allocation.** The parser owns its buffers and reuses them. Once they have grown to the largest document, parsing and reading allocate nothing.
 - **Memory-safe.** The library is verifiable C#: no `unsafe`, no pointers, no `Unsafe` or `MemoryMarshal`. A bug or a misuse can throw or return wrong data, but never read or write memory outside the parser's buffers.
 - **System.Text.Json's rules.** Typed reads and writes use the System.Text.Json attributes you already know, convert values as it does, and work under trimming and Native AOT.
@@ -205,9 +205,9 @@ Typed reads allocate the objects they return, and nothing else. Typed writes int
 
 On one core of an AMD Ryzen 9 7950X, under Linux:
 
-- **Parsing** runs at 2.1 to 7.7 GB/s on simdjson's reference files; parsing and reading every value, 1.5 to 5.7 times as fast as `JsonDocument`. Against simdjson itself, built with GCC, SimdJson is 12 to 41 % faster on the files made mostly of numbers, which it converts eight at a time with AVX-512, and level to 24 % slower on the others.
-- **Typed reads** run 2.2 to 4.8 times as fast as System.Text.Json's source generator, and allocate less.
-- **Typed writes** run 1.8 to 2.4 times as fast.
+- **Parsing** runs at 2.1 to 8.3 GB/s on simdjson's reference files; parsing and reading every value, 1.5 to 5.9 times as fast as `JsonDocument`. Against simdjson itself, built with GCC, SimdJson is 12 to 44 % faster on the files made mostly of numbers, which it converts eight at a time with AVX-512, and level to 23 % slower on the others.
+- **Typed reads** run 2.3 to 4.9 times as fast as System.Text.Json's source generator, and allocate less.
+- **Typed writes** run 1.9 to 2.4 times as fast.
 
 Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson/performance.md](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md).
 

@@ -31,27 +31,27 @@ Throughput is in GB/s, 10⁹ bytes of JSON per second, and in MB/s for the loads
 
 | File | simdjson 5.0.1 | SimdJson | Difference |
 |:--|--:|--:|--:|
-| numbers | 2.07 | **2.91** | +41 % |
-| canada | 1.76 | **2.25** | +28 % |
-| mesh | 1.70 | **2.12** | +25 % |
-| marine_ik | 1.87 | **2.09** | +12 % |
-| twitterescaped | 3.72 | **3.74** | +1 % |
-| github_events | **6.86** | 6.04 | −12 % |
-| update-center | **5.23** | 4.52 | −14 % |
-| citm_catalog | **6.67** | 5.70 | −15 % |
-| gsoc-2018 | **9.64** | 7.71 | −20 % |
-| twitter | **6.34** | 4.82 | −24 % |
+| numbers | 2.12 | **3.05** | +44 % |
+| canada | 1.80 | **2.37** | +32 % |
+| mesh | 1.76 | **2.23** | +27 % |
+| marine_ik | 1.91 | **2.13** | +12 % |
+| twitterescaped | 3.88 | **3.92** | +1 % |
+| github_events | **6.97** | 6.34 | −9 % |
+| update-center | **5.32** | 4.79 | −10 % |
+| gsoc-2018 | **9.44** | 8.32 | −12 % |
+| citm_catalog | **6.87** | 6.01 | −13 % |
+| twitter | **6.58** | 5.09 | −23 % |
 
-The first four files are mostly floating-point numbers. Converting decimal text to the nearest `double` is the slow part of parsing them, and SimdJson converts eight numbers at a time with AVX-512 where simdjson converts them one by one ([how](architecture.md#numbers)). The other six are mostly strings and small objects. On twitterescaped, whose strings are full of `\u` escapes, the two are level; on the other five, simdjson is 12 to 24 % faster: its stage 2 reads memory without bounds checks, and the compiler keeps more of its state in registers than the JIT does for SimdJson's verifiable code.
+The first four files are mostly floating-point numbers. Converting decimal text to the nearest `double` is the slow part of parsing them, and SimdJson converts eight numbers at a time with AVX-512 where simdjson converts them one by one ([how](architecture.md#numbers)). The other six are mostly strings and small objects. On twitterescaped, whose strings are full of `\u` escapes, the two are level; on the other five, simdjson is 9 to 23 % faster: its stage 2 reads memory without bounds checks, and the compiler keeps more of its state in registers than the JIT does for SimdJson's verifiable code.
 
 The same comparison, reading the values after parsing, and without AVX-512:
 
 | | Number files | Text files |
 |:--|--:|--:|
-| Parse only | +12 to +41 % | +1 to −24 % |
-| Parse, then visit every value with elements (simdjson: its DOM elements) | −2 to +18 % | −10 to −27 % |
-| Parse, then visit every value with `SimdJsonReader` | +14 to +43 % | −11 to −28 % |
-| Parse only, without AVX-512 (`DOTNET_EnableAVX512=0`, against simdjson's `haswell` kernel) | +3 to +27 % | −15 to −30 % |
+| Parse only | +12 to +44 % | +1 to −23 % |
+| Parse, then visit every value with elements (simdjson: its DOM elements) | +2 to +20 % | −9 to −25 % |
+| Parse, then visit every value with `SimdJsonReader` | +15 to +42 % | −8 to −26 % |
+| Parse only, without AVX-512 (`DOTNET_EnableAVX512=0`, against simdjson's `haswell` kernel) | +3 to +29 % | −13 to −28 % |
 
 Both sides compute the same checksum over the values they visit, so they do the same work.
 
@@ -61,21 +61,21 @@ System.Text.Json reads a document in two ways: `JsonDocument` builds a tree, as 
 
 | File | `JsonDocument` | `Utf8JsonReader` | SimdJson, elements | SimdJson, `SimdJsonReader` | Elements against `JsonDocument` |
 |:--|--:|--:|--:|--:|--:|
-| numbers | 0.31 | 0.40 | 1.74 | **2.21** | 5.7× |
-| canada | 0.27 | 0.41 | 1.42 | **1.74** | 5.3× |
-| mesh | 0.24 | 0.33 | 1.18 | **1.54** | 4.9× |
-| citm_catalog | 0.69 | 0.98 | 2.32 | **2.73** | 3.3× |
-| twitterescaped | 0.55 | 0.73 | 1.16 | **1.20** | 2.1× |
-| gsoc-2018 | 1.24 | 1.33 | 2.53 | **2.67** | 2.0× |
-| twitter | 0.72 | 0.99 | 1.36 | **1.43** | 1.9× |
-| github_events | 0.90 | 1.09 | 1.65 | **1.75** | 1.8× |
-| update-center | 0.60 | 0.87 | 0.93 | **0.97** | 1.5× |
+| numbers | 0.30 | 0.39 | 1.79 | **2.19** | 5.9× |
+| canada | 0.27 | 0.40 | 1.46 | **1.75** | 5.4× |
+| mesh | 0.24 | 0.33 | 1.22 | **1.53** | 5.1× |
+| citm_catalog | 0.69 | 1.00 | 2.41 | **2.75** | 3.5× |
+| twitterescaped | 0.54 | 0.73 | 1.16 | **1.21** | 2.1× |
+| gsoc-2018 | 1.24 | 1.31 | 2.62 | **2.70** | 2.1× |
+| twitter | 0.72 | 1.00 | 1.36 | **1.43** | 1.9× |
+| github_events | 0.90 | 1.07 | 1.69 | **1.79** | 1.9× |
+| update-center | 0.60 | 0.86 | 0.92 | **0.95** | 1.5× |
 
-SimdJson's elements read every value 1.5 to 5.7 times as fast as `JsonDocument`, and `SimdJsonReader` 1.1 to 5.6 times as fast as `Utf8JsonReader`. The gap is widest on the files of numbers, which SimdJson converts eight at a time, and narrowest on text: there, much of the time goes to creating the .NET strings, the same ones on every side (0.14 to 6.7 MB per document). Read as UTF-8 spans in place, without a `string`, the same values go at 1.2 to 6.6 GB/s, and nothing is allocated (`SimdJson, UTF-8` in the benchmark).
+SimdJson's elements read every value 1.5 to 5.9 times as fast as `JsonDocument`, and `SimdJsonReader` 1.1 to 5.6 times as fast as `Utf8JsonReader`. The gap is widest on the files of numbers, which SimdJson converts eight at a time, and narrowest on text: there, much of the time goes to creating the .NET strings, the same ones on every side (0.14 to 6.7 MB per document). Read as UTF-8 spans in place, without a `string`, the same values go at 1.3 to 6.7 GB/s, and nothing is allocated (`SimdJson, UTF-8` in the benchmark).
 
 ### Numbers and allocations
 
-- **Numbers.** Conversions are exact: every `double` matches `double.Parse` bit for bit. In a document made mostly of numbers, SimdJson leaves them aside while it builds the tape, then converts them eight at a time (`NumberBatch`). canada, mesh, numbers and marine_ik parse that way 1.6 to 1.9 times as fast as with one number at a time, with AVX-512 VBMI, and 1.4 to 2 times with AVX2 (`NumberBatchAvx2`, under `DOTNET_EnableAVX512=0`): the `phases` mode measures both, median of 3 runs.
+- **Numbers.** Conversions are exact: every `double` matches `double.Parse` bit for bit. In a document made mostly of numbers, SimdJson leaves them aside while it builds the tape, then converts them eight at a time (`NumberBatch`). canada, mesh, numbers and marine_ik parse that way 1.5 to 1.9 times as fast as with one number at a time, with AVX-512 VBMI, and 1.4 to 1.8 times with AVX2 (`NumberBatchAvx2`, under `DOTNET_EnableAVX512=0`): the `phases` mode measures both, median of 3 runs.
 - **Allocations.** None: parsing, walking the elements and reading with `SimdJsonReader` allocate 0 bytes on every file, once the parser's buffers have grown to the largest document.
 
 ## Typed reads and writes
@@ -84,18 +84,18 @@ Against System.Text.Json's source generator (`JsonSerializerContext`): the same 
 
 | Read | System.Text.Json | SimdJson | Speedup | Allocated, STJ / SimdJson |
 |:--|--:|--:|--:|--:|
-| twitter (632 KB, 8 classes) | 0.635 ms | 0.292 ms | 2.2× | 365 / 359 KB |
-| citm_catalog (1.7 MB, dictionaries) | 2.292 ms | 0.617 ms | 3.7× | 1,057 / 902 KB |
-| canada (2.3 MB, `double[][][]`) | 11.03 ms | 2.30 ms | 4.8× | 8,734 / 2,620 KB |
-| 30,000 points of 3 doubles | 7.62 ms | 2.33 ms | 3.3× | 1,919 / 1,406 KB |
-| 100,000 records of D. Lemire's demo (NDJSON) | 42.9 ms | 17.2 ms | 2.5× | 85,100 / 36,818 KB |
+| twitter (632 KB, 8 classes) | 0.633 ms | 0.276 ms | 2.3× | 365 / 359 KB |
+| citm_catalog (1.7 MB, dictionaries) | 2.264 ms | 0.579 ms | 3.9× | 1,057 / 902 KB |
+| canada (2.3 MB, `double[][][]`) | 10.89 ms | 2.23 ms | 4.9× | 8,734 / 2,620 KB |
+| 30,000 points of 3 doubles | 7.53 ms | 2.30 ms | 3.3× | 1,919 / 1,406 KB |
+| 100,000 records of D. Lemire's demo (NDJSON) | 42.6 ms | 16.7 ms | 2.6× | 85,100 / 36,818 KB |
 
 | Write | System.Text.Json | SimdJson | Speedup |
 |:--|--:|--:|--:|
-| twitter | 0.161 ms | 0.080 ms | 2.0× |
-| citm_catalog | 0.282 ms | 0.153 ms | 1.8× |
-| canada | 8.10 ms | 3.31 ms | 2.4× |
-| 30,000 points | 7.00 ms | 3.04 ms | 2.3× |
+| twitter | 0.160 ms | 0.080 ms | 2.0× |
+| citm_catalog | 0.282 ms | 0.149 ms | 1.9× |
+| canada | 7.81 ms | 3.29 ms | 2.4× |
+| 30,000 points | 6.93 ms | 3.04 ms | 2.3× |
 
 Reading allocates the objects it returns, and less than System.Text.Json does. Writing into a reused buffer allocates nothing, on both sides. System.Text.Json writes here with relaxed escaping, the closest to SimdJson's; its default escaping is slower still.
 
@@ -164,7 +164,7 @@ The benchmark's project file sets two options that these figures depend on: `Opt
 
 ### JSONBench: one billion documents
 
-[JSONBench](https://github.com/ClickHouse/ClickBench/tree/main/json) loads a dataset of Bluesky events into databases, then times five queries over it. The dataset is 1,000 gzip files of one million JSON documents each, about 480 bytes per document: 134 GB compressed, 482 GB of JSON. A parser has no storage to load into, so SimdJson is compared with ClickHouse and with the parsing of DataFusion's loader on a job that they can also do straight from the files, with results that must agree: validating every document.
+[JSONBench](https://github.com/ClickHouse/ClickBench/tree/main/json) loads a dataset of Bluesky events into databases, then times five queries over it. The dataset is 1,000 gzip files of one million JSON documents each, about 480 bytes per document: 134 GB compressed, 482 GB of JSON. A parser has no storage to load into, so SimdJson is compared with ClickHouse and DataFusion on two jobs that they can also do straight from the files, with results that must agree: validating every document, and answering the five queries. JSONBench itself, run on this machine for both databases, comes last, for reference.
 
 Each side may use all 32 threads. Below 1,000 files, the files are read once before the runs, so that every side finds them in the page cache; 1,000 files do not fit in memory, so every side reads them from the disk.
 
@@ -178,24 +178,92 @@ The job: decompress the first N files, split them into lines, check that each li
 
 | Files | Documents | Valid | SimdJson | ClickHouse | serde_json |
 |--:|--:|--:|--:|--:|--:|
-| 1 | 1,000,000 | 1,000,000 | 0.55 s | **0.50 s** | 0.70 s |
-| 10 | 10,000,000 | 9,999,994 | **0.64 s** | 1.04 s | 0.73 s |
-| 100 | 100,000,000 | 99,999,968 | **3.33 s** | 5.78 s | 4.02 s |
-| 1,000 | 1,000,000,000 | 999,999,241 | **30.6 s** | 52.6 s | 37.1 s |
+| 1 | 1,000,000 | 1,000,000 | 0.54 s | **0.50 s** | 0.70 s |
+| 10 | 10,000,000 | 9,999,994 | **0.68 s** | 1.02 s | 0.73 s |
+| 100 | 100,000,000 | 99,999,968 | **3.29 s** | 5.60 s | 3.94 s |
+| 1,000 | 1,000,000,000 | 999,999,241 | **29.9 s** | 51.5 s | 36.9 s |
 
 Most of that time goes to decompression. The same runs without the validation, decompressing and splitting the lines only:
 
 | Files | SimdJson | ClickHouse | Rust, flate2 |
 |--:|--:|--:|--:|
-| 1 | 0.51 s | **0.50 s** | **0.50 s** |
-| 10 | 0.63 s | 0.86 s | **0.52 s** |
-| 100 | 2.95 s | 4.36 s | **2.61 s** |
-| 1,000 | 27.5 s | 39.1 s | **24.2 s** |
+| 1 | 0.52 s | **0.50 s** | **0.50 s** |
+| 10 | 0.64 s | 0.88 s | **0.52 s** |
+| 100 | 2.85 s | 4.20 s | **2.58 s** |
+| 1,000 | 26.4 s | 37.2 s | **23.5 s** |
 
-- **Parsing a billion documents** adds 3.0 s to SimdJson's run, 12.8 s to serde_json's and 13.5 s to ClickHouse's.
-- **zlib-rs inflates faster** than ManagedCompressions.Zlib: 24.2 s against 27.5 s for the billion.
+- **Parsing a billion documents** adds 3.4 s to SimdJson's run, 13.3 s to serde_json's and 14.4 s to ClickHouse's.
+- **zlib-rs inflates faster** than ManagedCompressions.Zlib: 23.5 s against 26.4 s for the billion.
 - **One file is one gzip stream**, which one thread inflates in about half a second. SimdJson and ClickHouse parse its lines on other threads meanwhile; the Rust program parses them on the thread that inflates them.
 - **The 759 invalid lines**, which SimdJson and ClickHouse both reject. 755 are pieces of documents longer than 64 KiB, which the dataset cut every 65,535 bytes, at times in the middle of a UTF-8 character. The other 4 are valid JSON, nested 2,163 levels deep: SimdJson and ClickHouse stop at 1,024 levels by default, while serde_json's limit of 128 does not apply when it parses into `IgnoredAny`, as JSONBench's loader does, so it accepts them. `--crosscheck` validates every line with System.Text.Json's `Utf8JsonReader` as well, with the same maximum depth: it accepts and rejects the same lines as SimdJson, all billion of them.
+
+#### The five queries
+
+JSONBench's five queries, answered from the same files:
+
+1. the number of events per collection;
+2. for the events that create a record, the number of events and of distinct users per collection;
+3. the posts, reposts and likes created per hour of the day;
+4. the three users who posted first;
+5. the three users with the longest time between their first and last post.
+
+- **ClickHouse** reads the files with `file(..., JSONEachRow)` in `clickhouse local`, with the five fields the queries read as its schema, and runs JSONBench's SQL.
+- **DataFusion** reads them with its NDJSON reader and the same five fields, and runs the same SQL in its dialect.
+- **SimdJson** parses every document whole, then the query, written by hand in C# ([`Query.cs`](../../bench/Evariops.Formats.SimdJson.JsonBench/Query.cs)), reads the five fields. Its hash tables keep their keys as UTF-8 in a few large arrays, and split the users into partitions that the threads merge in parallel.
+
+The three must return the same rows, which the script checks after every run. They read a copy of the dataset without its 759 invalid lines, since DataFusion's reader stops at the first one.
+
+The billion documents, read from the disk:
+
+| Query | SimdJson | ClickHouse | DataFusion |
+|:--|--:|--:|--:|
+| 1. Events per collection | **30.9 s** | 55.4 s | 68.5 s |
+| 2. Events and users per collection | **46.9 s** | 63.0 s | 94.1 s |
+| 3. Events per hour | **31.5 s** | 58.0 s | 77.1 s |
+| 4. First posters | **34.0 s** | 58.1 s | 82.8 s |
+| 5. Longest activity | **33.9 s** | 58.3 s | 82.9 s |
+
+100 files, from the page cache:
+
+| Query | SimdJson | ClickHouse | DataFusion |
+|:--|--:|--:|--:|
+| 1. Events per collection | **3.46 s** | 5.85 s | 6.80 s |
+| 2. Events and users per collection | **5.64 s** | 6.58 s | 8.96 s |
+| 3. Events per hour | **3.48 s** | 6.07 s | 7.32 s |
+| 4. First posters | **4.06 s** | 6.09 s | 7.71 s |
+| 5. Longest activity | **3.88 s** | 5.98 s | 7.76 s |
+
+- **On the billion documents**, SimdJson answers 1.3 to 1.8 times as fast as ClickHouse, and 2.0 to 2.4 times as fast as DataFusion.
+- **Most of SimdJson's time is still the validation run's**: query 1 takes 30.9 s, 1.0 s more than decompressing and validating the same files.
+- **Query 2 costs the most**, for every side: counting the distinct users of each collection adds 16 s to SimdJson's run, against 8 s to ClickHouse's. It is the query where ClickHouse comes closest.
+- **On 1 and 10 files**, the time to start counts as much as the work. ClickHouse takes 0.8 to 0.95 s and DataFusion 0.94 to 1.19 s whatever the query; SimdJson takes 0.55 to 0.65 s on one file, and 0.71 to 1.09 s on ten, where ClickHouse answers query 2 first, in 0.95 s against 1.09 s.
+
+#### JSONBench itself
+
+For reference, JSONBench as published, run on this machine with ClickBench's scripts and queries: each database loads the files into its own storage, then runs each query three times, the first time cold. Its loads also store the data for any later query, which SimdJson does not, so these times compare with nothing above.
+
+The loads, with the size of what each database stored:
+
+| Files | ClickHouse | DataFusion, to Parquet |
+|--:|--:|--:|
+| 1 | 2.9 s, 100 MB | 1.5 s, 127 MB |
+| 10 | 28.3 s, 1.0 GB | 1.8 s, 1.3 GB |
+| 100 | 282 s, 17.8 GB | 11.8 s, 12.3 GB |
+
+The five queries on the 100 files once loaded, the first run then the best of the other two:
+
+| Query | ClickHouse | DataFusion |
+|:--|--:|--:|
+| 1. Events per collection | 0.010 s, 0.007 s | 3.78 s, 3.79 s |
+| 2. Events and users per collection | 0.331 s, 0.264 s | 6.69 s, 6.67 s |
+| 3. Events per hour | 0.075 s, 0.060 s | 5.48 s, 5.46 s |
+| 4. First posters | 0.092 s, 0.060 s | 5.77 s, 5.76 s |
+| 5. Longest activity | 0.089 s, 0.064 s | 5.78 s, 5.76 s |
+
+- **Once loaded, ClickHouse answers in milliseconds**: its table gives the fields that the queries read their own types, and keeps the rows sorted by them. DataFusion's Parquet files still take seconds.
+- **The load is what costs**: 282 s for ClickHouse to store 100 files, where SimdJson answers any of the five queries from the files in 3.5 to 5.6 s.
+- **Both keep the 99,999,968 valid documents.** ClickHouse's script loads the 9 files with invalid lines again with errors allowed; DataFusion's loader skips the 32 lines it cannot parse.
+- **1,000 files were not run**: at about 2.9 s per file, ClickHouse's load alone would take some 48 minutes.
 
 ## Running the benchmarks
 
