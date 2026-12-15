@@ -14,7 +14,10 @@
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
-    <!-- The zstd and lz4 frames of the compressed NDJSON benchmark; 0.5.0 is the first release with LZ4 frames. -->
+    <!--
+      The gzip, zstd and lz4 decoders of the NDJSON benchmarks; 0.5.0 is the first release with zlib and LZ4 frames.
+    -->
+    <PackageVersion Include="ManagedCompressions.Zlib" Version="0.5.0" />
     <PackageVersion Include="ManagedCompressions.Zstd" Version="0.5.0" />
     <PackageVersion Include="ManagedCompressions.Lz4" Version="0.5.0" />
   </ItemGroup>

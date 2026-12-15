@@ -8,6 +8,7 @@ using System.IO.Compression;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using ManagedCompressions.Lz4;
+using ManagedCompressions.Zlib;
 using ManagedCompressions.Zstd;
 using Microsoft.Win32.SafeHandles;
 
@@ -33,6 +34,7 @@ namespace Evariops.Formats.SimdJson.CompressedNdjson;
 /// run --raw --map --threads N ...            uncompressed: the slices parsed where the file is mapped, not read
 /// run --in-memory ...                        the file (any format) loaded before the clock starts: our code alone
 /// run --gc ...                               garbage collections allowed during a run
+/// run --zlib-ng ...                          gzip: .NET's zlib-ng rather than ManagedCompressions.Zlib
 /// </code>
 /// The time runs from the opening of the file to the last document, as in the demo (with --in-memory, from the start
 /// of the decoding); the throughput is in MB (10^6 bytes) of decompressed NDJSON per second.
@@ -87,6 +89,9 @@ internal static class Program
                 case "--decompress-only":
                     decompressOnly = true;
                     break;
+                case "--zlib-ng":
+                    GzipSource.ZlibNg = true;
+                    break;
                 case "--repeat" when i + 1 < args.Length:
                     repeat = int.Parse(args[++i], CultureInfo.InvariantCulture);
                     break;
@@ -107,7 +112,7 @@ internal static class Program
         }
         if (path is null)
         {
-            Console.Error.WriteLine("usage: run [--raw [--map]|--decompress-only|--parse-only] [--in-memory] [--lines] [--threads N] [--repeat N] [--read] [--gc] file [chunk bytes]");
+            Console.Error.WriteLine("usage: run [--raw [--map]|--decompress-only|--parse-only] [--in-memory] [--lines] [--threads N] [--repeat N] [--read] [--gc] [--zlib-ng] file [chunk bytes]");
             Console.Error.WriteLine("       make-data out.{ndjson,gz,zst,lz4} [records] [frame bytes]");
             return 2;
         }
@@ -758,19 +763,38 @@ internal static class Input
     public static void Load(string path) => File = System.IO.File.ReadAllBytes(path);
 }
 
-/// <summary>Decompresses a gzip file: GZipDecoder on 1 MiB reads with .NET 11, GZipStream with .NET 10.</summary>
+/// <summary>
+/// Decompresses a gzip file on 1 MiB reads, with ManagedCompressions.Zlib, or with --zlib-ng with .NET's zlib-ng:
+/// GZipDecoder with .NET 11, GZipStream (which has no span API) with .NET 10.
+/// </summary>
 internal sealed class GzipSource : IDisposable
 {
-#if NET11_0_OR_GREATER
+    public static bool ZlibNg { get; set; }
+
     private readonly SafeFileHandle? _handle;
-    private readonly GZipDecoder _decoder = new();
-    private readonly byte[] _input;
+    private readonly ZlibStreamDecoder? _decoder;
+#if NET11_0_OR_GREATER
+    private readonly GZipDecoder? _zlibNg;
+#else
+    private readonly GZipStream? _stream;
+#endif
+    private readonly byte[] _input = [];
     private long _offset;
     private int _start, _end;
     private bool _done;
 
     public GzipSource(string path)
     {
+#if !NET11_0_OR_GREATER
+        if (ZlibNg)
+        {
+            _stream = new GZipStream(
+                Input.InMemory ? new MemoryStream(Input.File, writable: false)
+                    : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan),
+                CompressionMode.Decompress);
+            return;
+        }
+#endif
         if (Input.InMemory)
         {
             _input = Input.File;   // the whole stream at once; no handle to read more from
@@ -781,15 +805,34 @@ internal sealed class GzipSource : IDisposable
             _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
             _input = new byte[1 << 20];
         }
+#if NET11_0_OR_GREATER
+        if (ZlibNg)
+        {
+            _zlibNg = new GZipDecoder();
+            return;
+        }
+#endif
+        _decoder = new ZlibStreamDecoder(ZlibFormat.Gzip);
     }
 
     /// <summary>Fills <paramref name="destination"/> unless the stream ends first; returns the bytes written.</summary>
     public int Read(Span<byte> destination)
     {
         int total = 0;
+#if !NET11_0_OR_GREATER
+        if (_stream is not null)
+        {
+            int read;
+            while (total < destination.Length && (read = _stream.Read(destination[total..])) > 0)
+            {
+                total += read;
+            }
+            return total;
+        }
+#endif
         while (!_done && total < destination.Length)
         {
-            OperationStatus status = _decoder.Decompress(_input.AsSpan(_start, _end - _start), destination[total..], out int consumed, out int written);
+            OperationStatus status = Decompress(_input.AsSpan(_start, _end - _start), destination[total..], out int consumed, out int written);
             _start += consumed;
             total += written;
             if (status is OperationStatus.Done or OperationStatus.NeedMoreData)
@@ -810,7 +853,7 @@ internal sealed class GzipSource : IDisposable
                 }
                 if (status == OperationStatus.Done && !_done)
                 {
-                    _decoder.Reset();   // another gzip member follows
+                    Reset();   // another gzip member follows
                 }
             }
             else if (status == OperationStatus.InvalidData)
@@ -821,31 +864,36 @@ internal sealed class GzipSource : IDisposable
         return total;
     }
 
+    private OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int consumed, out int written)
+    {
+#if NET11_0_OR_GREATER
+        if (_zlibNg is not null)
+        {
+            return _zlibNg.Decompress(source, destination, out consumed, out written);
+        }
+#endif
+        return _decoder!.Decompress(source, destination, out consumed, out written);
+    }
+
+    private void Reset()
+    {
+#if NET11_0_OR_GREATER
+        if (_zlibNg is not null)
+        {
+            _zlibNg.Reset();
+            return;
+        }
+#endif
+        _decoder!.Reset();
+    }
+
     public void Dispose()
     {
-        _decoder.Dispose();
+#if NET11_0_OR_GREATER
+        _zlibNg?.Dispose();
+#else
+        _stream?.Dispose();
+#endif
         _handle?.Dispose();
     }
-#else
-    private readonly GZipStream _stream;
-
-    public GzipSource(string path) =>
-        _stream = new GZipStream(
-            Input.InMemory ? new MemoryStream(Input.File, writable: false)
-                : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan),
-            CompressionMode.Decompress);
-
-    public int Read(Span<byte> destination)
-    {
-        int total = 0;
-        int read;
-        while (total < destination.Length && (read = _stream.Read(destination[total..])) > 0)
-        {
-            total += read;
-        }
-        return total;
-    }
-
-    public void Dispose() => _stream.Dispose();
-#endif
 }

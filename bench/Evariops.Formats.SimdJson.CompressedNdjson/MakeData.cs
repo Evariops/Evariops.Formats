@@ -1,7 +1,7 @@
 using System.Buffers;
 using System.Globalization;
-using System.IO.Compression;
 using ManagedCompressions.Lz4;
+using ManagedCompressions.Zlib;
 using ManagedCompressions.Zstd;
 
 namespace Evariops.Formats.SimdJson.CompressedNdjson;
@@ -10,7 +10,8 @@ namespace Evariops.Formats.SimdJson.CompressedNdjson;
 /// The data of D. Lemire's "Parsing compressed JSON at 40 GB/s" (2026-10-01), as make_data.cpp in
 /// https://github.com/simdjson/simdjson_compressed_demo writes it: the same records from the same std::mt19937_64
 /// sequence (seed 1234), cut into the same frames. ManagedCompressions writes libzstd's and lz4's bytes, so the .zst
-/// and .lz4 files are the demo's own; the .gz file comes from .NET's zlib-ng at level 6, as the demo's gzopen("wb6").
+/// and .lz4 files are the demo's own. The .gz file is written by ManagedCompressions.Zlib at level 6, as the demo's
+/// gzopen("wb6"): the same JSON, though not the same bytes as zlib's.
 /// </summary>
 /// <remarks>
 /// <c>make-data out.{ndjson,gz,zst,lz4} [records] [frame bytes]</c>: 1,000,000 records and frames of 256 KiB by
@@ -79,7 +80,7 @@ internal static class MakeData
         }
         else if (path.EndsWith(".gz", StringComparison.Ordinal))
         {
-            gzip = new GZipStream(file, new ZLibCompressionOptions { CompressionLevel = 6 }, leaveOpen: true);
+            gzip = new ZlibCompressionStream(file, new ZlibCompressionOptions { Level = 6 }, ZlibFormat.Gzip, leaveOpen: true);
             write = chunk => gzip.Write(chunk);
             frameBytes = 1 << 20;   // only the size of the writes, as in the demo
         }
