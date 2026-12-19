@@ -184,14 +184,27 @@ The rules and attributes are System.Text.Json's, so one set of annotations serve
 | | Supported |
 |:--|:--|
 | Scalars | `bool`, every integer type, `float`, `double`, `decimal`, `char`, `string`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid`, `Uri`, `byte[]` as Base64, enums, and `Nullable<T>` of these |
-| Objects | classes, structs and records marked `[SimdJsonSerializable]`, nested or recursive, and any type that implements `ISimdJsonSerializable<T>` by hand |
+| Objects | classes, structs and records marked `[SimdJsonSerializable]`, nested or recursive, generic or not, and any type that implements `ISimdJsonSerializable<T>` by hand |
 | Collections | arrays, jagged ones included; `List<T>` and the interfaces it implements (`IList<T>`, `IEnumerable<T>`, `IReadOnlyList<T>`...); `Dictionary<string, T>` and its interfaces |
 | Members | public properties, written if they have a public getter and read if they have a setter or an `init` accessor; fields and non-public members marked `[JsonInclude]`; members of base types, after the type's own, in System.Text.Json's order |
 | Construction | the public parameterless constructor, or else the only public one, or the one marked `[JsonConstructor]`, whose parameters match members by name, ignoring case, and take their default value when the JSON lacks them; `init` and `required` members |
 | Attributes | `[JsonPropertyName]`, `[JsonIgnore]` and its conditions, `[JsonInclude]`, `[JsonRequired]`, `[JsonPropertyOrder]`, `[JsonConstructor]`, `[JsonUnmappedMemberHandling(Disallow)]`, enums as names with `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` and `[JsonStringEnumMemberName]` |
 | Naming | camelCase, snake_case and kebab-case, with System.Text.Json's algorithms, set on the type or for a whole assembly (`[assembly: SimdJsonSerializable(...)]`) |
 
-Anything else is a build error that names the member and the reason, never a silent difference: custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, dictionary keys other than strings, and generic types (`SIMDJSON001` to `SIMDJSON006`). A type with such an error still gets generated code, which throws, so that the code using it compiles and the build reports that one error. `SIMDJSON007` reports a failure of the generator itself on one type, without losing the others.
+A generic type reads and writes the members of its type parameters with the code of the type arguments, so each parameter used by a member needs the constraint that says it has such code:
+
+```csharp
+[SimdJsonSerializable(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+public sealed partial class Page<T> where T : ISimdJsonSerializable<T>
+{
+    public List<T>? Items { get; set; }
+    public string? Next { get; set; }
+}
+
+Page<Tweet>? page = parser.Deserialize<Page<Tweet>>(utf8Json);
+```
+
+Anything else is a build error that names the member and the reason, never a silent difference: custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, dictionary keys other than strings, type parameters without that constraint, and types nested in a generic type (`SIMDJSON001` to `SIMDJSON006`). Polymorphism takes a few lines by hand: [the recipes](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md#polymorphic-types) show how. A type with such an error still gets generated code, which throws, so that the code using it compiles and the build reports that one error. `SIMDJSON007` reports a failure of the generator itself on one type, without losing the others.
 
 ### How values convert
 

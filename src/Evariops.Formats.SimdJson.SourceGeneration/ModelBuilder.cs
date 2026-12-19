@@ -56,9 +56,9 @@ internal static class ModelBuilder
         LocationInfo? location = LocationInfo.From(declaration.Identifier.GetLocation());
         string display = type.ToDisplayString(Short);
 
-        // The type and its containers: partial, not generic, not file-local; C# 11 for the generated code.
+        // The type and its containers: partial, containers not generic, not file-local; C# 11 for the generated code.
         bool partial = declaration.Modifiers.Any(SyntaxKind.PartialKeyword);
-        bool generic = type.IsGenericType;
+        bool generic = false;
         bool fileLocal = type.IsFileLocal;
         var containers = new List<string>();
         for (INamedTypeSymbol? container = type.ContainingType; container is not null; container = container.ContainingType)
@@ -76,7 +76,7 @@ internal static class ModelBuilder
         }
         if (generic)
         {
-            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, "generic types are not supported"));
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, "a type nested in a generic type is not supported"));
         }
         if (type.IsStatic || type.IsRefLikeType || (type.IsAbstract && type.TypeKind == TypeKind.Class))
         {
@@ -190,7 +190,8 @@ internal static class ModelBuilder
             constructorAccessor,
             new EquatableArray<string>([.. parameterTypes]),
             type.IsValueType && constructor is null && !constructorAccessor,
-            !unsupportedType && CanContainItself(type, cancellationToken),
+            // A type argument can be anything, the generic type itself included: generic types check the stack.
+            !unsupportedType && (type.IsGenericType || CanContainItself(type, cancellationToken)),
             new EquatableArray<string>([.. suppressions]),
             !oldLanguage && CanHavePart(type, cancellationToken),
             new EquatableArray<DiagnosticInfo>([.. diagnostics]));
@@ -198,7 +199,7 @@ internal static class ModelBuilder
 
     /// <summary>
     /// Whether a type marked <c>[SimdJsonSerializable]</c> can get a generated part, as far as its declaration says: it and
-    /// its containers are partial, none is generic or file-local, it is not static or a ref struct, and no member of it
+    /// its containers are partial, no container is generic, none is file-local, it is not static or a ref struct, and no member of it
     /// has a name that the generated code uses. (C# 11, the other condition, holds for a whole compilation.) The part of
     /// a type with other errors (an abstract class, a member that cannot be read...) throws, so that the code that names
     /// the type still compiles; the types that hold it call that part.
@@ -207,7 +208,7 @@ internal static class ModelBuilder
     {
         for (INamedTypeSymbol? level = type; level is not null; level = level.ContainingType)
         {
-            if (!IsPartial(level, cancellationToken) || level.IsGenericType || level.IsFileLocal)
+            if (!IsPartial(level.OriginalDefinition, cancellationToken) || (level.IsGenericType && !ReferenceEquals(level, type)) || level.IsFileLocal)
             {
                 return false;
             }
@@ -605,9 +606,11 @@ internal static class ModelBuilder
         SetterKind setter = !canSet ? SetterKind.None : initOnly ? SetterKind.Init : SetterKind.Assignment;
         INamedTypeSymbol declaring = member.ContainingType;
         GenericAccessor? genericInit = null;
-        if (setter == SetterKind.Init && IsGeneric(declaring))
+        if (setter == SetterKind.Init && IsGeneric(declaring) && !SymbolEqualityComparer.Default.Equals(declaring.OriginalDefinition, type.OriginalDefinition))
         {
-            genericInit = GenericInitAccessor((IPropertySymbol)member, out string? genericReason);
+            // An init member of a generic base class. (One of the generic type itself is set by an accessor declared in
+            // the type, over its own parameters.)
+            genericInit = GenericInitAccessor((IPropertySymbol)member, type, out string? genericReason);
             if (genericInit is null)
             {
                 diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display, genericReason!));
@@ -645,7 +648,7 @@ internal static class ModelBuilder
     /// <c>set_V</c> of <c>Base&lt;int&gt;</c> only through an accessor declared over the type parameters of
     /// <c>Base&lt;T&gt;</c>, in a generic type with the same parameters and constraints.
     /// </summary>
-    private static GenericAccessor? GenericInitAccessor(IPropertySymbol property, out string? reason)
+    private static GenericAccessor? GenericInitAccessor(IPropertySymbol property, INamedTypeSymbol type, out string? reason)
     {
         reason = null;
         var chain = new List<INamedTypeSymbol>();
@@ -663,6 +666,11 @@ internal static class ModelBuilder
         if (parameters.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != parameters.Count)
         {
             reason = "its init accessor is declared in a generic class whose type parameters share a name with those of a containing class";
+            return null;
+        }
+        if (parameters.Any(p => type.TypeParameters.Any(t => t.Name == p.Name)))
+        {
+            reason = "its init accessor is declared in a generic base class whose type parameters share a name with those of the type (rename one of them)";
             return null;
         }
         var constraints = new List<string>();
@@ -983,6 +991,18 @@ internal static class ModelBuilder
             }
         }
 
+        // A type parameter of a generic type, read and written by the code of its type argument.
+        if (type is ITypeParameterSymbol parameter)
+        {
+            if (parameter.ConstraintTypes.Any(c => c is INamedTypeSymbol constraint && IsType(constraint.OriginalDefinition, SimdJson, "ISimdJsonSerializable", 1)
+                && SymbolEqualityComparer.Default.Equals(constraint.TypeArguments[0], parameter)))
+            {
+                return new TypeShape(ShapeKind.Object, name, display, parameter.HasValueTypeConstraint, null, null, null, DirectCall: false);
+            }
+            reason = $"the type parameter '{display}' must be constrained to ISimdJsonSerializable<{display}> (where {display} : ISimdJsonSerializable<{display}>)";
+            return null;
+        }
+
         reason = $"the type '{display}' is not supported (mark it [SimdJsonSerializable], or leave the member out with [JsonIgnore])";
         return null;
     }
@@ -1100,7 +1120,8 @@ internal static class ModelBuilder
             _ => type.IsRecord ? "record" : "class",
         };
         string modifiers = type.TypeKind == TypeKind.Struct && type.IsReadOnly ? "readonly partial " : "partial ";
-        return modifiers + keyword + " " + EscapeIdentifier(type.Name);
+        string parameters = type.TypeParameters.Length == 0 ? "" : "<" + string.Join(", ", type.TypeParameters.Select(p => EscapeIdentifier(p.Name))) + ">";
+        return modifiers + keyword + " " + EscapeIdentifier(type.Name) + parameters;
     }
 
     internal static string EscapeIdentifier(string name)
