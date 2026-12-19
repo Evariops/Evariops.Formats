@@ -13,14 +13,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" />
+    <!-- The package that applications use, and SimdJson's generator as they get it through the package. -->
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson.AspNetCore\Evariops.Formats.SimdJson.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson.SourceGeneration\Evariops.Formats.SimdJson.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-  </ItemGroup>
-
-  <!-- The recipes this benchmark measures: the very code that docs/simdjson/recipes.md shows. -->
-  <ItemGroup>
-    <Compile Include="..\..\samples\Evariops.Formats.SimdJson.Recipes\Recipes\JsonBodies.cs" Link="Recipes\JsonBodies.cs" />
-    <Compile Include="..\..\samples\Evariops.Formats.SimdJson.Recipes\Recipes\SimdJsonParserPool.cs" Link="Recipes\SimdJsonParserPool.cs" />
   </ItemGroup>
 
 </Project>

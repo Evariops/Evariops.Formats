@@ -3,13 +3,14 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Evariops.Formats.SimdJson;
+using Evariops.Formats.SimdJson.AspNetCore;
 using Evariops.Formats.SimdJson.Kestrel;
 
 // SimdJson against System.Text.Json behind Kestrel: one minimal API, the same model, each library on its idiomatic path.
 //
 //   read   POST /read           the body binds to a Batch ([FromBody] with System.Text.Json's source generator, or
-//                               SimdJsonBody<Batch>), and the answer is {"count":N} in both cases
-//   write  GET  /write/{size}   a Batch written as the response (TypedResults.Ok, or SimdJsonResult<Batch>)
+//                               Evariops.Formats.SimdJson.AspNetCore's SimdJsonBody<Batch>), and the answer is {"count":N}
+//   write  GET  /write/{size}   a Batch written as the response (TypedResults.Ok, or SimdJsonResults.Json)
 //
 // Each measure starts a server of its own, pinned to a few cores, and loads it with wrk from other cores: the best of
 // three runs after a warm-up. Allocations and CPU time are the server's, per request.
@@ -51,7 +52,7 @@ internal static class Server
                 break;
             case "simdjson":
                 app.MapPost("/read", (SimdJsonBody<Batch> body) => new CountResult(body.Value!.Items!.Count));
-                app.MapGet("/write/{size:int}", (int size) => new SimdJsonResult<Batch>(batches[size]));
+                app.MapGet("/write/{size:int}", (int size) => SimdJsonResults.Json(batches[size]));
                 break;
             default:
                 throw new ArgumentException($"Unknown library {json}: stj or simdjson.");
