@@ -26,7 +26,9 @@ CI builds everything on Linux x64 and Linux ARM64, runs the tests there, publish
 
 ## Releases
 
-Each merged pull request updates a draft GitHub release. Publishing that draft creates the tag and runs every check again on it; the package of the release is kept as an artifact of that run, and nothing is pushed to nuget.org yet.
+Each library has its own releases, with its own version and tags: `simdjson/v0.1.0` for the first release of Evariops.Formats.SimdJson, for instance. A library's first release is 0.1.0.
+
+Each merged pull request updates the draft release of every library whose files it changes. Publishing a draft creates its tag and runs every check again on it; the package of the release is kept as an artifact of that run, and nothing is pushed to nuget.org yet. A new library gets its own file in `.github/release-drafter/`, an entry in the matrix of `.github/workflows/release-drafter.yml`, and its tag in the release step of `.github/workflows/ci.yml`.
 
 ## Repository layout
 

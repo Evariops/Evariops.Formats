@@ -68,18 +68,30 @@ jobs:
           global-json-file: global.json
           dotnet-version: 10.0.x
 
-      # A release v1.2.3 is built as 1.2.3: the assemblies and the package. Any other run leaves the
-      # version unset and packs the SDK's default, a file name and not a claim.
-      - name: Resolve the version
+      # A release tag is <library>/v<version>, simdjson/v1.2.3 for instance: each library has its own release cycle
+      # (see .github/release-drafter/). A release builds with that version and packs that library; any other run leaves
+      # the version unset and packs every library with the SDK's default, a file name and not a claim.
+      - name: Resolve the release
         run: |
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::$GITHUB_REF_NAME is not a v followed by a SemVer version"
+            library="${GITHUB_REF_NAME%%/v*}"
+            version="${GITHUB_REF_NAME#*/v}"
+            case "$library" in
+              simdjson) projects=src/Evariops.Formats.SimdJson ;;
+              *)
+                echo "::error::$GITHUB_REF_NAME names no library: a release tag is <library>/v<version>"
+                exit 1
+                ;;
+            esac
+            if [[ "$GITHUB_REF_NAME" != "$library/v$version" || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::$GITHUB_REF_NAME is not <library>/v followed by a SemVer version"
               exit 1
             fi
             echo "VERSION_PROPERTY=-p:Version=$version" >> "$GITHUB_ENV"
+          else
+            projects=src/Evariops.Formats.SimdJson
           fi
+          echo "PACK_PROJECTS=$projects" >> "$GITHUB_ENV"
 
       # The data the tests read, which their build fetches (tools/SimdJsonData.proj), kept from one run to the next. The
       # build checks every file against its SHA-256 and fetches again any that differs, so a cache entry cannot change
@@ -111,12 +123,15 @@ jobs:
 
       - name: Pack
         if: matrix.os == 'ubuntu-26.04'
-        run: dotnet pack src/Evariops.Formats.SimdJson -c Release --no-build -o artifacts/package ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
+        run: |
+          for project in $PACK_PROJECTS; do
+            dotnet pack "$project" -c Release --no-build -o artifacts/package ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
+          done
 
       # What a consumer gets: both targets with their documentation, the source generator, the readme, the license
       # and the symbols. A file that stops being found fails here, and nowhere else would.
       - name: Check the package
-        if: matrix.os == 'ubuntu-26.04'
+        if: matrix.os == 'ubuntu-26.04' && contains(env.PACK_PROJECTS, 'src/Evariops.Formats.SimdJson')
         run: |
           set -euo pipefail
           packages=(artifacts/package/Evariops.Formats.SimdJson.*.nupkg)
