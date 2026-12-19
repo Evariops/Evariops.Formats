@@ -39,6 +39,7 @@ Each comparison gives both sides the same input and the same job, and checks tha
 | Package | Format |
 |:--|:--|
 | [Evariops.Formats.SimdJson](src/Evariops.Formats.SimdJson/README.md) | JSON: SIMD parsing, a forward reader, typed reads and writes generated at build time |
+| [Evariops.Formats.SimdJson.AspNetCore](src/Evariops.Formats.SimdJson.AspNetCore/README.md) | JSON for ASP.NET Core: request bodies and responses read and written by SimdJson, in minimal APIs and MVC |
 
 Every package targets .NET 10 and .NET 11, and each release goes to [nuget.org](https://www.nuget.org/profiles/Evariops).
 

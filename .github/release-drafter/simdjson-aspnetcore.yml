@@ -1,0 +1,29 @@
+# Release Drafter configuration of Evariops.Formats.SimdJson.AspNetCore: ASP.NET Core with SimdJson, in a package of
+# its own. Its releases are named "Evariops.Formats.SimdJson.AspNetCore <version>" and tagged
+# simdjson-aspnetcore/v<version>; the rest comes from common.yml.
+#
+# Its release is built against the latest release of Evariops.Formats.SimdJson, the package it depends on: a change
+# that needs a new SimdJson goes out in a release of SimdJson first.
+
+_extends:
+  from: common.yml
+  strategy:
+    categories: prepend
+
+name-template: 'Evariops.Formats.SimdJson.AspNetCore $RESOLVED_VERSION'
+tag-template: 'simdjson-aspnetcore/v$RESOLVED_VERSION'
+# The previous release and the draft are this library's only: those whose tag starts with this prefix.
+tag-prefix: 'simdjson-aspnetcore/v'
+
+categories:
+  # Only the pull requests that change this library's files, or what builds every library.
+  - type: pre-include
+    when:
+      paths:
+        - 'src/Evariops.Formats.SimdJson.AspNetCore/**'
+        - 'tests/Evariops.Formats.SimdJson.AspNetCore.Tests/**'
+        - 'bench/Evariops.Formats.SimdJson.Kestrel/**'
+        - 'Directory.Build.props'
+        - 'Directory.Packages.props'
+        - 'global.json'
+        - 'nuget.config'

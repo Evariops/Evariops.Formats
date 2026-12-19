@@ -4,10 +4,12 @@
     <Project Path="samples/Evariops.Formats.SimdJson.Recipes/Evariops.Formats.SimdJson.Recipes.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/Evariops.Formats.SimdJson.AspNetCore/Evariops.Formats.SimdJson.AspNetCore.csproj" />
     <Project Path="src/Evariops.Formats.SimdJson.SourceGeneration/Evariops.Formats.SimdJson.SourceGeneration.csproj" />
     <Project Path="src/Evariops.Formats.SimdJson/Evariops.Formats.SimdJson.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Evariops.Formats.SimdJson.AspNetCore.Tests/Evariops.Formats.SimdJson.AspNetCore.Tests.csproj" />
     <Project Path="tests/Evariops.Formats.SimdJson.SourceGeneration.Tests/Evariops.Formats.SimdJson.SourceGeneration.Tests.csproj" />
     <Project Path="tests/Evariops.Formats.SimdJson.Tests/Evariops.Formats.SimdJson.Tests.csproj" />
   </Folder>

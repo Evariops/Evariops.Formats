@@ -19,7 +19,8 @@ categories:
       paths:
         - 'src/Evariops.Formats.SimdJson/**'
         - 'src/Evariops.Formats.SimdJson.SourceGeneration/**'
-        - 'tests/Evariops.Formats.SimdJson.*/**'
+        - 'tests/Evariops.Formats.SimdJson.Tests/**'
+        - 'tests/Evariops.Formats.SimdJson.SourceGeneration.Tests/**'
         - 'bench/Evariops.Formats.SimdJson.*/**'
         - 'bench/compare/**'
         - 'samples/Evariops.Formats.SimdJson.*/**'
