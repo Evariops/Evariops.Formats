@@ -267,7 +267,7 @@ The five queries on the 100 files once loaded, the first run then the best of th
 
 ## Running the benchmarks
 
-The benchmarks read data that is not in the repository: [testing.md](testing.md#the-data) says how to fetch it.
+The benchmarks read data that is not in the repository, and download or write it the first time they need it: [testing.md](testing.md#the-data) says where it comes from.
 
 `bench/Evariops.Formats.SimdJson.Benchmarks` has quick modes, timed with a `Stopwatch`, and BenchmarkDotNet suites:
 
@@ -289,17 +289,19 @@ The quick modes take a list of files (`$B walk twitter canada`). Measure one fil
 The two loads:
 
 ```sh
-# JSONBench: tools/download-bluesky.sh 1000 fetches the 1,000 files (134 GB)
+# JSONBench: the files it does not find are downloaded first, about 135 MB each (134 GB for all 1,000)
 J="dotnet run -c Release -f net11.0 --project bench/Evariops.Formats.SimdJson.JsonBench --"
+$J                      # validate the first file's million documents
 $J 1000                 # validate a billion documents
 $J 1000 --crosscheck    # also with System.Text.Json
 $J 100 --query 2        # JSONBench's second query, on 100 files
 
-# D. Lemire's demo: make-data writes the files (.ndjson, .gz, .zst or .lz4), run reads them
+# D. Lemire's demo: make-data writes the files (.ndjson, .gz, .zst or .lz4), run reads them (and writes a missing one
+# first, with 1,000,000 records; without a file, artifacts/data/lemire/data.ndjson.zst)
 C="dotnet run -c Release -f net11.0 --project bench/Evariops.Formats.SimdJson.CompressedNdjson --"
-$C make-data .data/lemire/data.ndjson.zst 5000000
-$C run --threads 32 .data/lemire/data.ndjson.zst
-$C run --threads 32 --repeat 6 .data/lemire/data.ndjson.zst      # the first run, then five warm ones
+$C make-data artifacts/data/lemire/data.ndjson.zst 5000000
+$C run --threads 32 artifacts/data/lemire/data.ndjson.zst
+$C run --threads 32 --repeat 6 artifacts/data/lemire/data.ndjson.zst      # the first run, then five warm ones
 dotnet publish bench/Evariops.Formats.SimdJson.CompressedNdjson -c Release -f net11.0 -r linux-x64 -p:IlcInstructionSet=native            # Native AOT
 dotnet publish bench/Evariops.Formats.SimdJson.CompressedNdjson -c Release -f net11.0 -r linux-x64 --self-contained -p:PublishAot=false  # the JIT
 ```

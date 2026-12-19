@@ -30,6 +30,7 @@ internal static class MakeData
         long n = args.Length > 1 ? long.Parse(args[1], CultureInfo.InvariantCulture) : 1_000_000;
         int frameBytes = args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 1 << 18;
 
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         using FileStream file = File.Create(path);
         Action<ReadOnlySpan<byte>> write;
         Stream? gzip = null;

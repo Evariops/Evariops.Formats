@@ -1,6 +1,6 @@
 # Comparisons with other implementations
 
-The programs and scripts behind the comparisons of [docs/simdjson/performance.md](../../docs/simdjson/performance.md): what each other implementation runs, so that it does the same work as SimdJson, on the same input, with a result that can be checked against SimdJson's. They need tools the rest of the repository does not: a C++ compiler and CMake, Rust, Python 3, and ClickHouse, which `jsonbench/setup.sh` downloads. All of them read their data from `$SIMDJSON_DATA_DIR`, `.data` by default.
+The programs and scripts behind the comparisons of [docs/simdjson/performance.md](../../docs/simdjson/performance.md): what each other implementation runs, so that it does the same work as SimdJson, on the same input, with a result that can be checked against SimdJson's. They need tools the rest of the repository does not: a C++ compiler and CMake, Rust, Python 3, and ClickHouse, which `jsonbench/setup.sh` downloads. All of them read their data from `$SIMDJSON_DATA_DIR`, `artifacts/data` by default, where the tests and benchmarks of the repository put theirs.
 
 ## simdjson
 
@@ -9,7 +9,7 @@ The programs and scripts behind the comparisons of [docs/simdjson/performance.md
 ```sh
 # simdjson.h and simdjson.cpp from simdjson's release v5.0.1 (singleheader/)
 g++ -O3 -DNDEBUG -std=c++17 -I. -o harness bench/compare/simdjson/harness.cpp simdjson.cpp
-./harness .data/jsonexamples/twitter.json icelake haswell
+./harness artifacts/data/jsonexamples/twitter.json icelake haswell
 dotnet bench/Evariops.Formats.SimdJson.Benchmarks/bin/Release/net10.0/Evariops.Formats.SimdJson.Benchmarks.dll walk twitter
 ```
 
@@ -21,10 +21,10 @@ The demo reads its records with simdjson's On-Demand API, which skips what its q
 git clone https://github.com/simdjson/simdjson_compressed_demo demo && git -C demo checkout 960e878
 python3 bench/compare/lemire-demo/make-dom.py demo
 cmake -S demo -B demo/build -DCMAKE_BUILD_TYPE=Release && cmake --build demo/build
-mkdir -p .data/lemire-demo && cd .data/lemire-demo
-../../demo/build/make_data data.ndjson.gz 5000000 && gzip -dc data.ndjson.gz > data.ndjson
-../../demo/build/make_data data.ndjson.zst 5000000 && ../../demo/build/make_data data.ndjson.lz4 5000000
-cd ../..
+mkdir -p artifacts/data/lemire-demo && cd artifacts/data/lemire-demo
+../../../demo/build/make_data data.ndjson.gz 5000000 && gzip -dc data.ndjson.gz > data.ndjson
+../../../demo/build/make_data data.ndjson.zst 5000000 && ../../../demo/build/make_data data.ndjson.lz4 5000000
+cd ../../..
 dotnet build bench/Evariops.Formats.SimdJson.CompressedNdjson -c Release
 dotnet publish bench/Evariops.Formats.SimdJson.CompressedNdjson -c Release -f net11.0 -r linux-x64 -p:IlcInstructionSet=native -o aot
 LEMIRE_DEMO=demo SIMDJSON_AOT=aot/Evariops.Formats.SimdJson.CompressedNdjson python3 bench/compare/lemire-demo/compare.py

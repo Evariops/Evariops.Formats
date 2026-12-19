@@ -2,17 +2,7 @@
 
 ## Building and testing
 
-You need the .NET 11 SDK (see `global.json`) and the .NET 10 runtime, since the library targets both.
-
-The tests read public data that is not in the repository: JSONTestSuite and simdjson's reference files. Fetch it once; the script takes each set at a fixed commit:
-
-```sh
-tools/fetch-test-data.sh            # into .data at the root of the clone, which git ignores
-```
-
-`.data` can also be a link to a directory on a larger disk, since the benchmarks read much larger inputs from the same place. [docs/simdjson/testing.md](docs/simdjson/testing.md#the-data) lists them all, and how to point elsewhere.
-
-Then build and test:
+You need the .NET 11 SDK (see `global.json`) and the .NET 10 runtime, since the library targets both. Then build and test:
 
 ```sh
 dotnet build Evariops.Formats.slnx -c Release
@@ -20,7 +10,9 @@ dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
 ```
 
-Without the data, the tests that read it are skipped; with `SIMDJSON_REQUIRE_DATA=1`, as CI sets it, they fail instead. [docs/simdjson/testing.md](docs/simdjson/testing.md) says what the tests check, and [docs/simdjson/performance.md](docs/simdjson/performance.md#running-the-benchmarks) how to measure a change.
+The tests read public data that is not in the repository: JSONTestSuite and simdjson's reference files. Their build downloads it the first time, each set at a fixed commit, into `artifacts/data`, which git ignores; after that, it only checks the files against their SHA-256. [docs/simdjson/testing.md](docs/simdjson/testing.md#the-data) says more, and what the benchmarks read.
+
+[docs/simdjson/testing.md](docs/simdjson/testing.md) says what the tests check, and [docs/simdjson/performance.md](docs/simdjson/performance.md#running-the-benchmarks) how to measure a change.
 
 ## Pull requests
 
@@ -49,4 +41,4 @@ Each merged pull request updates a draft GitHub release. Publishing that draft c
 | `bench/Evariops.Formats.SimdJson.CompressedNdjson` | D. Lemire's compressed-NDJSON demo, in C# |
 | `bench/compare` | the other side of each comparison: a harness for simdjson, a DOM build of D. Lemire's demo, ClickHouse and DataFusion on JSONBench's files |
 | `docs/simdjson` | how SimdJson works, its performance, its tests |
-| `tools/` | the test data scripts, and the generators of the number tables |
+| `tools/` | the list of the test data and what downloads it, the download of JSONBench's files, and the generators of the number tables |

@@ -3,7 +3,7 @@
   python3 compare.py [configuration...]
 
 LEMIRE_DEMO is the demo's checkout, built with its DOM target (make-dom.py); the data is in $SIMDJSON_DATA_DIR/lemire-demo
-(default .data), written there by the demo's make_data (data.ndjson.gz, .zst, .lz4, and data.ndjson unpacked from the
+(default artifacts/data), written there by the demo's make_data (data.ndjson.gz, .zst, .lz4, and data.ndjson unpacked from the
 .gz). SimdJson runs from its Release build, and with Native AOT from SIMDJSON_AOT (dotnet publish, see performance.md).
 
 The demo runs 5 times per configuration, each a new process (median, as its bench.sh). Its DOM build parses every
@@ -21,7 +21,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '../../..'))
-DATA_DIR = os.environ.get('SIMDJSON_DATA_DIR', os.path.join(REPO, '.data'))
+DATA_DIR = os.environ.get('SIMDJSON_DATA_DIR', os.path.join(REPO, 'artifacts', 'data'))
 DATA = os.path.join(DATA_DIR, 'lemire-demo')
 DEMO = os.path.join(os.environ['LEMIRE_DEMO'], 'build/gz_stream_demo')
 DEMO_DOM = DEMO + '_dom'

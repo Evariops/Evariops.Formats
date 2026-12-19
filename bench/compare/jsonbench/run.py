@@ -19,7 +19,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '../../..'))
-DATA_DIR = os.environ.get('SIMDJSON_DATA_DIR', os.path.join(REPO, '.data'))
+DATA_DIR = os.environ.get('SIMDJSON_DATA_DIR', os.path.join(REPO, 'artifacts', 'data'))
 DATA = os.path.join(DATA_DIR, 'bluesky')
 J = os.environ.get('JSONBENCH_WORK', os.path.join(DATA_DIR, 'jsonbench'))
 SIMDJSON = os.path.join(REPO, 'bench/Evariops.Formats.SimdJson.JsonBench/bin/Release/net11.0/Evariops.Formats.SimdJson.JsonBench')

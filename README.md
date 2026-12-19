@@ -44,10 +44,9 @@ Every package targets .NET 10 and .NET 11. Nothing is on nuget.org yet: each rel
 
 ## Building from source
 
-You need the .NET 11 SDK and the .NET 10 runtime. The tests read public data that the repository does not hold; a script fetches it:
+You need the .NET 11 SDK and the .NET 10 runtime. Nothing else: the tests read public data that the repository does not hold, and their first build downloads it, in a few seconds.
 
 ```sh
-tools/fetch-test-data.sh
 dotnet build Evariops.Formats.slnx -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 ```

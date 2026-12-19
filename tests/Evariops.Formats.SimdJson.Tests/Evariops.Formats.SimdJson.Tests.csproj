@@ -25,4 +25,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- The data files the tests read, fetched and checked before every build: see tools/SimdJsonData.proj. One fetch per
+       build, whatever the projects and target frameworks that ask for it. -->
+  <Target Name="FetchSimdJsonData" BeforeTargets="Build">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\..\tools\SimdJsonData.proj" Targets="Fetch" Properties="DataDir=$(SimdJsonDataDir)" RemoveProperties="TargetFramework;RuntimeIdentifier" />
+  </Target>
+
 </Project>

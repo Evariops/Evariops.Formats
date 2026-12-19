@@ -74,9 +74,9 @@ internal static class Program
 
 internal static class Data
 {
+    /// <summary>The SimdJsonDataDir MSBuild property, which the build of this project fills (tools/SimdJsonData.proj).</summary>
     public static string Directory { get; } =
-        Environment.GetEnvironmentVariable("SIMDJSON_DATA_DIR")
-        ?? typeof(Data).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "SimdJsonDataDir").Value!;
+        typeof(Data).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "SimdJsonDataDir").Value!;
 
     public static byte[] Load(string name) => File.ReadAllBytes(Path.Combine(Directory, "jsonexamples", name + ".json"));
 }

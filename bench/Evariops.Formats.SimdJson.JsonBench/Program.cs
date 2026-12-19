@@ -17,7 +17,8 @@ namespace Evariops.Formats.SimdJson.JsonBench;
 /// <c>file_*.json.gz</c> files of the Bluesky dataset, decompressed, split into lines, and every document parsed (strict
 /// JSON, UTF-8 validated, the root an object). Nothing is stored. Without <c>--query</c>, the result is the number of
 /// valid documents; with <c>--query &lt;1-5&gt;</c>, the result of one of JSONBench's five queries, computed on the
-/// valid documents (see <see cref="Query"/>). The time is from the start of <c>Main</c> to the result.
+/// valid documents (see <see cref="Query"/>). The time is from the start of <c>Main</c> to the result. The files
+/// missing from the directory are downloaded first, and the clock starts again once they are there.
 /// </summary>
 internal static class Program
 {
@@ -25,19 +26,21 @@ internal static class Program
     {
         long startTicks = Stopwatch.GetTimestamp();
 
-        if (args.Length < 1 || !int.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out int fileCount) || fileCount < 1)
+        int fileCount = 1;
+        int first = 0;
+        if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
         {
-            Console.Error.WriteLine("usage: Evariops.Formats.SimdJson.JsonBench <number of files> [--dir <directory>] [--threads <n>] [--query <1-5>] [--no-share] [--zlib-ng]");
-            Console.Error.WriteLine("  files are file_0001.json.gz ... in <directory> (default: <SimdJsonDataDir>/bluesky)");
-            Console.Error.WriteLine("  --query runs one of JSONBench's five queries on the documents; --zlib-ng decompresses with .NET's zlib-ng");
-            Console.Error.WriteLine("  diagnostics: --no-parse (decompress and split only), --in-memory (parse one file from memory, one core)");
-            return 2;
+            if (!int.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out fileCount) || fileCount is < 1 or > Dataset.Files)
+            {
+                return Usage();
+            }
+            first = 1;
         }
 
         string directory = Path.Combine(DataDirectory(), "bluesky");
         int threads = Environment.ProcessorCount;
         bool inMemory = false;
-        for (int i = 1; i < args.Length; i++)
+        for (int i = first; i < args.Length; i++)
         {
             switch (args[i])
             {
@@ -75,18 +78,14 @@ internal static class Program
                     break;
                 default:
                     Console.Error.WriteLine($"unknown argument: {args[i]}");
-                    return 2;
+                    return Usage();
             }
         }
 
-        string[] files = Directory.GetFiles(directory, "file_*.json.gz")
-            .Order(StringComparer.Ordinal)
-            .Take(fileCount)
-            .ToArray();
-        if (files.Length < fileCount)
+        string[] files = Dataset.FirstFiles(directory, fileCount);
+        if (Dataset.DownloadMissing(files))
         {
-            Console.Error.WriteLine($"only {files.Length} of {fileCount} files in {directory}");
-            return 1;
+            startTicks = Stopwatch.GetTimestamp();
         }
         if (inMemory)
         {
@@ -200,9 +199,81 @@ internal static class Program
         return 0;
     }
 
+    private static int Usage()
+    {
+        Console.Error.WriteLine("usage: Evariops.Formats.SimdJson.JsonBench [number of files] [--dir <directory>] [--threads <n>] [--query <1-5>] [--no-share] [--zlib-ng]");
+        Console.Error.WriteLine($"  the first 1 to {Dataset.Files} files of the dataset (default 1): file_0001.json.gz ... in <directory> (default: <SimdJsonDataDir>/bluesky),");
+        Console.Error.WriteLine("  downloaded first when missing (about 135 MB each)");
+        Console.Error.WriteLine("  --query runs one of JSONBench's five queries on the documents; --zlib-ng decompresses with .NET's zlib-ng");
+        Console.Error.WriteLine("  diagnostics: --no-parse (decompress and split only), --in-memory (parse one file from memory, one core)");
+        return 2;
+    }
+
+    /// <summary>The SimdJsonDataDir MSBuild property: artifacts/data at the root of the repository by default.</summary>
     private static string DataDirectory() =>
-        Environment.GetEnvironmentVariable("SIMDJSON_DATA_DIR")
-        ?? typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "SimdJsonDataDir").Value!;
+        typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "SimdJsonDataDir").Value!;
+}
+
+/// <summary>
+/// JSONBench's Bluesky dataset: <see cref="Files"/> files of one million documents each, from the bucket JSONBench
+/// downloads (https://github.com/ClickHouse/ClickBench/blob/main/json/download-data).
+/// </summary>
+internal static class Dataset
+{
+    public const int Files = 1000;
+
+    private const string Url = "https://clickhouse-public-datasets.s3.eu-central-1.amazonaws.com/bluesky/";
+
+    /// <summary>The paths of the first <paramref name="count"/> files in <paramref name="directory"/>.</summary>
+    public static string[] FirstFiles(string directory, int count) =>
+        Enumerable.Range(1, count).Select(i => Path.Combine(directory, string.Create(CultureInfo.InvariantCulture, $"file_{i:D4}.json.gz"))).ToArray();
+
+    /// <summary>
+    /// Downloads the files of <paramref name="paths"/> that do not exist, four at a time. A file is written as .part and
+    /// renamed once complete, so that an interrupted download is never read. Returns whether anything was downloaded.
+    /// </summary>
+    public static bool DownloadMissing(string[] paths)
+    {
+        string[] missing = paths.Where(p => !File.Exists(p)).ToArray();
+        if (missing.Length == 0)
+        {
+            return false;
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(missing[0])!);
+        Console.Error.WriteLine($"downloading {missing.Length} file(s) of the dataset (about 135 MB each) into {Path.GetDirectoryName(missing[0])}");
+        using var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        Parallel.ForEach(missing, new ParallelOptions { MaxDegreeOfParallelism = 4 }, path =>
+        {
+            string name = Path.GetFileName(path);
+            string part = path + ".part";
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    using (HttpResponseMessage response = client.Send(new HttpRequestMessage(HttpMethod.Get, new Uri(Url + name)), HttpCompletionOption.ResponseHeadersRead))
+                    {
+                        response.EnsureSuccessStatusCode();
+                        using Stream body = response.Content.ReadAsStream();
+                        using FileStream file = File.Create(part);
+                        body.CopyTo(file, 1 << 20);
+                        if (response.Content.Headers.ContentLength is long length && file.Length != length)
+                        {
+                            throw new IOException($"{name}: {file.Length} of {length} bytes");
+                        }
+                    }
+                    File.Move(part, path, overwrite: true);
+                    Console.Error.WriteLine($"  {name}");
+                    return;
+                }
+                catch (Exception e) when (attempt < 5 && e is HttpRequestException or IOException or TaskCanceledException)
+                {
+                    Console.Error.WriteLine($"  {name}: {e.Message}, again");
+                    Thread.Sleep(2000 * attempt);
+                }
+            }
+        });
+        return true;
+    }
 }
 
 /// <summary>Bytes read and documents parsed, per worker and in total.</summary>

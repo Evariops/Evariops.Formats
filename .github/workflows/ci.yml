@@ -61,9 +61,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # Missing test data fails the run instead of skipping the tests that read it.
-      SIMDJSON_REQUIRE_DATA: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,10 +85,15 @@ jobs:
             echo "VERSION_PROPERTY=-p:Version=$version" >> "$GITHUB_ENV"
           fi
 
-      # The test data, from the commits tools/fetch-test-data.sh names, into .data. Not cached: the fetch takes seconds,
-      # and a workflow that builds releases is better off without a cache to poison.
-      - name: Fetch the test data
-        run: tools/fetch-test-data.sh
+      # The data the tests read, which their build fetches (tools/SimdJsonData.proj), kept from one run to the next. The
+      # build checks every file against its SHA-256 and fetches again any that differs, so a cache entry cannot change
+      # what the tests read; a release run uses no cache all the same, and fetches everything. (zizmor does not read the
+      # condition, hence the ignore.)
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning]
+        if: github.event_name != 'release'
+        with:
+          path: artifacts/data
+          key: simdjson-data-${{ hashFiles('tools/SimdJsonData.*') }}
 
       # The whole solution, so that the benchmarks and the sample keep compiling. The benchmarks never run here: their
       # figures mean something on a quiet machine only.
@@ -113,7 +115,7 @@ jobs:
 
       - name: Pack
         if: matrix.os == 'ubuntu-26.04'
-        run: dotnet pack src/Evariops.Formats.SimdJson -c Release --no-build -o artifacts ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
+        run: dotnet pack src/Evariops.Formats.SimdJson -c Release --no-build -o artifacts/package ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
 
       # What a consumer gets: both targets with their documentation, the source generator, the readme, the license
       # and the symbols. A file that stops being found fails here, and nowhere else would.
@@ -121,7 +123,7 @@ jobs:
         if: matrix.os == 'ubuntu-26.04'
         run: |
           set -euo pipefail
-          packages=(artifacts/Evariops.Formats.SimdJson.*.nupkg)
+          packages=(artifacts/package/Evariops.Formats.SimdJson.*.nupkg)
           if [ "${#packages[@]}" -ne 1 ] || [ ! -f "${packages[0]}" ]; then
             echo "::error::expected one package, found: ${packages[*]}"
             exit 1
@@ -147,5 +149,5 @@ jobs:
         if: matrix.os == 'ubuntu-26.04'
         with:
           name: package
-          path: artifacts/
+          path: artifacts/package/
           if-no-files-found: error

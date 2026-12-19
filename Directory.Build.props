@@ -12,11 +12,11 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
 
     <!--
-      Test and benchmark data (JSONTestSuite, simdjson's jsonexamples...) is not in the repository: it is read from
-      .data at its root, git-ignored, a directory or a link to one. Override with -p:SimdJsonDataDir=<dir> at build
-      time or the SIMDJSON_DATA_DIR environment variable at run time.
+      Test and benchmark data (JSONTestSuite, simdjson's jsonexamples...) is not in the repository: the builds that need
+      it fetch it into artifacts/data, which git ignores (see tools/SimdJsonData.proj). -p:SimdJsonDataDir=<dir> puts it
+      elsewhere, such as a larger disk for the benchmarks' datasets.
     -->
-    <SimdJsonDataDir Condition="'$(SimdJsonDataDir)' == ''">$(MSBuildThisFileDirectory).data</SimdJsonDataDir>
+    <SimdJsonDataDir Condition="'$(SimdJsonDataDir)' == ''">$(MSBuildThisFileDirectory)artifacts/data</SimdJsonDataDir>
   </PropertyGroup>
 
   <!-- Package metadata, for the libraries. Nothing here sets a version: the number belongs to a release, and CI passes

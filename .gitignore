@@ -12,6 +12,3 @@ TestResults/
 
 # Local reports (performance audits, lab code and raw measurements)
 /reports/
-
-# Test and benchmark data (SimdJsonDataDir): a directory, or a link to one
-/.data

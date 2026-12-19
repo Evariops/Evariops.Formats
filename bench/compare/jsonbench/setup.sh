@@ -8,12 +8,12 @@
 #     them (gzip -6); the others are hard links to the dataset's files.
 #
 # The dataset comes first: tools/download-bluesky.sh 1000. Everything here goes to $JSONBENCH_WORK, by default the
-# jsonbench directory next to the dataset (in $SIMDJSON_DATA_DIR, else .data), which must be on the same file system.
+# jsonbench directory next to the dataset (in $SIMDJSON_DATA_DIR, else artifacts/data), which must be on the same file system.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "${here}/../../.." && pwd)"
-data="${SIMDJSON_DATA_DIR:-${root}/.data}"
+data="${SIMDJSON_DATA_DIR:-${root}/artifacts/data}"
 bluesky="${data}/bluesky"
 work="${JSONBENCH_WORK:-${data}/jsonbench}"
 version=26.11.20.21

@@ -7,10 +7,12 @@ namespace Evariops.Formats.SimdJson.Tests;
 
 internal static class TestData
 {
-    /// <summary>Data directory: SIMDJSON_DATA_DIR, else the SimdJsonDataDir MSBuild property (.data at the root of the repository by default).</summary>
+    /// <summary>
+    /// Data directory: the SimdJsonDataDir MSBuild property (artifacts/data at the root of the repository by default),
+    /// which the build of this project fills (tools/SimdJsonData.proj).
+    /// </summary>
     public static string Directory { get; } =
-        Environment.GetEnvironmentVariable("SIMDJSON_DATA_DIR")
-        ?? typeof(TestData).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        typeof(TestData).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .First(a => a.Key == "SimdJsonDataDir").Value!;
 
     public static string JsonExamples => Path.Combine(Directory, "jsonexamples");
@@ -22,26 +24,20 @@ internal static class TestData
     public static IEnumerable<string> ExampleFiles =>
         Available ? System.IO.Directory.GetFiles(JsonExamples, "*.json").Select(Path.GetFileName).Order()! : [NoData];
 
-    /// <summary>The one case of a theory over the data files when there are none, so that it skips rather than fails.</summary>
+    /// <summary>The one case of a theory over the data files when there are none, so that it fails with a message.</summary>
     public const string NoData = "(no test data)";
 
     /// <summary>
-    /// Skips the calling test when the data is missing, so that a fresh clone runs the others (fetch the data with
-    /// tools/fetch-test-data.sh). Under CI (<c>SIMDJSON_REQUIRE_DATA=1</c>) missing data fails instead: a test cannot
-    /// pass there by skipping.
+    /// Fails the calling test when the data is missing. The build fetches it, so it can only be missing after a build
+    /// that could not reach the network (or with <c>--no-build</c> on a fresh clone): never skipped, so that no run
+    /// passes without it.
     /// </summary>
     public static void Require()
     {
-        if (Available)
+        if (!Available)
         {
-            return;
+            Assert.Fail($"Test data not found in '{Directory}': building this project fetches it (tools/SimdJsonData.proj).");
         }
-        string message = $"Test data not found in '{Directory}' (run tools/fetch-test-data.sh, then set SIMDJSON_DATA_DIR or -p:SimdJsonDataDir=...).";
-        if (Environment.GetEnvironmentVariable("SIMDJSON_REQUIRE_DATA") == "1")
-        {
-            Assert.Fail(message);
-        }
-        Assert.Skip(message);
     }
 }
 

@@ -38,4 +38,8 @@
     <PackageReference Include="ManagedCompressions.Lz4" />
   </ItemGroup>
 
+  <ItemGroup>
+    <AssemblyMetadata Include="SimdJsonDataDir" Value="$(SimdJsonDataDir)" />
+  </ItemGroup>
+
 </Project>

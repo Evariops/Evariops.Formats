@@ -51,32 +51,33 @@ The source generator has its own tests, which run it through Roslyn's `CSharpGen
 | The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package |
 | The repository's hooks: betterleaks and zizmor | a secret in a commit, an unsafe workflow |
 
-The tests fetch their data first, and on CI missing data fails the run instead of skipping tests. The benchmarks are built, so that they keep compiling, but never run: their figures mean something on a quiet machine only.
+The build of the tests fetches their data first, and missing data fails a test rather than skipping it, on CI as anywhere else. The benchmarks are built, so that they keep compiling, but never run: their figures mean something on a quiet machine only.
 
 ## The data
 
-The data files are not in the repository. The tests and the benchmarks read them from `.data` at its root, which git ignores. `.data` can be a directory or a link to one on a larger disk.
+The data files are not in the repository: the programs that read them download or write them into `artifacts/data`, which git ignores. Nothing has to be fetched by hand.
 
 ```
-.data/
+artifacts/data/
   JSONTestSuite/   test_parsing/: the 318 y_, n_ and i_ files of JSONTestSuite
   jsonexamples/    twitter, citm_catalog, canada, gsoc-2018, mesh...: simdjson's reference files
   bluesky/         file_0001.json.gz to file_1000.json.gz: JSONBench, 134 GB in all (benchmarks only)
   lemire/          data.ndjson, .gz, .zst, .lz4: D. Lemire's compressed-JSON demo (benchmarks only)
 ```
 
-The tests need the first two. `tools/fetch-test-data.sh` fetches them from [JSONTestSuite](https://github.com/nst/JSONTestSuite) and [simdjson-data](https://github.com/simdjson/simdjson-data), each at a fixed commit, so that every run tests the same files. The benchmarks need the other two: `tools/download-bluesky.sh N` downloads the first N files of JSONBench, and the `make-data` command of `bench/Evariops.Formats.SimdJson.CompressedNdjson` writes D. Lemire's records.
+The tests and the micro-benchmarks read the first two, from [JSONTestSuite](https://github.com/nst/JSONTestSuite) and [simdjson-data](https://github.com/simdjson/simdjson-data), each at a fixed commit, so that every run tests the same files. `tools/SimdJsonData.sha256` lists them with their SHA-256, and the build of these projects checks them every time (`tools/SimdJsonData.proj`): it downloads a file that is missing or differs, and fails if the download still differs. Once the files are there, no build needs the network.
 
-`-p:SimdJsonDataDir=<dir>` at build time, or `SIMDJSON_DATA_DIR` at run time, points elsewhere than `.data`.
+The other two are for the dataset benchmarks, and come when they are first needed. `bench/Evariops.Formats.SimdJson.JsonBench` downloads the files of JSONBench it is asked to read and does not find, about 135 MB each; `tools/download-bluesky.sh N` downloads the first N ahead, for the comparisons of `bench/compare`. `bench/Evariops.Formats.SimdJson.CompressedNdjson` writes D. Lemire's records when its input does not exist, as its `make-data` command does.
+
+`-p:SimdJsonDataDir=<dir>` at build time puts the data elsewhere, such as on a larger disk for JSONBench's 134 GB; the scripts of `bench/compare` read `SIMDJSON_DATA_DIR`.
 
 ## Running the tests
 
 ```sh
-tools/fetch-test-data.sh
 dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
 ```
 
-The first project runs on .NET 10 and on .NET 11, one after the other. Without the data, the tests that read it are skipped and the others run; `SIMDJSON_REQUIRE_DATA=1` makes missing data fail them, as on CI.
+The first project runs on .NET 10 and on .NET 11, one after the other. Its first build downloads the data, in a few seconds.
 
 To test another kernel than the best one, turn the instruction sets off: `DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to the 128-bit kernel, `DOTNET_EnableHWIntrinsic=0` to the scalar one.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Downloads the first N files of the JSONBench Bluesky dataset (one million documents each, about 135 MB of gzip)
-# into DIR (default: $SIMDJSON_DATA_DIR/bluesky, else .data/bluesky at the root of the repository).
+# into DIR (default: $SIMDJSON_DATA_DIR/bluesky, else artifacts/data/bluesky at the root of the repository).
 #
 #   tools/download-bluesky.sh <N> [DIR]
 #
@@ -11,7 +11,7 @@ set -euo pipefail
 
 N="${1:?usage: download-bluesky.sh <number of files> [directory]}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIR="${2:-${SIMDJSON_DATA_DIR:-$root/.data}/bluesky}"
+DIR="${2:-${SIMDJSON_DATA_DIR:-$root/artifacts/data}/bluesky}"
 [[ "${N}" =~ ^[0-9]+$ ]] && [ "${N}" -ge 1 ] && [ "${N}" -le 1000 ] || { echo "N must be 1..1000" >&2; exit 1; }
 
 BASE='https://clickhouse-public-datasets.s3.eu-central-1.amazonaws.com/bluesky'

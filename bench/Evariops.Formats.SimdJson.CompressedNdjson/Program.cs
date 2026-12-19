@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime;
 using System.IO.Compression;
 using System.IO.MemoryMappedFiles;
@@ -35,7 +36,9 @@ namespace Evariops.Formats.SimdJson.CompressedNdjson;
 /// run --in-memory ...                        the file (any format) loaded before the clock starts: our code alone
 /// run --gc ...                               garbage collections allowed during a run
 /// run --zlib-ng ...                          gzip: .NET's zlib-ng rather than ManagedCompressions.Zlib
+/// run                                        without a file: &lt;SimdJsonDataDir&gt;/lemire/data.ndjson.zst (data.ndjson with --raw)
 /// </code>
+/// A file to run on that does not exist is written first, as make-data writes it with its defaults (1,000,000 records).
 /// The time runs from the opening of the file to the last document, as in the demo (with --in-memory, from the start
 /// of the decoding); the throughput is in MB (10^6 bytes) of decompressed NDJSON per second.
 /// </remarks>
@@ -46,6 +49,10 @@ internal static class Program
 
     /// <summary>Allocation allowed in a no-GC region: the file and about 4 MB per thread.</summary>
     private const long NoGcBytes = 1L << 30;
+
+    /// <summary>The SimdJsonDataDir MSBuild property: artifacts/data at the root of the repository by default.</summary>
+    private static string DataDirectory() =>
+        typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "SimdJsonDataDir").Value!;
 
     public static int Main(string[] args)
     {
@@ -110,11 +117,21 @@ internal static class Program
                     break;
             }
         }
-        if (path is null)
+        if (path is not null && path.StartsWith("--", StringComparison.Ordinal))
         {
-            Console.Error.WriteLine("usage: run [--raw [--map]|--decompress-only|--parse-only] [--in-memory] [--lines] [--threads N] [--repeat N] [--read] [--gc] [--zlib-ng] file [chunk bytes]");
+            Console.Error.WriteLine("usage: run [--raw [--map]|--decompress-only|--parse-only] [--in-memory] [--lines] [--threads N] [--repeat N] [--read] [--gc] [--zlib-ng] [file [chunk bytes]]");
             Console.Error.WriteLine("       make-data out.{ndjson,gz,zst,lz4} [records] [frame bytes]");
             return 2;
+        }
+        path ??= Path.Combine(DataDirectory(), "lemire", raw ? "data.ndjson" : "data.ndjson.zst");
+        if (!File.Exists(path))
+        {
+            Console.Error.WriteLine($"{path} does not exist: written first (make-data, 1,000,000 records)");
+            int status = MakeData.Run([path]);
+            if (status != 0)
+            {
+                return status;
+            }
         }
         if (chunk == 0)
         {
