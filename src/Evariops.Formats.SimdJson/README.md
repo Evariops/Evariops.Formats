@@ -97,6 +97,28 @@ An element reads the parser's buffers, and **the next parse overwrites them**, s
 - a `ReadOnlySpan<byte>` you get from the parser, a string or a property name, points into its buffers: copy it to keep it past the next parse;
 - a parser is not thread-safe: use one per thread.
 
+### How much memory a parser keeps
+
+A parser keeps its buffers at the size of the largest document it has read: about 10 bytes per byte of that document for JSON of short objects, 13 at most, and one byte more per input byte once it has run `ParseMany`. `RetainedBytes` gives the exact figure.
+
+A parser that reads one large document then many small ones keeps the large one's buffers. If you keep parsers in a pool or a thread-static field, compare `RetainedBytes` with your own cap after each use and drop a parser above it: the next one starts small.
+
+```csharp
+SimdJsonParser parser = t_parser ?? new SimdJsonParser();
+t_parser = null;                        // taken out while in use, so that a nested call gets its own
+try
+{
+    // ... parse, read ...
+}
+finally
+{
+    if (parser.RetainedBytes <= 4 << 20)
+    {
+        t_parser = parser;              // kept for the next call on this thread
+    }
+}
+```
+
 ### What the parser accepts
 
 SimdJson reads strict JSON (RFC 8259): no comments, no trailing commas. It validates all of the UTF-8, and skips a leading byte order mark. A lone surrogate such as `\uD800` is refused (`InvalidEscape`).
@@ -150,6 +172,8 @@ For occasional calls, the static methods of `SimdJsonSerializer` keep one parser
 string text = SimdJsonSerializer.SerializeToString(tweet);
 Tweet? back = SimdJsonSerializer.Deserialize<Tweet>(utf8Json);
 ```
+
+They keep their parser only while it holds at most 2 MiB, which documents up to about 200 KB need, so that a thread does not hold the buffers of a rare large document forever. Above that size, each call builds a new parser, ten times the size of the input: for large documents read often, such as pages of results, keep a parser of your own for the whole job.
 
 `Deserialize<T>` requires `T : ISimdJsonSerializable<T>`, so a type without generated code is a compile error rather than an exception at run time.
 
@@ -215,7 +239,7 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 
 | Type | What it does |
 |:--|:--|
-| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `TryDeserialize<T>`, `DeserializeArray<T>`, `DeserializeList<T>`, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
+| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `RetainedBytes`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `TryDeserialize<T>`, `DeserializeArray<T>`, `DeserializeList<T>`, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
 | `SimdJsonElement` | A value of the document: `ValueKind`, `NumberType`, `GetInt64` and the other getters with their `TryGet` forms, `GetUtf8String`, `TryCopyString`, `ValueEquals`, indexers by position and by name, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo`, `ToJsonString`. |
 | `SimdJsonProperty` | A property: `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |

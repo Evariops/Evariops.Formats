@@ -13,6 +13,8 @@ namespace Evariops.Formats.SimdJson;
 /// <see cref="Serialize{T}(T)"/> returns a span over that buffer, valid until the next call on this serializer. A
 /// serializer is not thread-safe: use one per thread, or the static methods (<see cref="SerializeToUtf8Bytes{T}"/>,
 /// <see cref="SerializeToString{T}"/>, <see cref="Deserialize{T}"/>, <see cref="TryDeserialize{T}"/>), which keep one serializer and one parser per thread.
+/// They keep the parser only while it holds at most 2 MiB (<see cref="SimdJsonParser.RetainedBytes"/>), which documents up
+/// to about 200 KB need: above that size each call builds a new parser, so keep your own to read large documents often.
 /// </para>
 /// <para>
 /// Strings are escaped minimally (see <see cref="SimdJsonWriter"/>): non-ASCII text is written as UTF-8, where

@@ -52,7 +52,7 @@ public sealed partial class SimdJsonParser
     private readonly SimdJsonDocument _document;
 
     private uint[] _structurals = [];
-    private byte[] _chars = []; // the structural characters, for streams: _chars[k] is the input byte at _structurals[k]
+    private byte[] _chars = []; // the structural characters, for streams only (allocated by the first ParseMany): _chars[k] is the input byte at _structurals[k]
     private byte[] _scratch = [];
     private int _capacity;
     private int _inputVersion; // changes with every input given to the parser: a stream checks that the structurals are still its own
@@ -129,8 +129,19 @@ public sealed partial class SimdJsonParser
         where TOffsets : struct, INumberOffsets
         => TOffsets.Keep ? _deserializeMaxDepth : _maxDepth;
 
-    /// <summary>The bytes the parser's buffers hold (structural index, scratch, tape, strings).</summary>
-    internal long RetainedBytes => _structurals.Length * 4L + _scratch.Length + _document.Tape.Length * 8L + _document.Strings.Length;
+    /// <summary>The bytes that the parser's buffers hold, which it keeps from one parse to the next.</summary>
+    /// <remarks>
+    /// <para>
+    /// The buffers grow to fit the largest document parsed, and are then reused: about 11 bytes per byte of that
+    /// document for typical JSON, 14 at most, plus one byte per input byte once <see cref="ParseMany"/> has run.
+    /// </para>
+    /// <para>
+    /// A caller that keeps parsers, in a pool or a thread-static field, compares this number with its own cap and drops a
+    /// parser above it: the next parser starts small. The static methods of <see cref="SimdJsonSerializer"/> keep their
+    /// thread's parser while it holds at most 2 MiB.
+    /// </para>
+    /// </remarks>
+    public long RetainedBytes => _structurals.Length * 4L + _chars.Length + _scratch.Length + _document.Tape.Length * 8L + _document.Strings.Length;
 
     /// <summary>The tape and string buffers of the last parse (tests).</summary>
     internal SimdJsonDocument Document => _document;
@@ -148,6 +159,10 @@ public sealed partial class SimdJsonParser
     /// <summary>
     /// Pre-allocates the buffers for documents up to <paramref name="maxLength"/> bytes, so that parsing them never allocates.
     /// </summary>
+    /// <remarks>
+    /// <see cref="ParseMany"/> needs one more byte per input byte, which its first call allocates; after it, this method
+    /// sizes that buffer too.
+    /// </remarks>
     /// <param name="maxLength">Largest document to parse without allocating, in bytes.</param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="maxLength"/> is negative or larger than the largest input accepted (2^30 - 1 bytes).
@@ -333,6 +348,10 @@ public sealed partial class SimdJsonParser
         {
             Grow(len, exact: false);
         }
+        if (_chars.Length < _structurals.Length)
+        {
+            _chars = GC.AllocateUninitializedArray<byte>(_structurals.Length);
+        }
 
         int n;
         SimdJsonError error = _implementation switch
@@ -498,9 +517,10 @@ public sealed partial class SimdJsonParser
         long target = exact ? len : Math.Max(len, Math.Min((long)_capacity * 3 / 2, MaxInputLength));
         int capacity = (int)target;
 
-        // Structurals: at most one per input byte, plus the slack of the flattening step.
+        // Structurals: at most one per input byte, plus the slack of the flattening step. Their characters only for a
+        // parser that has run ParseMany, which allocates them the first time.
         _structurals = GC.AllocateUninitializedArray<uint>(capacity + Stage1.IndexSlack);
-        _chars = GC.AllocateUninitializedArray<byte>(capacity + Stage1.IndexSlack);
+        _chars = _chars.Length == 0 ? [] : GC.AllocateUninitializedArray<byte>(capacity + Stage1.IndexSlack);
 
         // Tape (sized after stage 1): count (words - bytes) per token: brackets 0, ',' and ':' -1, strings <= -1,
         // literals <= -3, numbers <= +1. In an array of k elements the k-1 commas offset the elements, so a
