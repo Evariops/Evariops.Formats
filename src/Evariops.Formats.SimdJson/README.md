@@ -269,6 +269,7 @@ There is no `Stream` or `async` API: the SIMD passes need the whole document, so
 
 | Where | What you find |
 |:--|:--|
+| [Recipes](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md) | which entry point for which job, keeping parsers, request bodies and streams, responses, errors, polymorphism |
 | [How it works](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/architecture.md) | the two passes over the input, the tape, numbers and strings, the generated code, and why it is memory-safe |
 | [Performance](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md) | every benchmark, against simdjson, System.Text.Json, ClickHouse and DataFusion, and how to run them |
 | [How it is tested](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/testing.md) | what the tests compare SimdJson with, what CI runs, and the data they read |

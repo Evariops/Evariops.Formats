@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/samples/">
     <Project Path="samples/Evariops.Formats.SimdJson.AotSample/Evariops.Formats.SimdJson.AotSample.csproj" />
+    <Project Path="samples/Evariops.Formats.SimdJson.Recipes/Evariops.Formats.SimdJson.Recipes.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Evariops.Formats.SimdJson.SourceGeneration/Evariops.Formats.SimdJson.SourceGeneration.csproj" />

@@ -32,7 +32,7 @@ On an AMD Ryzen 9 7950X:
 
 Each comparison gives both sides the same input and the same job, and checks that they agree on the result. All were measured on the same machine: [the figures, and how to reproduce them](docs/simdjson/performance.md).
 
-**[Start with SimdJson's README](src/Evariops.Formats.SimdJson/README.md).** For the curious: [how it works](docs/simdjson/architecture.md), [its performance](docs/simdjson/performance.md), [how it is tested](docs/simdjson/testing.md).
+**[Start with SimdJson's README](src/Evariops.Formats.SimdJson/README.md)**, then [its recipes](docs/simdjson/recipes.md) for request bodies, streams and the like. For the curious: [how it works](docs/simdjson/architecture.md), [its performance](docs/simdjson/performance.md), [how it is tested](docs/simdjson/testing.md).
 
 ## Packages
 

@@ -1,0 +1,104 @@
+# SimdJson recipes
+
+This page shows how to get the most out of SimdJson in the situations that come up most: reading a request body or a stream, writing a response, keeping parsers, handling errors and polymorphic types. Each recipe is a short piece of code in [samples/Evariops.Formats.SimdJson.Recipes](../../samples/Evariops.Formats.SimdJson.Recipes), which CI compiles and runs, so you can copy it as it is.
+
+## Which entry point
+
+| You have | Use | Why |
+|:--|:--|:--|
+| a small document now and then | `SimdJsonSerializer.Deserialize<T>`, `SerializeToUtf8Bytes<T>` | one parser and one serializer per thread, kept for you |
+| large documents, read often | a `SimdJsonParser` you keep, or a [pool](#keeping-parsers) | the static methods keep no parser past 2 MiB of buffers, which documents above about 200 KB need |
+| a document to explore, or two to compare | `parser.Parse`, then `SimdJsonElement` | random access: indexers, `TryGetProperty`, `AtPointer` |
+| a whole document to visit once | `element.CreateReader()` | the fastest way through every value |
+| many documents, one per line | `parser.ParseMany`, `parser.DeserializeMany<T>` | one SIMD pass over all of them |
+| a body or a stream that arrives in pieces | [the recipes below](#reading-a-body) | the parser needs the whole document: the waiting happens first |
+
+## Keeping parsers
+
+A parser keeps its buffers at the size of the largest document it has read, about ten times that size. That is what makes it fast on the next document, and what makes a rare large document expensive to keep. `SimdJsonParser.RetainedBytes` says how much a parser holds: keep a parser only while it is below a cap of your own.
+
+[SimdJsonParserPool](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/SimdJsonParserPool.cs) is a pool of a few parsers that any thread can rent, with such a cap:
+
+```csharp
+SimdJsonParser parser = SimdJsonParserPool.Shared.Rent();
+try
+{
+    Order? order = parser.Deserialize<Order>(utf8Json);
+}
+finally
+{
+    SimdJsonParserPool.Shared.Return(parser);   // kept if it holds at most 16 MiB, dropped otherwise
+}
+```
+
+A document is valid until its parser parses again. To keep two documents at once, to compare them for instance, rent two parsers.
+
+## Reading a body
+
+SimdJson finds the structure of a document with SIMD instructions over all of it, so it needs the whole document in memory. With an ASP.NET Core request or any `Stream`, wait for the whole body first, then parse it in one go. [JsonBodies.ReadAsync](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/JsonBodies.cs) does it over a `PipeReader`:
+
+```csharp
+Order? order = await JsonBodies.ReadAsync<Order>(request.BodyReader, maxBytes: 8 << 20, cancellationToken);
+
+// Any stream: a response of HttpClient, a file...
+Order? fromStream = await JsonBodies.ReadAsync<Order>(PipeReader.Create(stream), maxBytes: 8 << 20, cancellationToken);
+```
+
+It asks the pipe to keep everything until the body ends, then parses the body in place when it lies in one piece of memory, or copies it into a pooled buffer when it does not. The cap matters: a parser takes about ten times the body's size.
+
+## Reading a stream of lines
+
+Newline-delimited JSON can be read as it arrives. [NdjsonStreams.ReadAsync](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/NdjsonStreams.cs) cuts what it has received at the last newline, reads all the complete lines with one `DeserializeMany` call, and keeps the rest for the next read:
+
+```csharp
+await foreach (Event e in NdjsonStreams.ReadAsync<Event>(PipeReader.Create(stream), cancellationToken: cancellationToken))
+{
+    Handle(e);
+}
+```
+
+The values of each batch are built before the next `yield`: the stream of `DeserializeMany` is a `ref struct`, which cannot live across a `yield` or an `await`.
+
+## Writing a body
+
+`SimdJsonWriter` writes into any `IBufferWriter<byte>`, and a `PipeWriter` is one, so a response is written straight into Kestrel's memory. [JsonBodies.WriteAsync](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/JsonBodies.cs) is four lines:
+
+```csharp
+var writer = new SimdJsonWriter(response.BodyWriter);
+T.WriteJson(ref writer, value);
+writer.Flush();
+await response.BodyWriter.FlushAsync(cancellationToken);
+```
+
+The whole value is written before anything is sent, which suits responses up to a few megabytes. For a long sequence, `JsonBodies.WriteArrayAsync` writes one item at a time and sends what it has every 64 KB, so the memory a response holds stays small and the client starts reading early. The writer is a `ref struct` too: it cannot live across the `await`, so there is one per item.
+
+Do not hold the span that `SimdJsonSerializer.Serialize` returns across an `await` either: it is the serializer's buffer, which its next call overwrites.
+
+## When a read fails
+
+`Deserialize<T>` throws a `SimdJsonException` whose `Error` says what went wrong and whose `Path` says where (`$.items[3].id`). When a failure is rare, as with the responses of a known API, catch it once and wrap it: that costs nothing when the read succeeds, and the error comes from the same parse. [ReadErrors.Read](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/ReadErrors.cs) does that.
+
+`TryDeserialize<T>` returns the code without an exception, but not the path: use it to try one type and then another, not to report an error.
+
+## Polymorphic types
+
+The generator does not handle polymorphism, but a base type can do it by hand in a few lines, and leave the rest to the generated code of its derived types. [Shapes.cs](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/Shapes.cs) reads a `kind` property to choose between `Circle` and `Rectangle`:
+
+```csharp
+if (!reader.GetElement().TryGetProperty("kind"u8, out SimdJsonElement kind))
+{
+    return reader.Fail(SimdJsonError.MissingRequiredProperty, "Shape.kind");
+}
+if (kind.ValueEquals("circle"u8))
+{
+    return Read<Circle>(ref reader, out value);   // Circle's generated code, on the same reader
+}
+```
+
+`GetElement` looks at the whole object without moving the reader, so `kind` can come anywhere in it. Each derived type writes its `kind` itself, as a read-only property that comes first. A `List<Shape>` member of a generated type then works with no more code.
+
+## Raw values
+
+A member whose shape the model does not know can be kept as JSON, and passed on or read later. [RawValue.cs](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/RawValue.cs) copies the value with `GetElement().WriteTo` and writes it back with `WriteRaw`.
+
+The copy is written from the parsed values, not from the input's text: whitespace goes, and numbers come back in their shortest form (`0.10` as `0.1`, `1e2` as `100.0`). The value is the same, the bytes may not be.

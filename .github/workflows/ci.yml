@@ -113,6 +113,7 @@ jobs:
         run: |
           dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
           dotnet test tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release --no-build
+          dotnet test samples/Evariops.Formats.SimdJson.Recipes -c Release --no-build
 
       # The generated code under Native AOT: the sample publishes without a trimming or AOT warning (warnings are
       # errors), then checks what it reads and writes.

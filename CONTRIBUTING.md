@@ -8,6 +8,7 @@ You need the .NET 11 SDK (see `global.json`) and the .NET 10 runtime, since the 
 dotnet build Evariops.Formats.slnx -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
+dotnet test --project samples/Evariops.Formats.SimdJson.Recipes -c Release
 ```
 
 The tests read public data that is not in the repository: JSONTestSuite and simdjson's reference files. Their build downloads it the first time, each set at a fixed commit, into `artifacts/data`, which git ignores; after that, it only checks the files against their SHA-256. [docs/simdjson/testing.md](docs/simdjson/testing.md#the-data) says more, and what the benchmarks read.
@@ -38,6 +39,7 @@ Each merged pull request updates the draft release of every library whose files 
 | `src/Evariops.Formats.SimdJson.SourceGeneration` | the source generator of typed reads and writes, shipped in the library's package |
 | `tests/` | the library's tests (against System.Text.Json, on every kernel) and the generator's |
 | `samples/Evariops.Formats.SimdJson.AotSample` | typed reads and writes under Native AOT |
+| `samples/Evariops.Formats.SimdJson.Recipes` | the code of [docs/simdjson/recipes.md](docs/simdjson/recipes.md), with the tests that run it |
 | `bench/Evariops.Formats.SimdJson.Benchmarks` | Stopwatch modes and BenchmarkDotNet: parsing, typed reads and writes |
 | `bench/Evariops.Formats.SimdJson.JsonBench` | JSONBench's billion documents: validating them all, and its five queries |
 | `bench/Evariops.Formats.SimdJson.CompressedNdjson` | D. Lemire's compressed-NDJSON demo, in C# |
