@@ -43,6 +43,7 @@ Each merged pull request updates the draft release of every library whose files 
 | `bench/Evariops.Formats.SimdJson.Benchmarks` | Stopwatch modes and BenchmarkDotNet: parsing, typed reads and writes |
 | `bench/Evariops.Formats.SimdJson.JsonBench` | JSONBench's billion documents: validating them all, and its five queries |
 | `bench/Evariops.Formats.SimdJson.CompressedNdjson` | D. Lemire's compressed-NDJSON demo, in C# |
+| `bench/Evariops.Formats.SimdJson.Kestrel` | request and response bodies behind Kestrel, against System.Text.Json, loaded with wrk |
 | `bench/compare` | the other side of each comparison: a harness for simdjson, a DOM build of D. Lemire's demo, ClickHouse and DataFusion on JSONBench's files |
 | `docs/simdjson` | how SimdJson works, its performance, its tests |
 | `tools/` | the list of the test data and what downloads it, the download of JSONBench's files, and the generators of the number tables |

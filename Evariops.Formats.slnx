@@ -15,5 +15,6 @@
     <Project Path="bench/Evariops.Formats.SimdJson.Benchmarks/Evariops.Formats.SimdJson.Benchmarks.csproj" />
     <Project Path="bench/Evariops.Formats.SimdJson.CompressedNdjson/Evariops.Formats.SimdJson.CompressedNdjson.csproj" />
     <Project Path="bench/Evariops.Formats.SimdJson.JsonBench/Evariops.Formats.SimdJson.JsonBench.csproj" />
+    <Project Path="bench/Evariops.Formats.SimdJson.Kestrel/Evariops.Formats.SimdJson.Kestrel.csproj" />
   </Folder>
 </Solution>

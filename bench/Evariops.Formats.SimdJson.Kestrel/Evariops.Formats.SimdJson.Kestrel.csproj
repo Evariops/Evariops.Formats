@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    SimdJson against System.Text.Json behind a real Kestrel: the same minimal API reads a request body, or writes a
+    response, with one or the other. See docs/simdjson/performance.md#behind-kestrel.
+
+    Program.cs says how to run it. The run needs wrk (https://github.com/wg/wrk) and taskset on the PATH.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" />
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson.SourceGeneration\Evariops.Formats.SimdJson.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- The recipes this benchmark measures: the very code that docs/simdjson/recipes.md shows. -->
+  <ItemGroup>
+    <Compile Include="..\..\samples\Evariops.Formats.SimdJson.Recipes\Recipes\JsonBodies.cs" Link="Recipes\JsonBodies.cs" />
+    <Compile Include="..\..\samples\Evariops.Formats.SimdJson.Recipes\Recipes\SimdJsonParserPool.cs" Link="Recipes\SimdJsonParserPool.cs" />
+  </ItemGroup>
+
+</Project>
