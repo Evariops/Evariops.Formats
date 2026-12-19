@@ -4,8 +4,7 @@
 #
 # Every merge to main updates each library's draft, with the pull requests that change its files. Publishing a draft
 # creates its tag, <library>/v<version>, and fires the release run of ci.yml, which runs every check again on that tag
-# and builds the library's package with its version. Nothing is pushed to nuget.org yet: the package stays an
-# artifact of that run.
+# and builds the library's package with its version, then pushes it to nuget.org once every check has passed.
 #
 # Only merged pull requests reach the notes: a commit pushed straight to main never appears. A pull
 # request is filed by its title, read as a Conventional Commits header like the commit messages,

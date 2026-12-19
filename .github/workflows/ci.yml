@@ -5,11 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # A published release runs everything again on its tag (see .github/release-drafter.yml).
+  # Publishing a library's draft release creates its tag and runs everything again on it (see
+  # .github/release-drafter/common.yml), then the publish job below.
   release:
     types: [published]
 
-# Least privilege by default.
+# Least privilege by default; only the publish job raises what it needs, and none writes to the repository.
 permissions:
   contents: read
 
@@ -162,3 +163,41 @@ jobs:
           name: package
           path: artifacts/package/
           if-no-files-found: error
+
+  # A published release's package goes to nuget.org, under the Evariops account, once every job of the run has
+  # passed. Trusted Publishing trades the job's GitHub OIDC token for an API key that lives an hour, so no key is
+  # stored here; the policy nuget.org holds names this repository, this file (ci.yml) and the release environment:
+  # renaming either stops the push.
+  publish:
+    name: Publish to nuget.org
+    needs: [hooks, zizmor, test]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write # the OIDC token Trusted Publishing trades for a nuget.org key that lives an hour
+    steps:
+      # The package of the released library only: the test job packs nothing else on a release.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+
+      # The user is the nuget.org account that created the trusted publishing policy, not the Evariops organization
+      # that owns the packages. It is a variable of the release environment, read when the job runs, so a change of
+      # account needs no new tag: re-run the failed job.
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # Each .snupkg goes up with its .nupkg. A package already there is skipped, so a push that failed halfway can be
+      # re-run.
+      - name: Push
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "package/*.nupkg" --skip-duplicate \
+            --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json
