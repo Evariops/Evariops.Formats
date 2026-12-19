@@ -218,7 +218,7 @@ public sealed class SimdJsonSerializer
 
     /// <summary>
     /// Reads a value of type <typeparamref name="T"/> from UTF-8 JSON without throwing (see
-    /// <see cref="SimdJsonParser.TryDeserialize{T}"/>): invalid JSON and JSON that does not fit the type are both reported
+    /// <see cref="SimdJsonParser.TryDeserialize{T}(ReadOnlySpan{byte}, out T)"/>): invalid JSON and JSON that does not fit the type are both reported
     /// by the error code.
     /// </summary>
     /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>

@@ -1,2 +1,3 @@
 #nullable enable
 Evariops.Formats.SimdJson.SimdJsonParser.RetainedBytes.get -> long
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserialize<T>(System.ReadOnlySpan<byte> utf8Json, out T? value, out Evariops.Formats.SimdJson.SimdJsonException? exception) -> Evariops.Formats.SimdJson.SimdJsonError

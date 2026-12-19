@@ -61,6 +61,41 @@ public sealed partial class SimdJsonParser
         return reader.Error == SimdJsonError.None ? SimdJsonError.InvalidValue : reader.Error;
     }
 
+    /// <summary>
+    /// Reads a value of type <typeparamref name="T"/> from UTF-8 JSON (see <see cref="Deserialize{T}"/>), and on failure
+    /// gives the exception that <see cref="Deserialize{T}"/> would throw, without throwing it: its code, its message and,
+    /// for JSON that does not fit the type, its <see cref="SimdJsonException.Path"/>.
+    /// </summary>
+    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="value">The value on success, <c>default</c> otherwise.</param>
+    /// <param name="exception">On failure, what went wrong and where; <c>null</c> on success.</param>
+    /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
+    /// <remarks>
+    /// For input that is often invalid, such as request bodies from anyone: a failure costs an exception object, not the
+    /// unwinding of a throw. Success costs what <see cref="TryDeserialize{T}(ReadOnlySpan{byte}, out T)"/> costs.
+    /// </remarks>
+    public SimdJsonError TryDeserialize<T>(ReadOnlySpan<byte> utf8Json, out T? value, out SimdJsonException? exception)
+        where T : ISimdJsonSerializable<T>
+    {
+        exception = null;
+        SimdJsonError error = TryParseCore<KeepNumberOffsets>(utf8Json, out _);
+        if (error != SimdJsonError.None)
+        {
+            value = default;
+            exception = new SimdJsonException(error);
+            return error;
+        }
+        SimdJsonReader reader = RootReader(SkipByteOrderMark(utf8Json));
+        reader.Read();
+        if (T.TryReadJson(ref reader, out value))
+        {
+            return SimdJsonError.None;
+        }
+        value = default;
+        exception = reader.CreateException();
+        return exception.Error;
+    }
+
     /// <summary>Reads a JSON array of <typeparamref name="T"/> values into a new array; <c>null</c> for a JSON <c>null</c>.</summary>
     /// <exception cref="SimdJsonException">The input is not valid JSON, or it does not fit (<see cref="SimdJsonException.Path"/> tells where).</exception>
     public T?[]? DeserializeArray<T>(ReadOnlySpan<byte> utf8Json)
