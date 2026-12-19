@@ -1,0 +1,182 @@
+<Project>
+
+  <!--
+    The files SimdJson's tests and micro-benchmarks read: JSONTestSuite's test_parsing files and simdjson's reference
+    files (jsonexamples), each from a fixed commit, listed with their SHA-256 in SimdJsonData.sha256 (sha256sum's
+    format, paths relative to the data directory).
+
+    The test and benchmark projects call the Fetch target before they build, so that a fresh clone needs nothing but
+    `dotnet test`. Every file is checked against its hash on every build; a file that is missing or differs is
+    downloaded again, and one that still differs fails the build. A file under a source's directory that the list does
+    not name is deleted, so the tests read exactly the listed files. Without network access, a complete directory is
+    enough.
+
+    DataDir is the data directory: SimdJsonDataDir (Directory.Build.props), artifacts/data by default.
+  -->
+
+  <PropertyGroup>
+    <Manifest>$(MSBuildThisFileDirectory)SimdJsonData.sha256</Manifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Where each directory of the list comes from: its raw files at a fixed commit. -->
+    <DataSource Include="JSONTestSuite/test_parsing/" Url="https://raw.githubusercontent.com/nst/JSONTestSuite/1ef36fa01286573e846ac449e8683f8833c5b26a/test_parsing/" />
+    <DataSource Include="jsonexamples/" Url="https://raw.githubusercontent.com/simdjson/simdjson-data/4197c425e857f0ec38e89822fdd0bd9ea21f4daf/jsonexamples/" />
+  </ItemGroup>
+
+  <Target Name="Fetch">
+    <Error Condition="'$(DataDir)' == ''" Text="SimdJsonData.proj: DataDir is not set." />
+    <FetchVerifiedFiles Directory="$(DataDir)" Manifest="$(Manifest)" Sources="@(DataSource)" />
+  </Target>
+
+  <UsingTask TaskName="FetchVerifiedFiles" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Directory ParameterType="System.String" Required="true" />
+      <Manifest ParameterType="System.String" Required="true" />
+      <Sources ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Net.Http" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Using Namespace="System.Threading" />
+      <Code Type="Method" Language="cs"><![CDATA[
+      public override bool Execute()
+      {
+        string root = Path.GetFullPath(Directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        System.IO.Directory.CreateDirectory(root);
+
+        // One build at a time: two builds started side by side (two terminals) would write the same files.
+        FileStream lockFile = null;
+        for (int attempt = 0; lockFile == null; attempt++)
+        {
+            try
+            {
+                lockFile = new FileStream(Path.Combine(root, ".fetch.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (attempt < 600)
+            {
+                Thread.Sleep(500);
+            }
+        }
+
+        using (lockFile)
+        {
+            // path -> expected hash, from the "<sha256>  <path>" lines of the list.
+            var expected = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string line in File.ReadAllLines(Manifest))
+            {
+                if (line.Length > 66 && line[64] == ' ')
+                {
+                    expected[line.Substring(66)] = line.Substring(0, 64).ToLowerInvariant();
+                }
+            }
+
+            Func<string, string> hashOf = path =>
+            {
+                using (var sha = SHA256.Create())
+                using (var stream = File.OpenRead(path))
+                {
+                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                }
+            };
+            Func<string, string> fullPath = path => Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+
+            // A file under a source's directory that the list does not name.
+            foreach (ITaskItem source in Sources)
+            {
+                string directory = fullPath(source.ItemSpec);
+                if (!System.IO.Directory.Exists(directory))
+                {
+                    continue;
+                }
+                foreach (string file in System.IO.Directory.GetFiles(directory, "*", SearchOption.AllDirectories))
+                {
+                    string path = file.Substring(root.Length + 1).Replace(Path.DirectorySeparatorChar, '/');
+                    if (!expected.ContainsKey(path))
+                    {
+                        File.Delete(file);
+                    }
+                }
+            }
+
+            List<string> wanted = expected.Keys.Where(path => !File.Exists(fullPath(path)) || hashOf(fullPath(path)) != expected[path]).ToList();
+            if (wanted.Count == 0)
+            {
+                return true;
+            }
+            Log.LogMessage(MessageImportance.High, "Fetching {0} of the {1} data files into {2}", wanted.Count, expected.Count, root);
+
+            var errors = new List<string>();
+            using (var client = new HttpClient { Timeout = TimeSpan.FromMinutes(2) })
+            using (var gate = new SemaphoreSlim(8))
+            {
+                Func<string, System.Threading.Tasks.Task> fetch = async path =>
+                {
+                    await gate.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        ITaskItem source = Sources.FirstOrDefault(s => path.StartsWith(s.ItemSpec, StringComparison.Ordinal));
+                        if (source == null)
+                        {
+                            lock (errors) { errors.Add(path + ": no source in SimdJsonData.proj"); }
+                            return;
+                        }
+                        string relative = path.Substring(source.ItemSpec.Length);
+                        string url = source.GetMetadata("Url") + string.Join("/", relative.Split('/').Select(Uri.EscapeDataString));
+                        string target = fullPath(path);
+                        string partial = target + ".part";
+                        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        for (int attempt = 1; ; attempt++)
+                        {
+                            try
+                            {
+                                byte[] bytes = await client.GetByteArrayAsync(url).ConfigureAwait(false);
+                                File.WriteAllBytes(partial, bytes);
+                                break;
+                            }
+                            catch (Exception e) when (e is HttpRequestException || e is System.Threading.Tasks.TaskCanceledException)
+                            {
+                                if (attempt == 3)
+                                {
+                                    lock (errors) { errors.Add(url + ": " + e.Message); }
+                                    return;
+                                }
+                                await System.Threading.Tasks.Task.Delay(1000 * attempt).ConfigureAwait(false);
+                            }
+                        }
+                        string actual = hashOf(partial);
+                        if (actual != expected[path])
+                        {
+                            File.Delete(partial);
+                            lock (errors) { errors.Add(url + ": SHA-256 " + actual + ", expected " + expected[path]); }
+                            return;
+                        }
+                        if (File.Exists(target))
+                        {
+                            File.Delete(target);
+                        }
+                        File.Move(partial, target);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                };
+                System.Threading.Tasks.Task.WhenAll(wanted.Select(fetch)).GetAwaiter().GetResult();
+            }
+
+            foreach (string error in errors.OrderBy(e => e, StringComparer.Ordinal))
+            {
+                Log.LogError("Data file not fetched: {0}", error);
+            }
+        }
+        return !Log.HasLoggedErrors;
+      }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+</Project>

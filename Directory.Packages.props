@@ -1,0 +1,25 @@
+<Project>
+
+  <!-- Every package version, in one place (central package management). -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The library's build-time checks: verifiable code only, and every change of the public API declared. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
+    <!-- The compiler of the oldest supported SDK (10.0.100), which every SDK can load the source generator against. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <PackageVersion Include="xunit.v3" Version="4.0.3" />
+    <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+    <!--
+      The gzip, zstd and lz4 decoders of the NDJSON benchmarks; 0.5.0 is the first release with zlib and LZ4 frames.
+    -->
+    <PackageVersion Include="ManagedCompressions.Zlib" Version="0.5.0" />
+    <PackageVersion Include="ManagedCompressions.Zstd" Version="0.5.0" />
+    <PackageVersion Include="ManagedCompressions.Lz4" Version="0.5.0" />
+  </ItemGroup>
+
+</Project>

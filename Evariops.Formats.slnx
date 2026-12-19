@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Evariops.Formats.SimdJson.AotSample/Evariops.Formats.SimdJson.AotSample.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Evariops.Formats.SimdJson.SourceGeneration/Evariops.Formats.SimdJson.SourceGeneration.csproj" />
+    <Project Path="src/Evariops.Formats.SimdJson/Evariops.Formats.SimdJson.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Evariops.Formats.SimdJson.SourceGeneration.Tests/Evariops.Formats.SimdJson.SourceGeneration.Tests.csproj" />
+    <Project Path="tests/Evariops.Formats.SimdJson.Tests/Evariops.Formats.SimdJson.Tests.csproj" />
+  </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/Evariops.Formats.SimdJson.Benchmarks/Evariops.Formats.SimdJson.Benchmarks.csproj" />
+    <Project Path="bench/Evariops.Formats.SimdJson.CompressedNdjson/Evariops.Formats.SimdJson.CompressedNdjson.csproj" />
+    <Project Path="bench/Evariops.Formats.SimdJson.JsonBench/Evariops.Formats.SimdJson.JsonBench.csproj" />
+  </Folder>
+</Solution>

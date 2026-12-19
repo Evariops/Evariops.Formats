@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # A published release runs everything again on its tag (see .github/release-drafter.yml).
+  release:
+    types: [published]
+
+# Least privilege by default.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  hooks:
+    name: Hooks (betterleaks + zizmor)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # CI mirror of the local prek hooks: local hooks can be bypassed.
+      - name: prek run --all-files
+        run: pipx run prek run --all-files
+
+  zizmor:
+    name: Workflow security (zizmor)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Version matches the zizmor-pre-commit rev in .pre-commit-config.yaml.
+      - name: zizmor (pedantic)
+        run: pipx run zizmor==1.33.1 --persona=pedantic --no-online-audits .github/workflows/
+
+  test:
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux on x64 and ARM64; ARM64 runs the AdvSimd kernels, which only CI runs on hardware.
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The SDK global.json names builds both targets; the .NET 10 runtime runs the net10.0 tests.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      # A release tag is <library>/v<version>, simdjson/v1.2.3 for instance: each library has its own release cycle
+      # (see .github/release-drafter/). A release builds with that version and packs that library; any other run leaves
+      # the version unset and packs every library with the SDK's default, a file name and not a claim.
+      - name: Resolve the release
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            library="${GITHUB_REF_NAME%%/v*}"
+            version="${GITHUB_REF_NAME#*/v}"
+            case "$library" in
+              simdjson) projects=src/Evariops.Formats.SimdJson ;;
+              *)
+                echo "::error::$GITHUB_REF_NAME names no library: a release tag is <library>/v<version>"
+                exit 1
+                ;;
+            esac
+            if [[ "$GITHUB_REF_NAME" != "$library/v$version" || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::$GITHUB_REF_NAME is not <library>/v followed by a SemVer version"
+              exit 1
+            fi
+            echo "VERSION_PROPERTY=-p:Version=$version" >> "$GITHUB_ENV"
+          else
+            projects=src/Evariops.Formats.SimdJson
+          fi
+          echo "PACK_PROJECTS=$projects" >> "$GITHUB_ENV"
+
+      # The data the tests read, which their build fetches (tools/SimdJsonData.proj), kept from one run to the next. The
+      # build checks every file against its SHA-256 and fetches again any that differs, so a cache entry cannot change
+      # what the tests read; a release run uses no cache all the same, and fetches everything. (zizmor does not read the
+      # condition, hence the ignore.)
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning]
+        if: github.event_name != 'release'
+        with:
+          path: artifacts/data
+          key: simdjson-data-${{ hashFiles('tools/SimdJsonData.*') }}
+
+      # The whole solution, so that the benchmarks and the sample keep compiling. The benchmarks never run here: their
+      # figures mean something on a quiet machine only.
+      - name: Build
+        run: dotnet build Evariops.Formats.slnx -c Release ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
+
+      - name: Test
+        run: |
+          dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
+          dotnet test tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release --no-build
+
+      # The generated code under Native AOT: the sample publishes without a trimming or AOT warning (warnings are
+      # errors), then checks what it reads and writes.
+      - name: Native AOT sample
+        if: matrix.os == 'ubuntu-26.04'
+        run: |
+          dotnet publish samples/Evariops.Formats.SimdJson.AotSample -c Release -r linux-x64 -o "$RUNNER_TEMP/aot"
+          "$RUNNER_TEMP/aot/Evariops.Formats.SimdJson.AotSample"
+
+      - name: Pack
+        if: matrix.os == 'ubuntu-26.04'
+        run: |
+          for project in $PACK_PROJECTS; do
+            dotnet pack "$project" -c Release --no-build -o artifacts/package ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
+          done
+
+      # What a consumer gets: both targets with their documentation, the source generator, the readme, the license
+      # and the symbols. A file that stops being found fails here, and nowhere else would.
+      - name: Check the package
+        if: matrix.os == 'ubuntu-26.04' && contains(env.PACK_PROJECTS, 'src/Evariops.Formats.SimdJson')
+        run: |
+          set -euo pipefail
+          packages=(artifacts/package/Evariops.Formats.SimdJson.*.nupkg)
+          if [ "${#packages[@]}" -ne 1 ] || [ ! -f "${packages[0]}" ]; then
+            echo "::error::expected one package, found: ${packages[*]}"
+            exit 1
+          fi
+          package=${packages[0]}
+          contents=$(unzip -Z1 "$package")
+          for entry in README.md LICENSE \
+            'lib/net10\.0/Evariops\.Formats\.SimdJson\.dll' 'lib/net10\.0/Evariops\.Formats\.SimdJson\.xml' \
+            'lib/net11\.0/Evariops\.Formats\.SimdJson\.dll' 'lib/net11\.0/Evariops\.Formats\.SimdJson\.xml' \
+            'analyzers/dotnet/cs/Evariops\.Formats\.SimdJson\.SourceGeneration\.dll'; do
+            if ! grep -qxE "$entry" <<< "$contents"; then
+              echo "::error::$package has no $entry"
+              exit 1
+            fi
+          done
+          if [ ! -f "${package%.nupkg}.snupkg" ]; then
+            echo "::error::$package has no symbol package"
+            exit 1
+          fi
+          echo "$package: complete"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.os == 'ubuntu-26.04'
+        with:
+          name: package
+          path: artifacts/package/
+          if-no-files-found: error

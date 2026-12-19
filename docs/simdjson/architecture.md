@@ -1,0 +1,120 @@
+# How SimdJson works
+
+What happens between a span of UTF-8 bytes and the values your code reads, how typed reads and writes are generated, and why the library is memory-safe without giving up SIMD. The last section maps all of it to the source files.
+
+## Two passes
+
+SimdJson parses the way [simdjson](https://github.com/simdjson/simdjson) does, in two passes over the input.
+
+**Stage 1** finds the structure of the document without understanding it. It reads the input 64 bytes at a time with SIMD instructions and marks the *structural* characters: braces, brackets, colons, commas, and the first character of every value. On the way, it validates the UTF-8.
+
+```
+{"id": 42, "tags": ["a", "b"], "ok": true}
+^^   ^ ^ ^ ^     ^ ^^  ^ ^  ^^ ^   ^ ^   ^
+```
+
+**Stage 2** walks those marks in order and writes the *tape*: an array of 64-bit words, one per value, two for a number. The top byte of a word says what it is, the rest holds its payload. The tape of the document above:
+
+```
+ 0  r  → 14             the root, and where the tape ends
+ 1  {  → 13, 3 members  an object, and the word after its end
+ 2  k  "id"             a property name: its offset and length in the string buffer
+ 3  l                   an int64, whose value is the next word
+ 4     42
+ 5  k  "tags"
+ 6  [  → 10, 2 items
+ 7  "  "a"              a string value
+ 8  "  "b"
+ 9  ]  → 6
+10  k  "ok"
+11  t                   true
+12  }  → 1
+13  r  → 0
+```
+
+Strings are unescaped into a second buffer, and the tape points to them. Once both are written, parsing is over, and everything else reads them: elements, the forward reader, and the code generated for typed reads.
+
+Two passes cost less than one would. Stage 1 does the same work on every block, with few branches that depend on the data, so the processor seldom guesses wrong; stage 2 then jumps from structural to structural instead of looking at every byte.
+
+## Stage 1
+
+Stage 1 exists in four versions, or *kernels*: AVX-512, AVX2, 128-bit (NEON on ARM64, SSSE3 on x64) and scalar. The parser picks the best one the processor supports when it starts. The runtime's switches turn kernels off: `DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to the 128-bit kernel, `DOTNET_EnableHWIntrinsic=0` to the scalar one, which the tests use as the reference.
+
+For each block of 64 bytes, a SIMD kernel classifies every byte with table lookups on its two halves (`vpshufb` on x64, `TBL` on ARM64) and produces bit masks: one bit per byte for quotes, backslashes, operators and whitespace. From those masks, the rest is arithmetic on 64-bit integers. Backslashes tell which quotes are escaped. A carry-less multiplication by all ones (`PCLMULQDQ` on x64, `PMULL` on ARM64) turns the mask of real quotes into the mask of the bytes inside strings, so an operator inside a string is not taken for a structural. UTF-8 is validated on the same blocks, with J. Keiser and D. Lemire's algorithm.
+
+The last step turns the mask of structurals into a list of their positions. With AVX-512 VBMI2, `vpcompressb` does it for a whole block at once; other processors find the set bits one by one. As in simdjson, a block's positions are written at the next turn of the loop, while the next block is classified: the long chain of that step then waits for nothing.
+
+The loop is written once, generic over a struct that implements `IBlockClassifier<T>`. The JIT compiles a separate copy for each kernel and inlines the kernel into it, so the abstraction costs nothing. The input is never copied: only the last, partial block is, onto the stack, padded with spaces.
+
+## Stage 2 and the tape
+
+Stage 2 is a state machine written with `goto`, which keeps it iterative: no recursion, whatever the depth of the document. Before it starts, it checks that the document ends with the closing bracket the first one calls for, which guarantees that every value is followed by another structural.
+
+It needs no stack either. While a container is open, its opening word on the tape holds the position of the container around it; when the container closes, that word gets its final content, the position of the end and the number of items. Property names have a type of their own, `k`, distinct from string values, so every word says what it is, and the forward reader needs no stack either.
+
+The parser owns three buffers and reuses them from one parse to the next: the structural positions, one `uint` per input byte; the tape, sized after stage 1 to `min(length + 3, 2 × structurals + 2)` words; and the strings, one byte per input byte. Once they have grown to the largest document, parsing allocates nothing.
+
+## Strings
+
+Most strings have no escape, and are copied 32 bytes at a time, or 64 with AVX-512 past the first block, until the closing quote. When a block holds short escapes (`\n`, `\"`...), AVX-512 VBMI decodes all of them at once with a byte permutation and a compression (`vpermi2b`, `vpcompressb`). Runs of `\uXXXX` are decoded four at a time with SSSE3. Surrogate pairs are joined, and a lone surrogate such as `\uD800` is refused.
+
+## Numbers
+
+Converting decimal text into the nearest `double` is the slowest part of parsing a document full of numbers, so SimdJson has two ways to do it.
+
+**One at a time**, as stage 2 meets them. Integers are parsed directly. A decimal number goes through Clinger's fast path when its digits and exponent are small enough for one exact floating-point operation, and through Eisel-Lemire's algorithm otherwise, with a table of 128-bit powers of five generated by `tools/GeneratePowersOfFive.cs`. On x86, a number of up to 16 characters is converted in a few SIMD instructions. More than 19 significant digits take an exact slow path. The result matches `double.Parse` to the last bit, at about 10 ns for a 17-digit number.
+
+**Eight at a time**, after stage 2, for documents full of numbers. Stage 1 tells which documents those are: three samples of 32 structurals show whether at least one structural in six starts a number. If so, stage 2 does not parse the numbers: it notes where each one is in the input and on the tape. `NumberBatch` then converts them eight at a time with AVX-512 VBMI. It reads their structure from per-byte class masks, lines their digits up with one byte permutation, sums them with `pmaddubsw` and `pmaddwd`, and divides by a power of ten with correct rounding. Without AVX-512 VBMI, `NumberBatchAvx2` does the same in 256-bit registers. The lanes they cannot handle (exponents, more than 18 digits, values next to a rounding boundary, invalid numbers) go back to the one-at-a-time parser. Number-heavy files parse 1.7 to 2 times faster this way.
+
+Documents with scattered numbers keep parsing them in place, while their bytes are still in the L1 cache. So do documents with fewer than 64 structurals, without sampling: they hold at most 31 numbers, which would gain at most 7 % from a batch, while sampling costs about 18 % of a 480-byte document.
+
+## Reading the tape
+
+A `SimdJsonElement` is 16 bytes: the parser's buffers, a position on the tape, and the *generation* of the parse it came from. Each parse, successful or not, bumps the generation, so an element kept from an earlier parse throws instead of reading another document's values. Its methods read the tape directly: an object's members are the words between its start and its end, and the number of items is in its first word.
+
+`SimdJsonReader` walks the tape forward, token by token. Since every word says what it is, it keeps no stack and `Skip` jumps over a container in one step, using the end position its first word holds. It is the fastest way to visit every value, and the code generated for typed reads uses it.
+
+`ParseMany` reads newline-delimited JSON and concatenated documents. It runs stage 1 once over the whole input, then stage 2 as the documents are read. For it, stage 1 also writes the character of each structural next to its position, in a fourth buffer, so that stage 2 reads the commas, colons and brackets in order rather than from the input at each position.
+
+Stage 2 builds small documents a few at a time: one call goes on to the next document while it has written fewer than 64 tape words, and the documents lie one after the other on the tape. This saves the call and its checks for each record, about 3 % of the operations on D. Lemire's records of 162 bytes. It stops at a few documents on purpose. The code that reads a document right after its parse tests the same values that stage 2 just went through, a boolean or the length of an array, and the CPU predicts those branches from its recent history. With twenty documents per call, that history no longer holds the document's parse when its turn comes, and the mispredictions undo the gain.
+
+## Typed reads and writes
+
+Typed reads and writes come from a Roslyn source generator that ships in the package. For each type marked `[SimdJsonSerializable]`, it applies System.Text.Json's rules at build time (members, names, constructors, attributes) and writes the implementation of `ISimdJsonSerializable<T>`: two static methods, one to read the type and one to write it.
+
+**Reading** parses the whole document to the tape first, with the same SIMD passes as `Parse`. The generated code then walks it with `SimdJsonReader`. For each object, it loops over the properties, switches on the length of each name, then on its bytes read as a single integer, reads the value with the right type and assigns it. Nested types call each other's generated code directly. Numbers arrive already converted, from the tape. A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text instead: the tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument.
+
+**Writing** copies each property name as a UTF-8 literal that already holds its quotes, colon and comma. Doubles are formatted with Ryu, which finds the shortest digits that parse back to the same value. The output is byte for byte that of `double.TryFormat`, 2 to 2.7 times as fast. Dates follow System.Text.Json's ISO 8601 format.
+
+When a read fails, the generated code returns at once with an error code. The JSON path of the value at fault is computed from its tape position, and only when an exception is built: `TryDeserialize` never pays for it.
+
+## Safety
+
+The library is verifiable code. It compiles without `AllowUnsafeBlocks` and uses only constructs the runtime can check: spans, array indexers, `Vector*.Create(span)`, `CopyTo(span)`, `BinaryPrimitives` and constant `ReadOnlySpan<byte>` tables. An analyzer refuses the rest at build time: `Unsafe`, `MemoryMarshal`, `CollectionsMarshal`, `NativeMemory`, `Marshal`, and the unchecked `Vector*.LoadUnsafe` and `StoreUnsafe` ([`BannedSymbols.txt`](../../src/Evariops.Formats.SimdJson/BannedSymbols.txt)).
+
+So every access to a buffer is checked. In valid use the checks never fail: the bounds each loop relies on are proven in comments, and the tests run 20,000 mutated documents through every kernel. If one of those proofs were ever wrong, the result would be an exception, never a read or a write outside the parser's buffers. [performance.md](performance.md#what-verifiable-code-cost) compares this code with a first version that used pointers.
+
+The code the generator writes into your assemblies follows the same rules, and its tests check that it holds no unsafe code, pointer or banned API. Its one escape hatch is `[UnsafeAccessor]`, a type-checked call to a member C# would not let it call otherwise. It uses it in two places: to call an `init` accessor outside an object initializer, so that a member the JSON lacks keeps its initial value, and to call a constructor that does not set the type's `required` members, which the generated code then checks itself. That breaks encapsulation, not memory safety.
+
+## Where the code is
+
+| Path | What it holds |
+|:--|:--|
+| `SimdJsonParser.cs` | the entry point: buffers, kernel selection, `Parse`, `TryParse`, `ParseMany` |
+| `SimdJsonParser.Deserialize.cs` | typed reads: `Deserialize`, `TryDeserialize`, root arrays, `DeserializeMany` |
+| `SimdJsonElement.cs`, `SimdJsonEnumerators.cs` | random access to the tape, and the struct enumerators |
+| `SimdJsonReader.cs` | the forward reader, and the typed reads the generated code calls |
+| `SimdJsonSerializer.cs`, `SimdJsonWriter.cs` | typed writes and the buffer they reuse; the minified UTF-8 writer |
+| `ISimdJsonSerializable.cs`, `SimdJsonSerializableAttribute.cs` | what the source generator implements |
+| `Internal/Stage1.cs` | the block loop of stage 1, the bit arithmetic, the extraction of positions |
+| `Internal/Avx512Classifier.cs`, `Avx2Classifier.cs`, `Vector128Classifier.cs`, `ScalarClassifier.cs` | the four kernels |
+| `Internal/TapeBuilder.cs` | stage 2, and its variant that leaves the numbers to the batches |
+| `Internal/StringParser.cs` | unescaping |
+| `Internal/NumberParser.cs`, `NumberBatch.cs`, `NumberBatchAvx2.cs` | numbers, one at a time and eight at a time |
+| `Internal/DoubleFormatter.cs`, `Iso8601.cs` | writing doubles (Ryu) and dates |
+| `Internal/TapeType.cs` | the layout of a tape word |
+| `Internal/TapePath.cs` | the JSON path of a tape position, for the errors of typed reads |
+| `Internal/*.g.cs` | the tables of powers of five and of Ryu, generated by the programs in `tools/` |
+| `PublicAPI.*.txt`, `BannedSymbols.txt` | the public API, which the build checks, and the APIs the library may not use |
+
+These paths are under `src/Evariops.Formats.SimdJson/`. The source generator is in `src/Evariops.Formats.SimdJson.SourceGeneration/`: `ModelBuilder` applies System.Text.Json's rules, `Emitter` writes the code, `NamingPolicies` holds the naming algorithms, and `Diagnostics` the errors `SIMDJSON001` to `SIMDJSON007`. It targets netstandard2.0, as Roslyn requires, and ships in the package under `analyzers/dotnet/cs`.

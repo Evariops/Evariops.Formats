@@ -1,0 +1,5 @@
+SELECT commit.collection AS event, count() AS count FROM bluesky GROUP BY event ORDER BY count DESC;
+SELECT commit.collection AS event, count() AS count, uniqExact(did) AS users FROM bluesky WHERE kind = 'commit' AND commit.operation = 'create' GROUP BY event ORDER BY count DESC;
+SELECT commit.collection AS event, toHour(fromUnixTimestamp64Micro(time_us)) AS hour_of_day, count() AS count FROM bluesky WHERE kind = 'commit' AND commit.operation = 'create' AND commit.collection IN ['app.bsky.feed.post', 'app.bsky.feed.repost', 'app.bsky.feed.like'] GROUP BY event, hour_of_day ORDER BY hour_of_day, event;
+SELECT did AS user_id, min(fromUnixTimestamp64Micro(time_us)) AS first_post_ts FROM bluesky WHERE kind = 'commit' AND commit.operation = 'create' AND commit.collection = 'app.bsky.feed.post' GROUP BY user_id ORDER BY first_post_ts ASC LIMIT 3;
+SELECT did AS user_id, intDiv(max(time_us) - min(time_us), 1000) AS activity_span FROM bluesky WHERE kind = 'commit' AND commit.operation = 'create' AND commit.collection = 'app.bsky.feed.post' GROUP BY user_id ORDER BY activity_span DESC LIMIT 3;

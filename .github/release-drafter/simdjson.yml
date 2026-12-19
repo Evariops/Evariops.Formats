@@ -1,0 +1,33 @@
+# Release Drafter configuration of Evariops.Formats.SimdJson: the library and its source generator, released together
+# in one package. Its releases are named "Evariops.Formats.SimdJson <version>" and tagged simdjson/v<version>; the
+# rest comes from common.yml.
+
+_extends:
+  from: common.yml
+  strategy:
+    categories: prepend
+
+name-template: 'Evariops.Formats.SimdJson $RESOLVED_VERSION'
+tag-template: 'simdjson/v$RESOLVED_VERSION'
+# The previous release and the draft are this library's only: those whose tag starts with this prefix.
+tag-prefix: 'simdjson/v'
+
+categories:
+  # Only the pull requests that change this library's files, or what builds every library.
+  - type: pre-include
+    when:
+      paths:
+        - 'src/Evariops.Formats.SimdJson/**'
+        - 'src/Evariops.Formats.SimdJson.SourceGeneration/**'
+        - 'tests/Evariops.Formats.SimdJson.*/**'
+        - 'bench/Evariops.Formats.SimdJson.*/**'
+        - 'bench/compare/**'
+        - 'samples/Evariops.Formats.SimdJson.*/**'
+        - 'docs/simdjson/**'
+        - 'tools/SimdJsonData.*'
+        - 'tools/Generate*.cs'
+        - 'tools/download-bluesky.sh'
+        - 'Directory.Build.props'
+        - 'Directory.Packages.props'
+        - 'global.json'
+        - 'nuget.config'

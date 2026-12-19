@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" />
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson.SourceGeneration\Evariops.Formats.SimdJson.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The typed models of the reference files, shared with the tests. -->
+    <Compile Include="..\..\tests\Evariops.Formats.SimdJson.Tests\Serialization\ReferenceModels.cs" Link="ReferenceModels.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="SimdJsonDataDir" Value="$(SimdJsonDataDir)" />
+  </ItemGroup>
+
+  <!-- The data files the benchmarks read, fetched and checked before every build: see tools/SimdJsonData.proj. One fetch per
+       build, whatever the projects and target frameworks that ask for it. -->
+  <Target Name="FetchSimdJsonData" BeforeTargets="Build">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\..\tools\SimdJsonData.proj" Targets="Fetch" Properties="DataDir=$(SimdJsonDataDir)" RemoveProperties="TargetFramework;RuntimeIdentifier" />
+  </Target>
+
+</Project>
