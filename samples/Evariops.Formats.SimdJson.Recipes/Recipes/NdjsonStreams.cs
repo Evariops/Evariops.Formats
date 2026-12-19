@@ -30,14 +30,17 @@ public static class NdjsonStreams
             ReadResult result = await input.ReadAsync(cancellationToken).ConfigureAwait(false);
             ReadOnlySequence<byte> buffer = result.Buffer;
 
+            // The last line, complete or not, is the only one the limit has not seen yet.
+            SequencePosition? lastLine = AfterLastNewline(buffer);
+            if ((lastLine is null ? buffer.Length : buffer.Slice(lastLine.Value).Length) > maxLineBytes)
+            {
+                throw new InvalidDataException($"A line is longer than {maxLineBytes} bytes.");
+            }
+
             // The complete lines: up to the last newline, or everything once the input has ended.
-            SequencePosition? end = result.IsCompleted ? buffer.End : AfterLastNewline(buffer);
+            SequencePosition? end = result.IsCompleted ? buffer.End : lastLine;
             if (end is null)
             {
-                if (buffer.Length > maxLineBytes)
-                {
-                    throw new InvalidDataException($"A line is longer than {maxLineBytes} bytes.");
-                }
                 input.AdvanceTo(buffer.Start, buffer.End);   // no complete line yet: wait for more
                 continue;
             }

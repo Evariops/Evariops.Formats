@@ -67,6 +67,20 @@ public class NdjsonStreamsTests
     }
 
     [Fact]
+    public async Task A_last_line_longer_than_the_limit_is_refused_too()
+    {
+        var pipe = new Pipe();
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes("{\"id\":1}\n\"" + new string('a', 10_000) + "\""), TestContext.Current.CancellationToken);
+        await pipe.Writer.CompleteAsync();
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        {
+            await foreach (Item _ in NdjsonStreams.ReadAsync<Item>(pipe.Reader, maxLineBytes: 4096, TestContext.Current.CancellationToken))
+            {
+            }
+        });
+    }
+
+    [Fact]
     public async Task An_invalid_line_stops_the_stream()
     {
         var pipe = new Pipe();
