@@ -15,9 +15,9 @@ This page shows how to get the most out of SimdJson in the situations that come 
 
 ## Keeping parsers
 
-A parser keeps its buffers at the size of the largest document it has read, about ten times that size. That is what makes it fast on the next document, and what makes a rare large document expensive to keep. `SimdJsonParser.RetainedBytes` says how much a parser holds: keep a parser only while it is below a cap of your own.
+A parser keeps its buffers at the size of the largest document it has read, about ten times that size. That is what makes it fast on the next document, and what makes a rare large document expensive to keep. `SimdJsonParser.RetainedBytes` says how much a parser holds: keep parsers only within a budget of your own.
 
-[SimdJsonParserPool](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/SimdJsonParserPool.cs) is a pool of a few parsers that any thread can rent, with such a cap:
+[SimdJsonParserPool](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/SimdJsonParserPool.cs) is a pool of a few parsers that any thread can rent, with a budget for all of them together, 128 MiB by default. A budget rather than a cap per parser keeps a few large parsers when large documents come often, and drops them when too many come at once:
 
 ```csharp
 SimdJsonParser parser = SimdJsonParserPool.Shared.Rent();
@@ -27,7 +27,7 @@ try
 }
 finally
 {
-    SimdJsonParserPool.Shared.Return(parser);   // kept if it holds at most 16 MiB, dropped otherwise
+    SimdJsonParserPool.Shared.Return(parser);   // kept if it fits in the pool's budget, dropped otherwise
 }
 ```
 

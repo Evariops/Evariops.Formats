@@ -26,6 +26,31 @@ public class SimdJsonParserPoolTests
     }
 
     [Fact]
+    public void The_budget_holds_for_all_the_parsers_together()
+    {
+        byte[] json = Data.BatchJson(100_000, out _);   // about 1 MB of buffers per parser
+        var probe = new SimdJsonParser();
+        probe.Parse(json);
+        var pool = new SimdJsonParserPool(maxRetainedBytes: 2 * probe.RetainedBytes + 1000, size: 8);
+
+        SimdJsonParser[] parsers = [pool.Rent(), pool.Rent(), pool.Rent()];
+        foreach (SimdJsonParser parser in parsers)
+        {
+            parser.Parse(json);
+        }
+        foreach (SimdJsonParser parser in parsers)
+        {
+            pool.Return(parser);
+        }
+        Assert.Equal(2 * probe.RetainedBytes, pool.RetainedBytes);   // two kept, the third over the budget
+
+        Assert.Contains(pool.Rent(), parsers);
+        Assert.Contains(pool.Rent(), parsers);
+        Assert.Equal(0, pool.RetainedBytes);
+        Assert.DoesNotContain(pool.Rent(), parsers);
+    }
+
+    [Fact]
     public void Two_rented_parsers_keep_two_documents_valid_at_once()
     {
         var pool = new SimdJsonParserPool();
