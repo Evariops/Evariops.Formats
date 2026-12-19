@@ -45,7 +45,7 @@ The source generator has its own tests, which run it through Roslyn's `CSharpGen
 
 | Check | What it catches |
 |:--|:--|
-| The tests on Windows x64, Linux x64 and Linux ARM64, with .NET 10 and .NET 11 | a difference on one system or one runtime; on ARM64, a bug in the NEON paths, which only CI runs on hardware |
+| The tests on Linux x64 and Linux ARM64, with .NET 10 and .NET 11 | a difference on one architecture or one runtime; on ARM64, a bug in the NEON paths, which only CI runs on hardware |
 | The tests with every kernel the runner supports | a kernel that disagrees with the others |
 | A Native AOT sample, published and run on Linux x64 | a trimming or AOT warning in the generated code (warnings are errors), or a value it reads or writes wrong |
 | The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package |

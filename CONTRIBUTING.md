@@ -22,7 +22,7 @@ The public API is listed in `src/Evariops.Formats.SimdJson/PublicAPI.Unshipped.t
 
 Give the pull request a [Conventional Commits](https://www.conventionalcommits.org/) title, such as `fix(parser): ...` or `perf(generator): ...`. The title files the change in the release notes and decides the next version: a feature moves the minor version, and so does a breaking change until 1.0; anything else moves the patch. The `skip-changelog` label leaves a pull request out of the notes.
 
-CI builds everything on Windows x64, Linux x64 and Linux ARM64, runs the tests there, publishes and runs the Native AOT sample, and packs the library and checks the package ([what each check catches](docs/simdjson/testing.md#what-runs-on-every-pull-request)). It does not run the benchmarks, whose figures mean nothing on a shared runner.
+CI builds everything on Linux x64 and Linux ARM64, runs the tests there, publishes and runs the Native AOT sample, and packs the library and checks the package ([what each check catches](docs/simdjson/testing.md#what-runs-on-every-pull-request)). It does not run the benchmarks, whose figures mean nothing on a shared runner.
 
 ## Releases
 
