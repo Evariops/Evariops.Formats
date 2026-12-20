@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The recipes of docs/simdjson/recipes.md: each file holds the code a page shows, and the tests that run it. CI runs
+    them with the other tests, so that the page never shows code that does not compile or does not work.
+
+    dotnet test samples/Evariops.Formats.SimdJson.Recipes -c Release
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" />
+    <!-- As the package delivers it. -->
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson.SourceGeneration\Evariops.Formats.SimdJson.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

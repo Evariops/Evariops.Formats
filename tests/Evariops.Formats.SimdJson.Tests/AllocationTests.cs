@@ -107,4 +107,98 @@ public class AllocationTests
             Assert.NotEqual(SimdJsonError.None, error);
         }
     }
+
+    /// <summary>An array of short objects of about <paramref name="size"/> bytes, newline-delimited when <paramref name="lines"/>.</summary>
+    private static byte[] Records(int size, bool lines = false)
+    {
+        var text = new System.Text.StringBuilder(lines ? "" : "[");
+        while (text.Length < size)
+        {
+            text.Append("""{"id":123456,"name":"some name here","tags":["a","b"],"score":1.5}""").Append(lines ? '\n' : ',');
+        }
+        if (!lines)
+        {
+            text[^1] = ']';
+        }
+        return System.Text.Encoding.UTF8.GetBytes(text.ToString());
+    }
+
+    [Fact]
+    public void RetainedBytes_counts_every_buffer_and_grows_with_the_largest_document()
+    {
+        var parser = new SimdJsonParser();
+        Assert.Equal(0, parser.RetainedBytes);
+
+        byte[] small = Records(4_000);
+        parser.Parse(small);
+        long afterSmall = parser.RetainedBytes;
+        Assert.Equal(parser.Structurals.Length * 4L + parser.Document.Tape.Length * 8L + parser.Document.Strings.Length, afterSmall);
+        Assert.Empty(parser.Chars);   // only streams need the structural characters
+
+        byte[] large = Records(400_000);
+        parser.Parse(large);
+        long afterLarge = parser.RetainedBytes;
+        Assert.InRange(afterLarge, 9L * large.Length, 14L * large.Length);
+
+        // A smaller document reuses the buffers: the parser keeps what the largest one needed.
+        parser.Parse(small);
+        Assert.Equal(afterLarge, parser.RetainedBytes);
+
+        // A stream adds the structural characters, one byte per input byte, sized like the structural index.
+        foreach (SimdJsonElement _ in parser.ParseMany(Records(4_000, lines: true)))
+        {
+        }
+        Assert.Equal(parser.Structurals.Length, parser.Chars.Length);
+        Assert.Equal(afterLarge + parser.Chars.Length, parser.RetainedBytes);
+    }
+
+    [Fact]
+    public void A_stream_allocates_its_characters_once_and_then_nothing()
+    {
+        byte[] lines = Records(64_000, lines: true);
+        var parser = new SimdJsonParser();
+        parser.EnsureCapacity(lines.Length);
+        Assert.Empty(parser.Chars);
+
+        foreach (SimdJsonElement document in parser.ParseMany(lines))
+        {
+            Walk(document);
+        }
+        Assert.Equal(parser.Structurals.Length, parser.Chars.Length);
+
+        // Once the characters exist, EnsureCapacity sizes them with the rest.
+        parser.EnsureCapacity(2 * lines.Length);
+        Assert.Equal(parser.Structurals.Length, parser.Chars.Length);
+
+        long allocated = long.MaxValue;
+        for (int round = 0; round < 3; round++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            foreach (SimdJsonElement document in parser.ParseMany(lines))
+            {
+                Walk(document);
+            }
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void A_stream_after_a_larger_parse_gets_characters_for_every_structural()
+    {
+        var parser = new SimdJsonParser();
+        foreach (SimdJsonElement _ in parser.ParseMany(Records(1_000, lines: true)))
+        {
+        }
+        parser.Parse(Records(100_000));   // grows the index, and the characters with it
+        Assert.Equal(parser.Structurals.Length, parser.Chars.Length);
+
+        int count = 0;
+        foreach (SimdJsonElement document in parser.ParseMany(Records(100_000, lines: true)))
+        {
+            Assert.Equal(123456, document["id"u8].GetInt64());
+            count++;
+        }
+        Assert.True(count > 1000);
+    }
 }

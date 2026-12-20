@@ -481,17 +481,18 @@ internal sealed class Emitter
         if (_genericRead)
         {
             Line();
-            Line($"private static bool SimdJsonReadGeneric<T>(ref {Reader} reader, out T value) where T : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<T>");
+            // A type parameter name of its own, which a generic type's parameters do not hide.
+            Line($"private static bool SimdJsonReadGeneric<TSimdJsonValue>(ref {Reader} reader, out TSimdJsonValue value) where TSimdJsonValue : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TSimdJsonValue>");
             _indent++;
-            Line("=> T.TryReadJson(ref reader, out value);");
+            Line("=> TSimdJsonValue.TryReadJson(ref reader, out value);");
             _indent--;
         }
         if (_genericWrite)
         {
             Line();
-            Line($"private static void SimdJsonWriteGeneric<T>(ref {Writer} writer, T value) where T : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<T>");
+            Line($"private static void SimdJsonWriteGeneric<TSimdJsonValue>(ref {Writer} writer, TSimdJsonValue value) where TSimdJsonValue : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TSimdJsonValue>");
             _indent++;
-            Line("=> T.WriteJson(ref writer, value);");
+            Line("=> TSimdJsonValue.WriteJson(ref writer, value);");
             _indent--;
         }
     }

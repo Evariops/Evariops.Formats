@@ -329,4 +329,44 @@ public class ApiTests
         Assert.DoesNotContain('\n', e.Message);
         Assert.True(e.Path!.Length < 100, e.Path);
     }
+
+    [Fact]
+    public void TryDeserialize_gives_the_exception_Deserialize_would_throw_without_throwing_it()
+    {
+        var parser = new SimdJsonParser();
+        string[] inputs = ["{\"X\":\"one\"}", "{\"X\":1,", "[1]", "{\"X\":1e999}"];
+        foreach (string input in inputs)
+        {
+            byte[] json = Encoding.UTF8.GetBytes(input);
+            SimdJsonException thrown = Assert.Throws<SimdJsonException>(() => parser.Deserialize<Point>(json));
+            SimdJsonError error = parser.TryDeserialize(json, out Point _, out SimdJsonException? given);
+            Assert.NotNull(given);
+            Assert.Equal(thrown.Error, error);
+            Assert.Equal(thrown.Error, given.Error);
+            Assert.Equal(thrown.Path, given.Path);
+            Assert.Equal(thrown.Message, given.Message);
+            Assert.Equal(error, parser.TryDeserialize(json, out Point _));
+        }
+
+        // Success: no exception, and nothing allocated for a struct.
+        byte[] valid = "{\"X\":2}"u8.ToArray();
+        for (int i = 0; i < 3; i++)
+        {
+            _ = parser.TryDeserialize(valid, out Point _, out _);
+        }
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        double sum = 0;
+        int failures = 0;
+        for (int i = 0; i < 100; i++)
+        {
+            if (parser.TryDeserialize(valid, out Point point, out SimdJsonException? none) != SimdJsonError.None || none is not null)
+            {
+                failures++;
+            }
+            sum += point.X;
+        }
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.Equal(0, failures);
+        Assert.Equal(200, sum);
+    }
 }

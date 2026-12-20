@@ -72,13 +72,16 @@ jobs:
       # A release tag is <library>/v<version>, simdjson/v1.2.3 for instance: each library has its own release cycle
       # (see .github/release-drafter/). A release builds with that version and packs that library; any other run leaves
       # the version unset and packs every library with the SDK's default, a file name and not a claim.
+      #
+      # A library's packages share its releases: simdjson/v1.2.3 packs every SimdJson package with that version, so that
+      # each depends on the others at the version it was released with.
       - name: Resolve the release
         run: |
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then
             library="${GITHUB_REF_NAME%%/v*}"
             version="${GITHUB_REF_NAME#*/v}"
             case "$library" in
-              simdjson) projects=src/Evariops.Formats.SimdJson ;;
+              simdjson) projects="src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.AspNetCore" ;;
               *)
                 echo "::error::$GITHUB_REF_NAME names no library: a release tag is <library>/v<version>"
                 exit 1
@@ -90,7 +93,7 @@ jobs:
             fi
             echo "VERSION_PROPERTY=-p:Version=$version" >> "$GITHUB_ENV"
           else
-            projects=src/Evariops.Formats.SimdJson
+            projects="src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.AspNetCore"
           fi
           echo "PACK_PROJECTS=$projects" >> "$GITHUB_ENV"
 
@@ -113,6 +116,8 @@ jobs:
         run: |
           dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
           dotnet test tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release --no-build
+          dotnet test samples/Evariops.Formats.SimdJson.Recipes -c Release --no-build
+          dotnet test tests/Evariops.Formats.SimdJson.AspNetCore.Tests -c Release --no-build
 
       # The generated code under Native AOT: the sample publishes without a trimming or AOT warning (warnings are
       # errors), then checks what it reads and writes.
@@ -129,33 +134,52 @@ jobs:
             dotnet pack "$project" -c Release --no-build -o artifacts/package ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
           done
 
-      # What a consumer gets: both targets with their documentation, the source generator, the readme, the license
-      # and the symbols. A file that stops being found fails here, and nowhere else would.
-      - name: Check the package
-        if: matrix.os == 'ubuntu-26.04' && contains(env.PACK_PROJECTS, 'src/Evariops.Formats.SimdJson')
+      # What a consumer gets: both targets with their documentation, the readme, the license and the symbols; the
+      # source generator in SimdJson's package, the dependency on SimdJson in the others. A file that stops being found
+      # fails here, and nowhere else would.
+      - name: Check the packages
+        if: matrix.os == 'ubuntu-26.04'
         run: |
           set -euo pipefail
-          packages=(artifacts/package/Evariops.Formats.SimdJson.*.nupkg)
-          if [ "${#packages[@]}" -ne 1 ] || [ ! -f "${packages[0]}" ]; then
-            echo "::error::expected one package, found: ${packages[*]}"
-            exit 1
-          fi
-          package=${packages[0]}
-          contents=$(unzip -Z1 "$package")
-          for entry in README.md LICENSE \
-            'lib/net10\.0/Evariops\.Formats\.SimdJson\.dll' 'lib/net10\.0/Evariops\.Formats\.SimdJson\.xml' \
-            'lib/net11\.0/Evariops\.Formats\.SimdJson\.dll' 'lib/net11\.0/Evariops\.Formats\.SimdJson\.xml' \
-            'analyzers/dotnet/cs/Evariops\.Formats\.SimdJson\.SourceGeneration\.dll'; do
-            if ! grep -qxE "$entry" <<< "$contents"; then
-              echo "::error::$package has no $entry"
+          # check <project> <assembly> <extra entries...>: the one package of that project, with its files.
+          check() {
+            local project=$1 assembly=$2
+            shift 2
+            if [[ " $PACK_PROJECTS " != *" $project "* ]]; then
+              return
+            fi
+            local packages=(artifacts/package/"$assembly".[0-9]*.nupkg)
+            if [ "${#packages[@]}" -ne 1 ] || [ ! -f "${packages[0]}" ]; then
+              echo "::error::expected one package of $assembly, found: ${packages[*]}"
+              exit 1
+            fi
+            local package=${packages[0]} name=${assembly//./\\.}
+            local contents
+            contents=$(unzip -Z1 "$package")
+            for entry in README.md LICENSE \
+              "lib/net10\\.0/$name\\.dll" "lib/net10\\.0/$name\\.xml" \
+              "lib/net11\\.0/$name\\.dll" "lib/net11\\.0/$name\\.xml" "$@"; do
+              if ! grep -qxE "$entry" <<< "$contents"; then
+                echo "::error::$package has no $entry"
+                exit 1
+              fi
+            done
+            if [ ! -f "${package%.nupkg}.snupkg" ]; then
+              echo "::error::$package has no symbol package"
+              exit 1
+            fi
+            echo "$package: complete"
+          }
+          check src/Evariops.Formats.SimdJson Evariops.Formats.SimdJson \
+            'analyzers/dotnet/cs/Evariops\.Formats\.SimdJson\.SourceGeneration\.dll'
+          check src/Evariops.Formats.SimdJson.AspNetCore Evariops.Formats.SimdJson.AspNetCore
+          for package in artifacts/package/Evariops.Formats.SimdJson.AspNetCore.[0-9]*.nupkg; do
+            # The whole dependency, analyzers included: the application gets SimdJson's source generator through it.
+            if [ -f "$package" ] && ! unzip -p "$package" '*.nuspec' | grep 'dependency id="Evariops\.Formats\.SimdJson"' | grep -qv 'exclude='; then
+              echo "::error::$package does not depend on the whole of Evariops.Formats.SimdJson, its source generator included"
               exit 1
             fi
           done
-          if [ ! -f "${package%.nupkg}.snupkg" ]; then
-            echo "::error::$package has no symbol package"
-            exit 1
-          fi
-          echo "$package: complete"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.os == 'ubuntu-26.04'

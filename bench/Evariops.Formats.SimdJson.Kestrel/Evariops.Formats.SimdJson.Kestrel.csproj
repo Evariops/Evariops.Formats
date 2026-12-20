@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    SimdJson against System.Text.Json behind a real Kestrel: the same minimal API reads a request body, or writes a
+    response, with one or the other. See docs/simdjson/performance.md#behind-kestrel.
+
+    Program.cs says how to run it. The run needs wrk (https://github.com/wg/wrk) and taskset on the PATH.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The package that applications use, and SimdJson's generator as they get it through the package. -->
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson.AspNetCore\Evariops.Formats.SimdJson.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\Evariops.Formats.SimdJson.SourceGeneration\Evariops.Formats.SimdJson.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

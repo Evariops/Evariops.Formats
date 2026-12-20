@@ -52,7 +52,9 @@ Stage 2 is a state machine written with `goto`, which keeps it iterative: no rec
 
 It needs no stack either. While a container is open, its opening word on the tape holds the position of the container around it; when the container closes, that word gets its final content, the position of the end and the number of items. Property names have a type of their own, `k`, distinct from string values, so every word says what it is, and the forward reader needs no stack either.
 
-The parser owns three buffers and reuses them from one parse to the next: the structural positions, one `uint` per input byte; the tape, sized after stage 1 to `min(length + 3, 2 × structurals + 2)` words; and the strings, one byte per input byte. Once they have grown to the largest document, parsing allocates nothing.
+The parser owns three buffers and reuses them from one parse to the next: the structural positions, one `uint` per input byte; the tape, sized after stage 1 to `min(length + 3, 2 × structurals + 2)` words; and the strings, one byte per input byte. `ParseMany` adds a fourth, the structural characters, one byte per input byte, which it allocates the first time it runs. Once they have grown to the largest document, parsing allocates nothing.
+
+All told, a parser holds about 10 bytes per byte of the largest document it has read, for JSON of short objects, and 13 at most, when every byte is a structural: 4 for the positions, 1 for the strings, and 8 per word of tape. `SimdJsonParser.RetainedBytes` gives the exact figure.
 
 ## Strings
 

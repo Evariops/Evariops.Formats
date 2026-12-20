@@ -41,6 +41,12 @@ foreach (Address? address in parser.DeserializeMany<Address>("{\"city\":\"a\",\"
 }
 Check("stream", total == 3, total.ToString());
 
+// A generic type: its members of type T read and write with the code of the type argument, init members included.
+Page<Address> page = parser.Deserialize<Page<Address>>("""{"items":[{"city":"a"},{"city":"b","zip":2}],"next":"n"}"""u8)!;
+Check("generic read", page.Items.Count == 2 && page.Items[1].Zip == 2 && page.Next == "n", page.Items.Count.ToString());
+string pageJson = SimdJsonSerializer.SerializeToString(page);
+Check("generic write", pageJson == """{"items":[{"city":"a","zip":null},{"city":"b","zip":2}],"next":"n"}""", pageJson);
+
 Console.WriteLine(failures == 0 ? "OK" : $"{failures} failure(s)");
 return failures == 0 ? 0 : 1;
 
@@ -87,4 +93,13 @@ internal sealed partial class Address
     public required string City { get; init; }
 
     public int? Zip { get; set; }
+}
+
+[SimdJsonSerializable(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+internal sealed partial class Page<T>
+    where T : ISimdJsonSerializable<T>
+{
+    public required List<T> Items { get; init; }
+
+    public string? Next { get; init; }
 }

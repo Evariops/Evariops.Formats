@@ -97,6 +97,28 @@ An element reads the parser's buffers, and **the next parse overwrites them**, s
 - a `ReadOnlySpan<byte>` you get from the parser, a string or a property name, points into its buffers: copy it to keep it past the next parse;
 - a parser is not thread-safe: use one per thread.
 
+### How much memory a parser keeps
+
+A parser keeps its buffers at the size of the largest document it has read: about 10 bytes per byte of that document for JSON of short objects, 13 at most, and one byte more per input byte once it has run `ParseMany`. `RetainedBytes` gives the exact figure.
+
+A parser that reads one large document then many small ones keeps the large one's buffers. If you keep parsers in a pool or a thread-static field, compare `RetainedBytes` with your own cap after each use and drop a parser above it: the next one starts small.
+
+```csharp
+SimdJsonParser parser = t_parser ?? new SimdJsonParser();
+t_parser = null;                        // taken out while in use, so that a nested call gets its own
+try
+{
+    // ... parse, read ...
+}
+finally
+{
+    if (parser.RetainedBytes <= 4 << 20)
+    {
+        t_parser = parser;              // kept for the next call on this thread
+    }
+}
+```
+
 ### What the parser accepts
 
 SimdJson reads strict JSON (RFC 8259): no comments, no trailing commas. It validates all of the UTF-8, and skips a leading byte order mark. A lone surrogate such as `\uD800` is refused (`InvalidEscape`).
@@ -151,6 +173,8 @@ string text = SimdJsonSerializer.SerializeToString(tweet);
 Tweet? back = SimdJsonSerializer.Deserialize<Tweet>(utf8Json);
 ```
 
+They keep their parser only while it holds at most 2 MiB, which documents up to about 200 KB need, so that a thread does not hold the buffers of a rare large document forever. Above that size, each call builds a new parser, ten times the size of the input: for large documents read often, such as pages of results, keep a parser of your own for the whole job.
+
 `Deserialize<T>` requires `T : ISimdJsonSerializable<T>`, so a type without generated code is a compile error rather than an exception at run time.
 
 ### What it supports
@@ -160,14 +184,27 @@ The rules and attributes are System.Text.Json's, so one set of annotations serve
 | | Supported |
 |:--|:--|
 | Scalars | `bool`, every integer type, `float`, `double`, `decimal`, `char`, `string`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid`, `Uri`, `byte[]` as Base64, enums, and `Nullable<T>` of these |
-| Objects | classes, structs and records marked `[SimdJsonSerializable]`, nested or recursive, and any type that implements `ISimdJsonSerializable<T>` by hand |
+| Objects | classes, structs and records marked `[SimdJsonSerializable]`, nested or recursive, generic or not, and any type that implements `ISimdJsonSerializable<T>` by hand |
 | Collections | arrays, jagged ones included; `List<T>` and the interfaces it implements (`IList<T>`, `IEnumerable<T>`, `IReadOnlyList<T>`...); `Dictionary<string, T>` and its interfaces |
 | Members | public properties, written if they have a public getter and read if they have a setter or an `init` accessor; fields and non-public members marked `[JsonInclude]`; members of base types, after the type's own, in System.Text.Json's order |
 | Construction | the public parameterless constructor, or else the only public one, or the one marked `[JsonConstructor]`, whose parameters match members by name, ignoring case, and take their default value when the JSON lacks them; `init` and `required` members |
 | Attributes | `[JsonPropertyName]`, `[JsonIgnore]` and its conditions, `[JsonInclude]`, `[JsonRequired]`, `[JsonPropertyOrder]`, `[JsonConstructor]`, `[JsonUnmappedMemberHandling(Disallow)]`, enums as names with `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` and `[JsonStringEnumMemberName]` |
 | Naming | camelCase, snake_case and kebab-case, with System.Text.Json's algorithms, set on the type or for a whole assembly (`[assembly: SimdJsonSerializable(...)]`) |
 
-Anything else is a build error that names the member and the reason, never a silent difference: custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, dictionary keys other than strings, and generic types (`SIMDJSON001` to `SIMDJSON006`). A type with such an error still gets generated code, which throws, so that the code using it compiles and the build reports that one error. `SIMDJSON007` reports a failure of the generator itself on one type, without losing the others.
+A generic type reads and writes the members of its type parameters with the code of the type arguments, so each parameter used by a member needs the constraint that says it has such code:
+
+```csharp
+[SimdJsonSerializable(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+public sealed partial class Page<T> where T : ISimdJsonSerializable<T>
+{
+    public List<T>? Items { get; set; }
+    public string? Next { get; set; }
+}
+
+Page<Tweet>? page = parser.Deserialize<Page<Tweet>>(utf8Json);
+```
+
+Anything else is a build error that names the member and the reason, never a silent difference: custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, dictionary keys other than strings, type parameters without that constraint, and types nested in a generic type (`SIMDJSON001` to `SIMDJSON006`). Polymorphism takes a few lines by hand: [the recipes](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md#polymorphic-types) show how. A type with such an error still gets generated code, which throws, so that the code using it compiles and the build reports that one error. `SIMDJSON007` reports a failure of the generator itself on one type, without losing the others.
 
 ### How values convert
 
@@ -215,7 +252,7 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 
 | Type | What it does |
 |:--|:--|
-| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `TryDeserialize<T>`, `DeserializeArray<T>`, `DeserializeList<T>`, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
+| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `RetainedBytes`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `TryDeserialize<T>`, `DeserializeArray<T>`, `DeserializeList<T>`, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
 | `SimdJsonElement` | A value of the document: `ValueKind`, `NumberType`, `GetInt64` and the other getters with their `TryGet` forms, `GetUtf8String`, `TryCopyString`, `ValueEquals`, indexers by position and by name, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo`, `ToJsonString`. |
 | `SimdJsonProperty` | A property: `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |
@@ -245,6 +282,7 @@ There is no `Stream` or `async` API: the SIMD passes need the whole document, so
 
 | Where | What you find |
 |:--|:--|
+| [Recipes](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md) | which entry point for which job, keeping parsers, request bodies and streams, responses, errors, polymorphism |
 | [How it works](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/architecture.md) | the two passes over the input, the tape, numbers and strings, the generated code, and why it is memory-safe |
 | [Performance](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md) | every benchmark, against simdjson, System.Text.Json, ClickHouse and DataFusion, and how to run them |
 | [How it is tested](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/testing.md) | what the tests compare SimdJson with, what CI runs, and the data they read |

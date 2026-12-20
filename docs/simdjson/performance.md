@@ -16,6 +16,7 @@ Two rules hold for every comparison on this page. Both sides do the same work on
 | C++ | GCC 16.2, `-O3` |
 | Rust | 1.100.1 |
 | Databases | ClickHouse 26.11.20.21, DataFusion 56.0.0 |
+| HTTP | Kestrel of ASP.NET Core 11.0.1, loaded by wrk 4.2.0 |
 
 On one core, the process is pinned to one logical processor whose SMT sibling is idle. A run is the best of 15 rounds of 100 ms, after 400 ms of warm-up, and each file is measured in processes of its own: the JIT shapes its code on the first documents it sees, and a file measured after another can come out up to 25 % apart. Runs differ by 2 to 5 % from one to the next; the comparisons with simdjson take the median of 3 processes per file and side.
 
@@ -98,6 +99,30 @@ Against System.Text.Json's source generator (`JsonSerializerContext`): the same 
 | 30,000 points | 6.93 ms | 3.04 ms | 2.3× |
 
 Reading allocates the objects it returns, and less than System.Text.Json does. Writing into a reused buffer allocates nothing, on both sides. System.Text.Json writes here with relaxed escaping, the closest to SimdJson's; its default escaping is slower still.
+
+## Behind Kestrel
+
+The figures above time the library alone. An API also pays for Kestrel, routing and its own code, so the question for an application is what is left of the gain behind a real server. `bench/Evariops.Formats.SimdJson.Kestrel` answers it: one minimal API, the same model, each library on its idiomatic path. System.Text.Json reads a `[FromBody]` parameter and writes `TypedResults.Ok` with its source generator; SimdJson reads a `SimdJsonBody<T>` parameter and writes `SimdJsonResults.Json`, from [Evariops.Formats.SimdJson.AspNetCore](../../src/Evariops.Formats.SimdJson.AspNetCore/README.md). A read answers `{"count":N}`, the same bytes for both.
+
+Each measure starts its own server, pinned to 4 cores whose SMT siblings stay idle, and loads it with wrk, 8 threads and 64 connections, from 8 cores of the other CCD. After a warm-up of 5 seconds, it takes the best of three runs of 10 seconds. The CPU time and the allocations are the server's, per request, Kestrel's included. The bodies are arrays of objects of about 90 bytes.
+
+| Operation | Body | System.Text.Json | SimdJson | Gain | CPU per request | Allocated per request | Peak memory |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| read | 200 B | 271,082 req/s | 299,862 req/s | +11 % | 9.5 → 8.6 µs | 1.9 → 1.1 KB | 121 → 120 MB |
+| read | 2 KB | 173,307 req/s | 237,519 req/s | +37 % | 17.0 → 11.6 µs | 7.6 → 6.1 KB | 130 → 121 MB |
+| read | 200 KB | 4,455 req/s | 9,126 req/s | +105 % | 874 → 402 µs | 656 → 570 KB | 159 → 192 MB |
+| read | 2 MB | 225 req/s | 364 req/s | +62 % | 16.5 → 10.1 ms | 6.6 → 6.0 MB | 2,583 → 2,885 MB |
+| write | 200 B | 301,533 req/s | 321,923 req/s | +7 % | 8.5 → 7.8 µs | 768 → 144 B | 121 → 126 MB |
+| write | 2 KB | 217,198 req/s | 278,191 req/s | +28 % | 13.0 → 9.5 µs | 768 → 144 B | 122 → 126 MB |
+| write | 200 KB | 8,195 req/s | 15,369 req/s | +88 % | 463 → 239 µs | 39.3 → 2.5 KB | 154 → 144 MB |
+| write | 2 MB | 751 req/s | 1,490 req/s | +98 % | 5.03 → 2.57 ms | 588 → 39 KB | 176 → 313 MB |
+
+What the table says:
+
+- **Even small bodies gain**, because the server's other costs are small too: at 200 bytes, JSON is a good part of the 9 µs a request costs. The writes of 200 bytes vary most from one session to the next: +7 % here, +12 % in an earlier session.
+- **From 200 KB on, a request costs about half the CPU time**, and the server answers about twice as many.
+- **Allocations are the objects read, and little else.** Reading allocates less than System.Text.Json; writing allocates almost nothing, where System.Text.Json allocates what it uses to stream its output.
+- **SimdJson holds more memory for large bodies.** A read keeps the whole body and its parser buffers, about ten times its size, while it parses; the pool keeps a few such parsers for the next requests. A write of a single value fills the response's memory whole before sending it: at 2 MB with 64 connections, the peak is 313 MB against 176 MB. `SimdJsonResults.Array` sends a sequence as it writes, every 64 KB, for large responses.
 
 ## Newline-delimited JSON
 
@@ -285,6 +310,14 @@ $B --filter "*DeserializeBenchmarks*" "*SerializeBenchmarks*"
 ```
 
 The quick modes take a list of files (`$B walk twitter canada`). Measure one file per process, as above. They pin themselves to logical processor 4, or the one `SIMDJSON_BENCH_CORE` names: pick one whose SMT sibling is idle. They also raise their priority where the system allows it, which on Linux takes privileges; without them, they say so and go on.
+
+Behind Kestrel, which needs [wrk](https://github.com/wg/wrk) and `taskset`:
+
+```sh
+K="dotnet run -c Release --project bench/Evariops.Formats.SimdJson.Kestrel -- run"
+$K                                              # every size, read and write
+$K --sizes 2000 --server-cpus 0-3 --client-cpus 8-15 --connections 64 --duration 10
+```
 
 The two loads:
 

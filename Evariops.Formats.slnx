@@ -1,12 +1,15 @@
 <Solution>
   <Folder Name="/samples/">
     <Project Path="samples/Evariops.Formats.SimdJson.AotSample/Evariops.Formats.SimdJson.AotSample.csproj" />
+    <Project Path="samples/Evariops.Formats.SimdJson.Recipes/Evariops.Formats.SimdJson.Recipes.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/Evariops.Formats.SimdJson.AspNetCore/Evariops.Formats.SimdJson.AspNetCore.csproj" />
     <Project Path="src/Evariops.Formats.SimdJson.SourceGeneration/Evariops.Formats.SimdJson.SourceGeneration.csproj" />
     <Project Path="src/Evariops.Formats.SimdJson/Evariops.Formats.SimdJson.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Evariops.Formats.SimdJson.AspNetCore.Tests/Evariops.Formats.SimdJson.AspNetCore.Tests.csproj" />
     <Project Path="tests/Evariops.Formats.SimdJson.SourceGeneration.Tests/Evariops.Formats.SimdJson.SourceGeneration.Tests.csproj" />
     <Project Path="tests/Evariops.Formats.SimdJson.Tests/Evariops.Formats.SimdJson.Tests.csproj" />
   </Folder>
@@ -14,5 +17,6 @@
     <Project Path="bench/Evariops.Formats.SimdJson.Benchmarks/Evariops.Formats.SimdJson.Benchmarks.csproj" />
     <Project Path="bench/Evariops.Formats.SimdJson.CompressedNdjson/Evariops.Formats.SimdJson.CompressedNdjson.csproj" />
     <Project Path="bench/Evariops.Formats.SimdJson.JsonBench/Evariops.Formats.SimdJson.JsonBench.csproj" />
+    <Project Path="bench/Evariops.Formats.SimdJson.Kestrel/Evariops.Formats.SimdJson.Kestrel.csproj" />
   </Folder>
 </Solution>

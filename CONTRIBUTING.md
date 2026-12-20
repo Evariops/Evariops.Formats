@@ -8,6 +8,8 @@ You need the .NET 11 SDK (see `global.json`) and the .NET 10 runtime, since the 
 dotnet build Evariops.Formats.slnx -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
+dotnet test --project samples/Evariops.Formats.SimdJson.Recipes -c Release
+dotnet test --project tests/Evariops.Formats.SimdJson.AspNetCore.Tests -c Release
 ```
 
 The tests read public data that is not in the repository: JSONTestSuite and simdjson's reference files. Their build downloads it the first time, each set at a fixed commit, into `artifacts/data`, which git ignores; after that, it only checks the files against their SHA-256. [docs/simdjson/testing.md](docs/simdjson/testing.md#the-data) says more, and what the benchmarks read.
@@ -28,6 +30,8 @@ CI builds everything on Linux x64 and Linux ARM64, runs the tests there, publish
 
 Each library has its own releases, with its own version and tags: `simdjson/v0.1.0` for the first release of Evariops.Formats.SimdJson, for instance. A library's first release is 0.1.0.
 
+A library's packages share its releases: `simdjson/v0.2.0` publishes Evariops.Formats.SimdJson and Evariops.Formats.SimdJson.AspNetCore, both at 0.2.0: the ASP.NET Core package depends on SimdJson at that version.
+
 Each merged pull request updates the draft release of every library whose files it changes. Publishing a draft creates its tag and runs every check again on it. Once they all pass, the package goes to nuget.org, through Trusted Publishing: the repository stores no key. A new library gets its own file in `.github/release-drafter/`, an entry in the matrix of `.github/workflows/release-drafter.yml`, and its tag in the release step of `.github/workflows/ci.yml`.
 
 ## Repository layout
@@ -36,11 +40,14 @@ Each merged pull request updates the draft release of every library whose files 
 |:--|:--|
 | `src/Evariops.Formats.SimdJson` | the library, with its README |
 | `src/Evariops.Formats.SimdJson.SourceGeneration` | the source generator of typed reads and writes, shipped in the library's package |
-| `tests/` | the library's tests (against System.Text.Json, on every kernel) and the generator's |
+| `src/Evariops.Formats.SimdJson.AspNetCore` | ASP.NET Core with SimdJson, a package of its own, with its README |
+| `tests/` | the library's tests (against System.Text.Json, on every kernel), the generator's and ASP.NET Core's |
 | `samples/Evariops.Formats.SimdJson.AotSample` | typed reads and writes under Native AOT |
+| `samples/Evariops.Formats.SimdJson.Recipes` | the code of [docs/simdjson/recipes.md](docs/simdjson/recipes.md), with the tests that run it |
 | `bench/Evariops.Formats.SimdJson.Benchmarks` | Stopwatch modes and BenchmarkDotNet: parsing, typed reads and writes |
 | `bench/Evariops.Formats.SimdJson.JsonBench` | JSONBench's billion documents: validating them all, and its five queries |
 | `bench/Evariops.Formats.SimdJson.CompressedNdjson` | D. Lemire's compressed-NDJSON demo, in C# |
+| `bench/Evariops.Formats.SimdJson.Kestrel` | request and response bodies behind Kestrel, against System.Text.Json, loaded with wrk |
 | `bench/compare` | the other side of each comparison: a harness for simdjson, a DOM build of D. Lemire's demo, ClickHouse and DataFusion on JSONBench's files |
 | `docs/simdjson` | how SimdJson works, its performance, its tests |
 | `tools/` | the list of the test data and what downloads it, the download of JSONBench's files, and the generators of the number tables |
