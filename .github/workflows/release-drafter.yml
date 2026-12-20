@@ -16,7 +16,7 @@ on:
         description: 'The library whose draft to update'
         required: true
         type: choice
-        options: [simdjson, simdjson-aspnetcore]
+        options: [simdjson]
       version:
         description: 'Explicit version for the draft (e.g. 0.2.0); empty resolves it from the merged pull requests'
         required: false
@@ -35,7 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         # One entry per library: the name of its configuration in .github/release-drafter/ and of its tags.
-        library: [simdjson, simdjson-aspnetcore]
+        library: [simdjson]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:

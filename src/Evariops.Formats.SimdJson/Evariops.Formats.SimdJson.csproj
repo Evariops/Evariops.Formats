@@ -11,14 +11,6 @@
     <PackageTags>json;simd;simdjson;parser;serializer;source-generator;avx512;avx2;neon;span;zero-allocation</PackageTags>
   </PropertyGroup>
 
-  <!--
-    The release of a library built on SimdJson passes the version of the SimdJson release it goes out with
-    (-p:SimdJsonVersion): the dependency of its package names it, whatever version the release itself has.
-  -->
-  <PropertyGroup Condition="'$(SimdJsonVersion)' != ''">
-    <PackageVersion>$(SimdJsonVersion)</PackageVersion>
-  </PropertyGroup>
-
   <ItemGroup>
     <!-- Its own readme on the package page: the repository's covers every package. -->
     <None Include="README.md" Pack="true" PackagePath="/" />

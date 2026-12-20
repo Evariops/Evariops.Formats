@@ -30,7 +30,7 @@ CI builds everything on Linux x64 and Linux ARM64, runs the tests there, publish
 
 Each library has its own releases, with its own version and tags: `simdjson/v0.1.0` for the first release of Evariops.Formats.SimdJson, for instance. A library's first release is 0.1.0.
 
-Evariops.Formats.SimdJson.AspNetCore (tags `simdjson-aspnetcore/v...`) goes out with the latest release of SimdJson, which its package depends on, and its release fails if SimdJson's code has changed since. When both have changes, publish SimdJson's draft first, then the other one: the two go out together.
+A library's packages share its releases: `simdjson/v0.2.0` publishes Evariops.Formats.SimdJson and Evariops.Formats.SimdJson.AspNetCore, both at 0.2.0: the ASP.NET Core package depends on SimdJson at that version.
 
 Each merged pull request updates the draft release of every library whose files it changes. Publishing a draft creates its tag and runs every check again on it. Once they all pass, the package goes to nuget.org, through Trusted Publishing: the repository stores no key. A new library gets its own file in `.github/release-drafter/`, an entry in the matrix of `.github/workflows/release-drafter.yml`, and its tag in the release step of `.github/workflows/ci.yml`.
 

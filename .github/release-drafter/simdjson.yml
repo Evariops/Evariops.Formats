@@ -1,6 +1,7 @@
-# Release Drafter configuration of Evariops.Formats.SimdJson: the library and its source generator, released together
-# in one package. Its releases are named "Evariops.Formats.SimdJson <version>" and tagged simdjson/v<version>; the
-# rest comes from common.yml.
+# Release Drafter configuration of SimdJson: every package of the family released together, with one version.
+# Evariops.Formats.SimdJson (the library and its source generator, in one package) and Evariops.Formats.SimdJson.AspNetCore.
+# Its releases are named "Evariops.Formats.SimdJson <version>" and tagged simdjson/v<version>; the rest comes from
+# common.yml.
 
 _extends:
   from: common.yml
@@ -19,8 +20,8 @@ categories:
       paths:
         - 'src/Evariops.Formats.SimdJson/**'
         - 'src/Evariops.Formats.SimdJson.SourceGeneration/**'
-        - 'tests/Evariops.Formats.SimdJson.Tests/**'
-        - 'tests/Evariops.Formats.SimdJson.SourceGeneration.Tests/**'
+        - 'src/Evariops.Formats.SimdJson.AspNetCore/**'
+        - 'tests/Evariops.Formats.SimdJson.*/**'
         - 'bench/Evariops.Formats.SimdJson.*/**'
         - 'bench/compare/**'
         - 'samples/Evariops.Formats.SimdJson.*/**'

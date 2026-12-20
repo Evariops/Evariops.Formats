@@ -17,10 +17,8 @@
   </ItemGroup>
 
   <!--
-    SimdJson, which comes with this package: the dependency brings its source generator to the application
-    (PrivateAssets none), which would otherwise not get it through this package. A release passes the version of the
-    SimdJson release it goes out with (-p:SimdJsonVersion=0.2.0), which SimdJson's project then takes as its package
-    version, and the dependency names.
+    SimdJson, which comes with this package, at the same version: the two are released together. The dependency brings
+    its source generator to the application (PrivateAssets none), which would otherwise not get it through this package.
   -->
   <ItemGroup>
     <ProjectReference Include="..\Evariops.Formats.SimdJson\Evariops.Formats.SimdJson.csproj" PrivateAssets="none" />

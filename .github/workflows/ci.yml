@@ -73,31 +73,15 @@ jobs:
       # (see .github/release-drafter/). A release builds with that version and packs that library; any other run leaves
       # the version unset and packs every library with the SDK's default, a file name and not a claim.
       #
-      # A library built on SimdJson goes out with the latest release of SimdJson, which its package then depends on
-      # (-p:SimdJsonVersion). SimdJson's code must be the same as in that release: a change to SimdJson is released
-      # first, or with the library, publishing SimdJson's draft first.
+      # A library's packages share its releases: simdjson/v1.2.3 packs every SimdJson package with that version, so that
+      # each depends on the others at the version it was released with.
       - name: Resolve the release
         run: |
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then
             library="${GITHUB_REF_NAME%%/v*}"
             version="${GITHUB_REF_NAME#*/v}"
             case "$library" in
-              simdjson) projects=src/Evariops.Formats.SimdJson ;;
-              simdjson-aspnetcore)
-                projects=src/Evariops.Formats.SimdJson.AspNetCore
-                simdjson=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/tags/simdjson/v*' \
-                  | sed -E 's#.*refs/tags/simdjson/v##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
-                if [[ -z "$simdjson" ]]; then
-                  echo "::error::Evariops.Formats.SimdJson has no release for $library to go out with"
-                  exit 1
-                fi
-                git fetch --quiet --depth=1 origin "refs/tags/simdjson/v$simdjson:refs/tags/simdjson/v$simdjson"
-                if ! git diff --quiet "simdjson/v$simdjson" HEAD -- src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.SourceGeneration; then
-                  echo "::error::Evariops.Formats.SimdJson changed since simdjson/v$simdjson: release it first, or with $library (publish its draft first)"
-                  exit 1
-                fi
-                echo "PACK_PROPERTIES=-p:SimdJsonVersion=$simdjson" >> "$GITHUB_ENV"
-                ;;
+              simdjson) projects="src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.AspNetCore" ;;
               *)
                 echo "::error::$GITHUB_REF_NAME names no library: a release tag is <library>/v<version>"
                 exit 1
@@ -147,7 +131,7 @@ jobs:
         if: matrix.os == 'ubuntu-26.04'
         run: |
           for project in $PACK_PROJECTS; do
-            dotnet pack "$project" -c Release --no-build -o artifacts/package ${VERSION_PROPERTY:+"$VERSION_PROPERTY"} ${PACK_PROPERTIES:+"$PACK_PROPERTIES"}
+            dotnet pack "$project" -c Release --no-build -o artifacts/package ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
           done
 
       # What a consumer gets: both targets with their documentation, the readme, the license and the symbols; the
