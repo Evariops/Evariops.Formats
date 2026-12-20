@@ -27,6 +27,7 @@ On an AMD Ryzen 9 7950X:
 | simdjson 5.0.1, the C++ library it comes from, parsing on one core | 12 to 44 % faster on numbers, level to 23 % slower on text |
 | System.Text.Json, parsing and reading every value on one core | 1.5 to 5.9 times as fast as `JsonDocument`, 1.1 to 5.6 times as fast as `Utf8JsonReader` |
 | System.Text.Json's source generator, typed reads and writes | 2.3 to 4.9 times as fast to read, 1.9 to 2.4 times to write |
+| System.Text.Json behind Kestrel, a minimal API on 4 cores | 7 to 37 % more requests per second for bodies of 200 bytes to 2 KB, 62 to 105 % more from 200 KB |
 | ClickHouse and serde_json, decompressing and validating JSONBench's billion documents on 32 threads | 29.9 s, where ClickHouse takes 51.5 s and serde_json 36.9 s |
 | ClickHouse and DataFusion, answering JSONBench's five queries from its files | 31 to 47 s for the billion documents, where ClickHouse takes 55 to 63 s and DataFusion 69 to 94 s |
 

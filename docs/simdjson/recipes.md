@@ -35,6 +35,8 @@ A document is valid until its parser parses again. To keep two documents at once
 
 ## Reading a body
 
+With ASP.NET Core, [Evariops.Formats.SimdJson.AspNetCore](../../src/Evariops.Formats.SimdJson.AspNetCore/README.md) does all of what follows for you, in minimal APIs and MVC. The recipes show how, for other hosts or to adapt them.
+
 SimdJson finds the structure of a document with SIMD instructions over all of it, so it needs the whole document in memory. With an ASP.NET Core request or any `Stream`, wait for the whole body first, then parse it in one go. [JsonBodies.ReadAsync](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/JsonBodies.cs) does it over a `PipeReader`:
 
 ```csharp

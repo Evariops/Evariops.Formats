@@ -2,7 +2,7 @@
 
 ASP.NET Core with [Evariops.Formats.SimdJson](https://github.com/Evariops/Evariops.Formats/blob/main/src/Evariops.Formats.SimdJson/README.md): request bodies read and responses written by SimdJson, in minimal APIs and MVC controllers, for the types that have its generated code. System.Text.Json keeps everything else, `ProblemDetails` included.
 
-Behind Kestrel, on 4 cores of an AMD Ryzen 9 7950X, an endpoint serves 11 to 36 % more requests than with System.Text.Json's source generator for bodies of 200 bytes to 2 KB, and about twice as many from 200 KB on ([the figures](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md#behind-kestrel)).
+Behind Kestrel, on 4 cores of an AMD Ryzen 9 7950X, an endpoint serves more requests than with System.Text.Json's source generator: 11 to 37 % more for request bodies of 200 bytes to 2 KB, 7 to 28 % for responses of that size, and 62 to 105 % more from 200 KB on, where a request costs about half the CPU time ([the figures](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md#behind-kestrel)).
 
 ## Requirements
 
