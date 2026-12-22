@@ -292,6 +292,15 @@ public ref struct SimdJsonWriter
         {
             Grow(32);
         }
+        if (_buffer.Length - _position >= ValueFormatter.Room)
+        {
+            int length = ValueFormatter.TryWrite(value, _buffer.Slice(_position));
+            if (length != 0)
+            {
+                _position += length;
+                return;
+            }
+        }
         Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
         _position += written;
     }
@@ -321,7 +330,34 @@ public ref struct SimdJsonWriter
         {
             Grow(value.Length + 2);
         }
-        WriteByte((byte)'"');
+        if (!_escapeHtml)
+        {
+            int written = JsonStringWriter.TryWriteAscii(value, _buffer.Slice(_position));
+            if (written != 0)
+            {
+                _position += written;
+                return;
+            }
+        }
+        WriteMixedString(value);
+    }
+
+    /// <summary>A string with escapes or text beyond ASCII, or one so large that the output gets it in parts.</summary>
+    private void WriteMixedString(scoped ReadOnlySpan<char> value)
+    {
+        if (!_escapeHtml && value.Length >= 8)
+        {
+            value = value.Slice(JsonStringWriter.WritePrefix(value, _buffer.Slice(_position), out int written));
+            _position += written;
+            if (written == 0)
+            {
+                WriteByte((byte)'"');
+            }
+        }
+        else
+        {
+            WriteByte((byte)'"');
+        }
         while (!value.IsEmpty)
         {
             int special = _escapeHtml ? value.IndexOfAny(Escaping.Utf16Html) : value.IndexOfAny(Escaping.Utf16);
@@ -369,6 +405,13 @@ public ref struct SimdJsonWriter
     {
         Span<byte> span = Reserve(35);
         span[0] = (byte)'"';
+        if (value.Kind != DateTimeKind.Local && span.Length > ValueFormatter.Room)
+        {
+            int length = ValueFormatter.Write(value, span.Slice(1));
+            span[1 + length] = (byte)'"';
+            _position += length + 2;
+            return;
+        }
         value.TryFormat(span.Slice(1), out int written, "O", CultureInfo.InvariantCulture);
         written = Iso8601.TrimFraction(span.Slice(1, written));
         span[1 + written] = (byte)'"';

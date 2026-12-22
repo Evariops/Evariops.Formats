@@ -4,7 +4,7 @@ A JSON parser for .NET 10 and .NET 11, built on the algorithms of [simdjson](htt
 
 - **Fast.** On one core of an AMD Ryzen 9 7950X, it parses simdjson's reference files at 2.1 to 8.3 GB/s, and reads every value 1.5 to 5.9 times as fast as System.Text.Json's `JsonDocument`. Typed reads run 2.3 to 4.9 times as fast as System.Text.Json's source generator, typed writes 1.9 to 2.4 times ([performance](#performance)).
 - **No allocation.** The parser owns its buffers and reuses them. Once they have grown to the largest document, parsing and reading allocate nothing.
-- **Memory-safe.** The library is verifiable C#: no `unsafe`, no pointers, no `Unsafe` or `MemoryMarshal`. A bug or a misuse can throw or return wrong data, but never read or write memory outside the parser's buffers.
+- **Memory-safe.** The library is verifiable C#: no `unsafe`, no pointers, no `Unsafe`, and `MemoryMarshal` once, to see a span of `char` as a span of `ushort` of the same length. A bug or a misuse can throw or return wrong data, but never read or write memory outside the parser's buffers.
 - **System.Text.Json's rules.** Typed reads and writes use the System.Text.Json attributes you already know, convert values as it does, and work under trimming and Native AOT.
 
 SimdJson is an independent C# implementation of the published algorithms. It is not affiliated with or endorsed by the simdjson project.

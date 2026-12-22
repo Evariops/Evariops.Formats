@@ -356,7 +356,7 @@ internal static partial class DoubleFormatter
     /// x * 10486 &gt;&gt; 20, exact below 10^4), then digits (x / 10 as x * 103 &gt;&gt; 10, exact below 100).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong EightDigits(uint value)
+    internal static ulong EightDigits(uint value)
     {
         uint high = value / 10_000;
         ulong halves = high | ((ulong)(value - (high * 10_000)) << 32);
@@ -368,7 +368,7 @@ internal static partial class DoubleFormatter
     }
 
     /// <summary>10^k for k in [0, 19].</summary>
-    private static ReadOnlySpan<ulong> PowersOfTen =>
+    internal static ReadOnlySpan<ulong> PowersOfTen =>
     [
         1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000,
         1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000,
@@ -377,7 +377,7 @@ internal static partial class DoubleFormatter
 
     /// <summary>The number of decimal digits of <paramref name="value"/> (not 0).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int DigitCount(ulong value)
+    internal static int DigitCount(ulong value)
     {
         // floor(log10(2) * bits) is the digit count of the smallest value of that bit length, minus one at most.
         int guess = ((64 - BitOperations.LeadingZeroCount(value)) * 1233) >> 12;
