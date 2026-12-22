@@ -39,6 +39,14 @@ The generator promises System.Text.Json's behavior or a build error, never a sil
 
 The source generator has other tests of its own, which run it through Roslyn's `CSharpGeneratorDriver`: every diagnostic it reports, generated code that compiles without a warning and without unsafe code, pipeline steps that stay cached across unrelated edits, and naming policies that match `JsonNamingPolicy`.
 
+## Behind ASP.NET Core
+
+The tests of the ASP.NET Core package talk to a real Kestrel, over HTTP, in minimal APIs and in MVC. Three of its promises get more attention, because nothing shows when they break:
+
+- **What a handler reads does not depend on the network.** Bodies of newline-delimited JSON, valid and not, are cut in two at every byte, then in pieces of several sizes: the values read, the line at fault and the status must be the same each time. The same tests run on the recipe that the package's code comes from, so that neither gets a fix without the other.
+- **A response is whole or visibly broken.** Values fail to write after a few bytes, a few kilobytes and a few megabytes: the client gets the error page alone, or a connection that breaks, never the start of the JSON followed by the error.
+- **A model has one JSON.** In MVC, the same type is read and written alone, in arrays, lists and other sequences, with property names that only SimdJson's code gives it.
+
 ## Nothing allocated
 
 `GC.GetAllocatedBytesForCurrentThread` must not move while SimdJson parses, walks or reads every reference file, nor when a parse fails. Strings of 32 MiB and more are tested too: past a certain length, their length no longer fits in the tape word and is stored beside the string.

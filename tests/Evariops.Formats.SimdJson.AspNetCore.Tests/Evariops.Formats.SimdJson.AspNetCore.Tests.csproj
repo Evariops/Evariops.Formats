@@ -16,6 +16,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The recipe and the package read lines with the same code, one over any pipe, the other for a request: NdjsonTests
+         holds both to the same results, so that neither gets a fix without the other. -->
+    <Compile Include="..\..\samples\Evariops.Formats.SimdJson.Recipes\Recipes\NdjsonStreams.cs" Link="NdjsonStreams.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

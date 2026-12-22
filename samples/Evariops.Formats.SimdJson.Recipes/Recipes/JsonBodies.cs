@@ -88,7 +88,8 @@ public static class JsonBodies
     /// <remarks>
     /// The writer writes straight into the pipe's memory: no intermediate buffer. The whole value is written before the
     /// pipe sends anything, which suits responses of up to a few megabytes; <see cref="WriteArrayAsync{T}"/> sends a
-    /// long sequence as it goes.
+    /// long sequence as it goes. A value that fails to write (a property that throws) leaves its first bytes in the pipe,
+    /// which does not take them back: write nothing else after them, and abort the connection instead.
     /// </remarks>
     public static ValueTask<FlushResult> WriteAsync<T>(PipeWriter body, T? value, CancellationToken cancellationToken = default)
         where T : ISimdJsonSerializable<T>
@@ -101,27 +102,50 @@ public static class JsonBodies
 
     /// <summary>
     /// Writes <paramref name="values"/> as a JSON array, and sends it whenever <paramref name="flushBytes"/> bytes are
-    /// waiting: the memory a response holds stays bounded, and the client starts reading before the end.
+    /// waiting, or the next value is not there yet: the memory a response holds stays bounded, and the client gets each
+    /// value when there is one.
     /// </summary>
     public static async ValueTask WriteArrayAsync<T>(PipeWriter body, IAsyncEnumerable<T?> values, int flushBytes = 64 * 1024,
         CancellationToken cancellationToken = default)
         where T : ISimdJsonSerializable<T>
     {
-        long pending = WriteRaw(body, "["u8);
+        long waiting = WriteRaw(body, "["u8);
         bool first = true;
-        await foreach (T? value in values.WithCancellation(cancellationToken).ConfigureAwait(false))
+        IAsyncEnumerator<T?> items = values.GetAsyncEnumerator(cancellationToken);
+        await using (items.ConfigureAwait(false))
         {
-            // The writer is a ref struct, which cannot live across an await: one per value.
-            pending += WriteItem(body, value, first);
-            first = false;
-            if (pending >= flushBytes)
+            while (true)
             {
-                FlushResult flushed = await body.FlushAsync(cancellationToken).ConfigureAwait(false);
-                if (flushed.IsCanceled || flushed.IsCompleted)
+                Task<bool> next = items.MoveNextAsync().AsTask();
+                if (waiting >= flushBytes || (waiting > 0 && !next.IsCompleted))
                 {
-                    return;   // the reader is gone: nothing more to send
+                    waiting = 0;
+                    bool gone = true;
+                    try
+                    {
+                        FlushResult flushed = await body.FlushAsync(cancellationToken).ConfigureAwait(false);
+                        gone = flushed.IsCanceled || flushed.IsCompleted;
+                    }
+                    finally
+                    {
+                        if (gone)
+                        {
+                            // A source at work cannot be disposed of: let it finish first.
+                            await ((Task)next).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                        }
+                    }
+                    if (gone)
+                    {
+                        return;   // the reader is gone: nothing more to send
+                    }
                 }
-                pending = 0;
+                if (!await next.ConfigureAwait(false))
+                {
+                    break;
+                }
+                // The writer is a ref struct, which cannot live across an await: one per value.
+                waiting += WriteItem(body, items.Current, first);
+                first = false;
             }
         }
         WriteRaw(body, "]"u8);

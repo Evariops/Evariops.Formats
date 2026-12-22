@@ -76,6 +76,34 @@ public class JsonBodiesTests
     }
 
     [Fact]
+    public async Task An_item_is_sent_when_the_next_one_is_not_there_yet()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async IAsyncEnumerable<Item?> Slow()
+        {
+            yield return Data.Item(1);
+            await release.Task;   // until the reader has the first item
+            yield return Data.Item(2);
+        }
+
+        var pipe = new Pipe();
+        Task writing = Task.Run(async () =>
+        {
+            await JsonBodies.WriteArrayAsync(pipe.Writer, Slow(), cancellationToken: TestContext.Current.CancellationToken);
+            await pipe.Writer.CompleteAsync();
+        }, TestContext.Current.CancellationToken);
+        ReadResult read = await pipe.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        string received = Encoding.UTF8.GetString(read.Buffer);
+        Assert.Contains("item 1", received);
+        Assert.DoesNotContain("item 2", received);
+        pipe.Reader.AdvanceTo(read.Buffer.Start, read.Buffer.End);
+        release.SetResult();
+        await writing;
+        read = await pipe.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(2, new SimdJsonParser().DeserializeArray<Item>(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(read.Buffer)))!.Length);
+    }
+
+    [Fact]
     public async Task An_empty_array_is_written_as_such()
     {
         var pipe = new Pipe();
