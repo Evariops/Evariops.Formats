@@ -1,1 +1,24 @@
 #nullable enable
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonArrayResult<T>
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonArrayResult<T>.ExecuteAsync(Microsoft.AspNetCore.Http.HttpContext! httpContext) -> System.Threading.Tasks.Task!
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonBody<T>
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonBody<T>.Value.get -> T?
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonHttpExtensions
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonMvcBuilderExtensions
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonResult<T>
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonResult<T>.ExecuteAsync(Microsoft.AspNetCore.Http.HttpContext! httpContext) -> System.Threading.Tasks.Task!
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonResult<T>.StatusCode.get -> int
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonResult<T>.Value.get -> T?
+Evariops.Formats.SimdJson.AspNetCore.SimdJsonResults
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonArrayResult<T>.PopulateMetadata(System.Reflection.MethodInfo! method, Microsoft.AspNetCore.Builder.EndpointBuilder! builder) -> void
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonBody<T>.BindAsync(Microsoft.AspNetCore.Http.HttpContext! context) -> System.Threading.Tasks.ValueTask<Evariops.Formats.SimdJson.AspNetCore.SimdJsonBody<T>?>
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonBody<T>.PopulateMetadata(System.Reflection.ParameterInfo! parameter, Microsoft.AspNetCore.Builder.EndpointBuilder! builder) -> void
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonHttpExtensions.ReadFromSimdJsonAsync<T>(this Microsoft.AspNetCore.Http.HttpRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonHttpExtensions.ReadSimdJsonLinesAsync<T>(this Microsoft.AspNetCore.Http.HttpRequest! request, int maxLineBytes = 1048576, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonHttpExtensions.WriteAsSimdJsonArrayAsync<T>(this Microsoft.AspNetCore.Http.HttpResponse! response, System.Collections.Generic.IAsyncEnumerable<T?>! values, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonHttpExtensions.WriteAsSimdJsonAsync<T>(this Microsoft.AspNetCore.Http.HttpResponse! response, T? value, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonMvcBuilderExtensions.AddSimdJsonFormatters(this Microsoft.Extensions.DependencyInjection.IMvcBuilder! builder) -> Microsoft.Extensions.DependencyInjection.IMvcBuilder!
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonResult<T>.PopulateMetadata(System.Reflection.MethodInfo! method, Microsoft.AspNetCore.Builder.EndpointBuilder! builder) -> void
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonResults.Array<T>(System.Collections.Generic.IAsyncEnumerable<T?>! values) -> Evariops.Formats.SimdJson.AspNetCore.SimdJsonArrayResult<T>!
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonResults.Array<T>(System.Collections.Generic.IEnumerable<T?>! values) -> Evariops.Formats.SimdJson.AspNetCore.SimdJsonArrayResult<T>!
+static Evariops.Formats.SimdJson.AspNetCore.SimdJsonResults.Json<T>(T? value, int statusCode = 200) -> Evariops.Formats.SimdJson.AspNetCore.SimdJsonResult<T>!
