@@ -133,7 +133,9 @@ internal static class RequestBodies
     public static bool TryGetEncoding(string? contentType, out Encoding? encoding)
     {
         encoding = null;
+        // Nearly every request stops here, without parsing the header: "application/json", with or without "; charset=utf-8".
         if (contentType is null || !contentType.Contains("charset", StringComparison.OrdinalIgnoreCase)
+            || contentType.EndsWith("; charset=utf-8", StringComparison.OrdinalIgnoreCase)
             || !MediaTypeHeaderValue.TryParse(contentType, out MediaTypeHeaderValue? parsed))
         {
             return true;
