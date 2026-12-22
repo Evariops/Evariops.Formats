@@ -22,7 +22,7 @@ dotnet add package Evariops.Formats.SimdJson
 ```csharp
 using Evariops.Formats.SimdJson;
 
-var parser = new SimdJsonParser();                 // keep it and reuse it, one per thread
+var parser = new SimdJsonParser();                 // keep it and reuse it, one operation at a time
 SimdJsonElement root = parser.Parse(utf8Json);     // a ReadOnlySpan<byte> in, the root value out
 
 long id = root["user"u8]["id"u8].GetInt64();       // UTF-8 keys: no conversion
@@ -95,17 +95,16 @@ An element reads the parser's buffers, and **the next parse overwrites them**, s
 
 - an element, an enumerator or a reader from an earlier parse throws `InvalidOperationException` instead of reading another document's values; so does one from before an `EnsureCapacity` that had to replace the buffers;
 - a `ReadOnlySpan<byte>` you get from the parser, a string or a property name, points into its buffers: copy it to keep it past the next parse;
-- a parser is not thread-safe: use one per thread.
+- a parser is not thread-safe: use one for each operation in progress, from a pool for instance.
 
 ### How much memory a parser keeps
 
 A parser keeps its buffers at the size of the largest document it has read: about 10 bytes per byte of that document for JSON of short objects, 13 at most, and one more once it has run `ParseMany`. The buffers grow by half at least, so that documents each a little larger than the last do not allocate every time: after such a sequence, a parser holds up to half more than that. `RetainedBytes` gives the exact figure.
 
-A parser that reads one large document then many small ones keeps the large one's buffers. If you keep parsers in a pool or a thread-static field, compare `RetainedBytes` with your own cap after each use and drop a parser above it: the next one starts small.
+A parser that reads one large document then many small ones keeps the large one's buffers. If you keep parsers in a pool, compare `RetainedBytes` with your own cap after each use and drop a parser above it: the next one starts small.
 
 ```csharp
-SimdJsonParser parser = t_parser ?? new SimdJsonParser();
-t_parser = null;                        // taken out while in use, so that a nested call gets its own
+SimdJsonParser parser = pool.Rent();
 try
 {
     // ... parse, read ...
@@ -114,10 +113,12 @@ finally
 {
     if (parser.RetainedBytes <= 4 << 20)
     {
-        t_parser = parser;              // kept for the next call on this thread
+        pool.Return(parser);            // kept for the next caller, on any thread
     }
 }
 ```
+
+[The recipes](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md#keeping-parsers) have such a pool, with a budget for all its parsers together. Do not keep a parser in a thread-static field: after an `await`, a method may go on with another thread.
 
 ### What the parser accepts
 
@@ -168,14 +169,14 @@ foreach (Tweet? t in parser.DeserializeMany<Tweet>(ndjson)) { }   // one per lin
 
 With `DeserializeMany<T>`, a document that does not fit the type stops the loop with an exception, but not the stream: `TryMoveNext` reports it and reads the next one. Invalid JSON ends the stream, as with `ParseMany`.
 
-For occasional calls, the static methods of `SimdJsonSerializer` keep one parser and one serializer per thread for you:
+For occasional calls, the static methods of `SimdJsonSerializer` keep parsers and serializers for you, in a pool that every thread shares:
 
 ```csharp
 string text = SimdJsonSerializer.SerializeToString(tweet);
 Tweet? back = SimdJsonSerializer.Deserialize<Tweet>(utf8Json);
 ```
 
-They keep their parser only while it holds at most 2 MiB, which documents up to about 200 KB need, so that a thread does not hold the buffers of a rare large document forever. Above that size, each call builds a new parser, ten times the size of the input: for large documents read often, such as pages of results, keep a parser of your own for the whole job.
+The parsers of documents above 16 KB may hold 64 MiB together, about ten times the size of the documents read at the same time. A call that finds no room there builds a new parser: to read documents of several megabytes often, keep parsers of your own.
 
 `Deserialize<T>` requires `T : ISimdJsonSerializable<T>`, so a type without generated code is a compile error rather than an exception at run time.
 
@@ -261,7 +262,7 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 | `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |
 | `SimdJsonDocumentStream`, `SimdJsonDocumentStream<T>` | The documents of `ParseMany` and `DeserializeMany<T>`: `MoveNext`, `TryMoveNext`, `Current`, `CurrentOffset`. |
 | `SimdJsonReader` | The forward-only reader: `Read`, `TokenType`, `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, the number and Boolean getters, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for hand-written typed reads, a `TryGet` for every supported type and `Fail`. |
-| `SimdJsonSerializer` | Writes typed values into a buffer it owns and reuses: `Serialize<T>`, into its buffer or an `IBufferWriter<byte>`, root arrays and sequences, `EnsureCapacity`, `MaxDepth` (64), `EscapeHtml`. Its static methods use one instance per thread with the default settings: `Deserialize<T>`, `TryDeserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
+| `SimdJsonSerializer` | Writes typed values into a buffer it owns and reuses: `Serialize<T>`, into its buffer or an `IBufferWriter<byte>`, root arrays and sequences, `EnsureCapacity`, `MaxDepth` (64), `EscapeHtml`. Its static methods share a pool of instances with the default settings: `Deserialize<T>`, `TryDeserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
 | `SimdJsonWriter` | A writer of minified UTF-8: `WriteStartObject`, `WritePropertyName`, `WriteString`, `WriteNumber`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`, `EscapeHtml`. |
 | `SimdJsonSerializableAttribute`, `ISimdJsonSerializable<TSelf>` | The attribute asks the generator to implement the interface, whose two static methods, `TryReadJson` and `WriteJson`, can also be written by hand. The generated implementation is explicit and adds nothing to the public surface of your type. |
 | `SimdJsonError`, `SimdJsonException` | The error codes, and the exception that carries one in `Error`, with the JSON path of the value at fault in `Path` for typed reads. |
@@ -276,7 +277,7 @@ There is no `Stream` or `async` API: the SIMD passes need the whole document, so
 - **Some speedups need recent x64 processors.** Extracting structural positions with `vpcompressb`, and decoding a block's short escapes at once, need AVX-512 VBMI2: Zen 4 and later, Ice Lake and later. Number batches need AVX2 and FMA, and AVX-512 VBMI, DQ and CD for the 512-bit version. Without them, the same work is done one item at a time.
 - **No On-Demand API.** simdjson's `ondemand::parser` reads only the values you ask for. SimdJson always parses the whole document to the tape, then reads it through elements, the forward reader or the generated code.
 - **Documents up to about 1 GiB** (`int.MaxValue / 2` bytes).
-- **One parser, and one serializer, per thread**, as with `simdjson::dom::parser`, or the static methods of `SimdJsonSerializer`.
+- **One parser, and one serializer, for each operation in progress**, as with `simdjson::dom::parser`, or the static methods of `SimdJsonSerializer`, which any thread can call.
 - **Typed reads and writes cover a subset** of System.Text.Json, described in [What it supports](#what-it-supports). Root collections need an element type with generated code: `DeserializeArray<Tweet>`, not `Deserialize<List<int>>`.
 - **`decimal` keeps its exact value through `Deserialize`**, which reads the number's text. A reader created with `SimdJsonElement.CreateReader` has no text, and reads a non-integer `decimal` from the shortest form of its `double`.
 - **Naming policies are applied at build time**, with the casing rules of the runtime that hosts the compiler: .NET Framework inside Visual Studio, .NET on the command line. System.Text.Json applies them at run time. ASCII names come out the same everywhere; a letter added to Unicode recently could be cased differently.

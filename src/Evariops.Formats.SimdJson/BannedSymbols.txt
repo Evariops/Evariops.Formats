@@ -3,6 +3,7 @@ T:System.Runtime.InteropServices.MemoryMarshal;Verifiable code only: use spans a
 T:System.Runtime.InteropServices.CollectionsMarshal;Verifiable code only
 T:System.Runtime.InteropServices.NativeMemory;No unmanaged memory
 T:System.Runtime.InteropServices.Marshal;No unmanaged memory or interop
+T:System.ThreadStaticAttribute;No state per thread: an async caller resumes on another one. Use a shared pool
 M:System.Runtime.Intrinsics.Vector64.LoadUnsafe``1(``0@);Unchecked load: use Vector64.Create(span)
 M:System.Runtime.Intrinsics.Vector64.LoadUnsafe``1(``0@,System.UIntPtr);Unchecked load: use Vector64.Create(span)
 M:System.Runtime.Intrinsics.Vector64.StoreUnsafe``1(System.Runtime.Intrinsics.Vector64{``0},``0@);Unchecked store: use CopyTo(span)

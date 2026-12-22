@@ -15,7 +15,7 @@ namespace Evariops.Formats.SimdJson;
 /// <para>
 /// The root element returned by <see cref="Parse(ReadOnlySpan{byte})"/> reads the parser's buffers, which the next parse
 /// overwrites, successful or not: elements, enumerators and readers obtained from a previous parse throw
-/// <see cref="InvalidOperationException"/>. A parser is not thread-safe: use one parser per thread.
+/// <see cref="InvalidOperationException"/>. A parser is not thread-safe: use one for each operation in progress.
 /// </para>
 /// </remarks>
 public sealed partial class SimdJsonParser
@@ -138,9 +138,9 @@ public sealed partial class SimdJsonParser
     /// after such a sequence. <see cref="EnsureCapacity"/> sizes them exactly, for the worst case.
     /// </para>
     /// <para>
-    /// A caller that keeps parsers, in a pool or a thread-static field, compares this number with its own cap and drops a
-    /// parser above it: the next parser starts small. The static methods of <see cref="SimdJsonSerializer"/> keep their
-    /// thread's parser while it holds at most 2 MiB.
+    /// A caller that keeps parsers, in a pool for instance, compares this number with its own cap and drops a
+    /// parser above it: the next parser starts small. The static methods of <see cref="SimdJsonSerializer"/> keep at most
+    /// 64 MiB of parsers for documents above 16 KB.
     /// </para>
     /// </remarks>
     public long RetainedBytes => _structurals.Length * 4L + _chars.Length + _scratch.Length + _document.Tape.Length * 8L + _document.Strings.Length;
