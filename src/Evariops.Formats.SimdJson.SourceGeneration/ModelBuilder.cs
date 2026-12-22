@@ -68,6 +68,7 @@ internal static class ModelBuilder
             fileLocal |= container.IsFileLocal;
             containers.Insert(0, Declaration(container));
         }
+        bool union = IsUnion(type);
         bool oldLanguage = compilation is CSharpCompilation { LanguageVersion: < LanguageVersion.CSharp11 };
         string? reserved = ReservedName(type);
         if (!partial)
@@ -89,6 +90,10 @@ internal static class ModelBuilder
         {
             diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, "a file-local type cannot have a part in the generated file"));
         }
+        if (union)
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, "unions, which System.Text.Json writes as the value they hold, are not supported"));
+        }
         if (oldLanguage)
         {
             diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, "the generated code needs C# 11 or later (LangVersion)"));
@@ -98,29 +103,40 @@ internal static class ModelBuilder
             diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedType, location, display, $"its member '{reserved}' has a name that the generated code uses"));
         }
 
-        // Type attributes.
+        // Type attributes. Whatever System.Text.Json has that is not listed here is refused, what a later .NET adds
+        // included: an attribute that the generator does not know must not be a silent difference.
         int namingPolicy = NamingPolicy(context.Attributes[0]) ?? AssemblyNamingPolicy(compilation);
+        if (!NamingPolicies.IsKnown(namingPolicy))
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location,
+                $"PropertyNamingPolicy = (JsonKnownNamingPolicy){namingPolicy.ToString(CultureInfo.InvariantCulture)}", display));
+        }
         bool disallowUnmapped = false;
         foreach (AttributeData attribute in type.GetAttributes())
         {
-            string? name = StjAttribute(attribute);
-            if (name == "JsonUnmappedMemberHandlingAttribute")
+            switch (StjAttribute(attribute))
             {
-                disallowUnmapped = attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is int handling && handling == 1;
-            }
-            else if (name is "JsonPolymorphicAttribute" or "JsonDerivedTypeAttribute" or "JsonConverterAttribute"
-                or "JsonNumberHandlingAttribute" or "JsonObjectCreationHandlingAttribute")
-            {
-                diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location, "[" + attribute.AttributeClass!.Name + "]", display));
+                case null:
+                case "JsonSerializableAttribute":            // for the contexts of System.Text.Json's own generator:
+                case "JsonSourceGenerationOptionsAttribute": // no effect on a model
+                    break;
+                case "JsonUnmappedMemberHandlingAttribute"
+                    when attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is int handling and (0 or 1):
+                    disallowUnmapped = handling == 1;
+                    break;
+                default:
+                    diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location, "[" + attribute.AttributeClass!.Name + "]", display));
+                    break;
             }
         }
 
         // Members, then the constructor that binds some of them. Nothing more to say about a type that cannot be created
         // or whose members cannot be described: generic, static, a ref struct, abstract or file-local (each reported above).
-        bool unsupportedType = generic || type.IsStatic || type.IsRefLikeType || (type.IsAbstract && type.TypeKind == TypeKind.Class) || fileLocal;
+        bool unsupportedType = generic || type.IsStatic || type.IsRefLikeType || (type.IsAbstract && type.TypeKind == TypeKind.Class) || fileLocal || union;
         var suppressions = new SortedSet<string>(StringComparer.Ordinal);
         var memberContext = new MemberContext(type, compilation, diagnostics, display, namingPolicy, suppressions, cancellationToken);
-        List<MemberBuilder> members = unsupportedType ? [] : CollectMembers(memberContext);
+        List<ContractMember> contract = unsupportedType ? [] : CollectMembers(memberContext);
+        List<MemberBuilder> members = [.. contract.Where(m => m.Builder is not null).Select(m => m.Builder!)];
         IMethodSymbol? constructor = unsupportedType ? null : ChooseConstructor(type, diagnostics, location, display);
         var parameters = new List<ParameterModel>();
         var parameterTypes = new List<string>();
@@ -131,22 +147,25 @@ internal static class ModelBuilder
             {
                 parameterTypes.Add(parameter.Type.ToDisplayString(FullyQualified));
                 CollectTypeSuppressions(parameter.Type, suppressions);
-                int index = members.FindIndex(m => string.Equals(m.Symbol.Name, parameter.Name, StringComparison.OrdinalIgnoreCase));
-                if (index >= 0 && SameType(members[index].Type, parameter.Type))
+                // As System.Text.Json: the members of the contract, those left out with [JsonIgnore] included, by type and
+                // by name ignoring case; one of them, no more.
+                ContractMember[] matches = [.. contract.Where(m => string.Equals(m.Symbol.Name, parameter.Name, StringComparison.OrdinalIgnoreCase)
+                    && SameType(m.Type, parameter.Type))];
+                if (matches.Length == 1)
                 {
-                    members[index].Setter = SetterKind.Constructor;
+                    // A parameter bound to a member that is left out gets its default value. (So does one bound to a member
+                    // with an error of its own, which is reported already.)
+                    int index = matches[0].Builder is MemberBuilder builder ? members.IndexOf(builder) : -1;
+                    if (index >= 0)
+                    {
+                        members[index].Setter = SetterKind.Constructor;
+                    }
                     parameters.Add(new ParameterModel(index, DefaultValue(parameter)));
+                    continue;
                 }
-                else if (index < 0 && IsIgnoredMember(type, parameter))
-                {
-                    // As System.Text.Json: a parameter bound to a member left out with [JsonIgnore] gets its default value.
-                    parameters.Add(new ParameterModel(-1, DefaultValue(parameter)));
-                }
-                else
-                {
-                    diagnostics.Add(Diagnostics.Create(Diagnostics.NoConstructor, LocationInfo.From(parameter) ?? location, display,
-                        $"the parameter '{parameter.Name}' of its constructor matches no property or field of the same type (the names are compared ignoring case)"));
-                }
+                diagnostics.Add(Diagnostics.Create(Diagnostics.NoConstructor, LocationInfo.From(parameter) ?? location, display, matches.Length == 0
+                    ? $"the parameter '{parameter.Name}' of its constructor matches no property or field of the same type (the names are compared ignoring case)"
+                    : $"the parameter '{parameter.Name}' of its constructor matches more than one member: {string.Join(", ", matches.Select(m => $"'{m.Symbol.ToDisplayString(Short)}'"))} (the names are compared ignoring case)"));
             }
         }
 
@@ -155,17 +174,6 @@ internal static class ModelBuilder
             IsType(a.AttributeClass, "System.Diagnostics.CodeAnalysis", "SetsRequiredMembersAttribute"));
         bool implicitStructConstructor = type.IsValueType && (constructor is null || constructor.IsImplicitlyDeclared);
         bool constructorAccessor = hasRequired && !setsRequired && !implicitStructConstructor;
-
-        // Two members with one JSON name: reported here, with the member's location, so that the models keep none.
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        MemberModel[] memberModels = members.Select(m => m.ToModel()).ToArray();
-        for (int i = 0; i < memberModels.Length; i++)
-        {
-            if (!seen.Add(memberModels[i].JsonName))
-            {
-                diagnostics.Add(Diagnostics.Create(Diagnostics.DuplicateName, LocationInfo.From(members[i].Symbol) ?? location, memberModels[i].JsonName, display));
-            }
-        }
 
         // The type's own attributes and those of its containers matter too: the generated part names it.
         for (INamedTypeSymbol? level = type; level is not null; level = level.ContainingType)
@@ -185,7 +193,9 @@ internal static class ModelBuilder
             HintName(type),
             type.IsValueType,
             disallowUnmapped,
-            new EquatableArray<MemberModel>(memberModels),
+            // What the type knows but does not read is no unknown property.
+            new EquatableArray<string>(disallowUnmapped ? [.. contract.Where(m => m.Ignore == IgnoreAlways).Select(m => m.JsonName)] : []),
+            new EquatableArray<MemberModel>([.. members.Select(m => m.ToModel())]),
             new EquatableArray<ParameterModel>([.. parameters]),
             constructorAccessor,
             new EquatableArray<string>([.. parameterTypes]),
@@ -213,8 +223,13 @@ internal static class ModelBuilder
                 return false;
             }
         }
-        return !type.IsStatic && !type.IsRefLikeType && ReservedName(type) is null;
+        return !type.IsStatic && !type.IsRefLikeType && !IsUnion(type) && ReservedName(type) is null;
     }
+
+    /// <summary>Whether <paramref name="type"/> is a union of C# 15, declared as one or by hand (<c>[Union]</c>, <c>IUnion</c>).</summary>
+    private static bool IsUnion(INamedTypeSymbol type)
+        => type.GetAttributes().Any(a => IsType(a.AttributeClass, "System.Runtime.CompilerServices", "UnionAttribute"))
+            || type.AllInterfaces.Any(i => IsType(i, "System.Runtime.CompilerServices", "IUnion"));
 
     private static bool IsPartial(INamedTypeSymbol type, CancellationToken cancellationToken)
         => type.DeclaringSyntaxReferences.Any(r => r.GetSyntax(cancellationToken) is TypeDeclarationSyntax t && t.Modifiers.Any(SyntaxKind.PartialKeyword));
@@ -284,36 +299,6 @@ internal static class ModelBuilder
 
     private static bool SameType(ITypeSymbol a, ITypeSymbol b)
         => SymbolEqualityComparer.Default.Equals(a.WithNullableAnnotation(NullableAnnotation.None), b.WithNullableAnnotation(NullableAnnotation.None));
-
-    /// <summary>Whether <paramref name="parameter"/> matches a property or field left out with <c>[JsonIgnore]</c> (always).</summary>
-    private static bool IsIgnoredMember(INamedTypeSymbol type, IParameterSymbol parameter)
-    {
-        for (INamedTypeSymbol? level = type; level is not null; level = level.BaseType)
-        {
-            foreach (ISymbol member in level.GetMembers())
-            {
-                ITypeSymbol? memberType = member switch
-                {
-                    IPropertySymbol { IsStatic: false, IsIndexer: false } property => property.Type,
-                    IFieldSymbol { IsStatic: false, IsConst: false } field => field.Type,
-                    _ => null,
-                };
-                if (memberType is null || !string.Equals(member.Name, parameter.Name, StringComparison.OrdinalIgnoreCase) || !SameType(memberType, parameter.Type))
-                {
-                    continue;
-                }
-                foreach (AttributeData attribute in member.GetAttributes())
-                {
-                    if (StjAttribute(attribute) == "JsonIgnoreAttribute"
-                        && !attribute.NamedArguments.Any(a => a.Key == "Condition" && a.Value.Value is int condition && condition != IgnoreAlways))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
 
     // ------------------------------------------------------------------ attributes that the generated code must honor
 
@@ -396,163 +381,275 @@ internal static class ModelBuilder
         SortedSet<string> Suppressions,
         CancellationToken CancellationToken);
 
-    /// <summary>A member while the model is built: its symbol, and its constructor binding once known.</summary>
-    private sealed class MemberBuilder(ISymbol symbol, ITypeSymbol type, Func<SetterKind, MemberModel> model)
+    /// <summary>The model of a member, which waits for its constructor binding.</summary>
+    private sealed class MemberBuilder(Func<SetterKind, MemberModel> model)
     {
-        public ISymbol Symbol { get; } = symbol;
-
-        public ITypeSymbol Type { get; } = type;
-
         public SetterKind Setter { get; set; } = SetterKind.None;
 
         public MemberModel ToModel() => model(Setter);
     }
 
     /// <summary>
+    /// A member of the JSON contract, or one left out of it with <c>[JsonIgnore]</c>: what its attributes say, before its
+    /// type is looked at.
+    /// </summary>
+    private sealed class ContractMember(ISymbol symbol, string jsonName)
+    {
+        public ISymbol Symbol { get; } = symbol;
+
+        public ITypeSymbol Type => Symbol is IPropertySymbol property ? property.Type : ((IFieldSymbol)Symbol).Type;
+
+        public string JsonName { get; set; } = jsonName;
+
+        /// <summary>A JsonIgnoreCondition.</summary>
+        public int Ignore { get; set; } = IgnoreNever;
+
+        public int Order { get; set; }
+
+        /// <summary><c>[JsonInclude]</c>.</summary>
+        public bool Include { get; set; }
+
+        /// <summary><c>[JsonRequired]</c> or C# <c>required</c>.</summary>
+        public bool Required { get; set; }
+
+        /// <summary><c>[JsonConverter(typeof(JsonStringEnumConverter))]</c>.</summary>
+        public bool StringEnum { get; set; }
+
+        /// <summary>The attribute that the generator does not support, if any.</summary>
+        public string? UnsupportedAttribute { get; set; }
+
+        /// <summary>What the generated code is made from; null for a member left out, or with an error of its own.</summary>
+        public MemberBuilder? Builder { get; set; }
+    }
+
+    /// <summary>
     /// The members of the JSON contract, in the order System.Text.Json writes them: the type's own members before those
     /// of its base types; at each level the properties, then the fields; then by <c>[JsonPropertyOrder]</c> (stable).
     /// </summary>
-    private static List<MemberBuilder> CollectMembers(MemberContext context)
+    /// <remarks>
+    /// Two members with one JSON name are settled as System.Text.Json does (<c>AddPropertyWithConflictResolution</c>): a
+    /// member of the contract hides those of the base types with its C# name, a member left out does not (unless both are
+    /// one virtual property), and members with different C# names are an error. A member that is not in the contract, a
+    /// private one for instance, hides nothing.
+    /// </remarks>
+    private static List<ContractMember> CollectMembers(MemberContext context)
     {
-        INamedTypeSymbol type = context.Type;
-        var result = new List<(MemberBuilder Member, int Order)>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (INamedTypeSymbol? level = type; level is not null && level.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); level = level.BaseType)
+        var members = new List<ContractMember>();
+        var byJsonName = new Dictionary<string, int>(StringComparer.Ordinal);
+        var ignored = new Dictionary<string, ContractMember>(StringComparer.Ordinal); // by C# name
+        for (INamedTypeSymbol? level = context.Type; level is not null && level.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); level = level.BaseType)
         {
-            var properties = new List<ISymbol>();
-            var fields = new List<ISymbol>();
-            foreach (ISymbol member in level.GetMembers())
+            var candidates = new List<ContractMember>();
+            var fields = new List<ContractMember>();
+            foreach (ISymbol symbol in level.GetMembers())
             {
-                if (member.IsStatic)
+                if (symbol.IsStatic)
                 {
                     continue;
                 }
-                if (member is IPropertySymbol { IsIndexer: false } property && property.ExplicitInterfaceImplementations.IsEmpty)
+                if (symbol is IPropertySymbol { IsIndexer: false } property && property.ExplicitInterfaceImplementations.IsEmpty)
                 {
-                    properties.Add(property);
+                    // A property left out takes the declarations it overrides with it.
+                    if (ignored.TryGetValue(property.Name, out ContractMember? over) && IsVirtual(property) && over.Symbol is IPropertySymbol overriding
+                        && IsVirtual(overriding) && SameType(property.Type, overriding.Type))
+                    {
+                        continue;
+                    }
+                    ContractMember member = ReadAttributes(property, context.NamingPolicy);
+                    if (member.Include || property.GetMethod?.DeclaredAccessibility == Accessibility.Public || property.SetMethod?.DeclaredAccessibility == Accessibility.Public)
+                    {
+                        candidates.Add(member);
+                    }
                 }
-                else if (member is IFieldSymbol { IsConst: false, IsImplicitlyDeclared: false, AssociatedSymbol: null } field)
+                else if (symbol is IFieldSymbol { IsConst: false, IsImplicitlyDeclared: false, AssociatedSymbol: null } field)
                 {
-                    fields.Add(field);
+                    ContractMember member = ReadAttributes(field, context.NamingPolicy);
+                    if (member.Include)
+                    {
+                        fields.Add(member); // only with [JsonInclude], as System.Text.Json by default
+                    }
                 }
             }
-            foreach (ISymbol member in properties.Concat(fields))
+            candidates.AddRange(fields);
+            foreach (ContractMember member in candidates)
             {
-                // A member hides the base members of the same name, whether it is part of the contract or not.
-                if (!seen.Add(member.Name))
+                string name = member.Symbol.Name;
+                if (!byJsonName.TryGetValue(member.JsonName, out int index))
                 {
-                    continue;
+                    byJsonName.Add(member.JsonName, members.Count);
+                    members.Add(member);
                 }
-                MemberBuilder? builder = AnalyzeMember(member, context, out int order);
-                if (builder is not null)
+                else if (members[index].Ignore == IgnoreAlways)
                 {
-                    result.Add((builder, order));
+                    members[index] = member; // in its place
+                }
+                else if (member.Ignore != IgnoreAlways && members[index].Symbol.Name != name && !ignored.ContainsKey(name))
+                {
+                    context.Diagnostics.Add(Diagnostics.Create(Diagnostics.DuplicateName, LocationInfo.From(member.Symbol) ?? LocationInfo.From(context.Type), member.JsonName, context.Display));
+                }
+                if (member.Ignore == IgnoreAlways)
+                {
+                    ignored[name] = member;
                 }
             }
         }
-        return [.. result.OrderBy(m => m.Order).Select(m => m.Member)];
+        List<ContractMember> contract = [.. members.OrderBy(m => m.Order)];
+        foreach (ContractMember member in contract)
+        {
+            member.Builder = AnalyzeMember(member, context);
+        }
+        return contract;
     }
 
-    private static MemberBuilder? AnalyzeMember(ISymbol member, MemberContext context, out int order)
+    /// <summary>
+    /// Whether the runtime sees <paramref name="property"/> as virtual: declared so, or the implementation of an interface's
+    /// property, which the compiler emits as a sealed virtual one.
+    /// </summary>
+    private static bool IsVirtual(IPropertySymbol property)
+        => property.IsVirtual || property.IsOverride || property.IsAbstract
+            || property.ContainingType.AllInterfaces.Any(i => i.GetMembers(property.Name).Any(m =>
+                SymbolEqualityComparer.Default.Equals(property.ContainingType.FindImplementationForInterfaceMember(m), property)));
+
+    private static ContractMember ReadAttributes(ISymbol symbol, int namingPolicy)
     {
+        var member = new ContractMember(symbol, NamingPolicies.Apply(namingPolicy, symbol.Name))
+        {
+            Required = symbol is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true },
+        };
+        foreach (AttributeData attribute in symbol.GetAttributes())
+        {
+            switch (StjAttribute(attribute))
+            {
+                case null:
+                case "JsonStringEnumMemberNameAttribute": // allowed on any field, read on those of enums
+                    break;
+                case "JsonIncludeAttribute":
+                    member.Include = true;
+                    break;
+                case "JsonIgnoreAttribute":
+                    member.Ignore = IgnoreAlways;
+                    foreach (KeyValuePair<string, TypedConstant> argument in attribute.NamedArguments)
+                    {
+                        if (argument.Key == "Condition" && argument.Value.Value is int condition)
+                        {
+                            member.Ignore = condition;
+                        }
+                    }
+                    if (member.Ignore is < IgnoreNever or > IgnoreWhenReading)
+                    {
+                        member.UnsupportedAttribute = "[JsonIgnore] with a condition the generator does not know";
+                    }
+                    break;
+                case "JsonPropertyNameAttribute":
+                    if (attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is string jsonName)
+                    {
+                        member.JsonName = jsonName;
+                    }
+                    else
+                    {
+                        member.UnsupportedAttribute = "[JsonPropertyName(null)]";
+                    }
+                    break;
+                case "JsonPropertyOrderAttribute":
+                    member.Order = attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is int order ? order : 0;
+                    break;
+                case "JsonRequiredAttribute":
+                    member.Required = true;
+                    break;
+                case "JsonConverterAttribute" when IsStringEnumConverter(attribute):
+                    member.StringEnum = true;
+                    break;
+                case "JsonConverterAttribute":
+                    member.UnsupportedAttribute = "[JsonConverter] with a custom converter";
+                    break;
+                default:
+                    member.UnsupportedAttribute = "[" + attribute.AttributeClass!.Name + "]";
+                    break;
+            }
+        }
+        return member;
+    }
+
+    /// <summary>
+    /// Whether <c>value.X</c>, in the code of <paramref name="type"/>, may name another member than <paramref name="member"/>,
+    /// one of its base types: a member between the two has its name. The generated code then goes through the base type.
+    /// </summary>
+    private static bool IsHidden(ISymbol member, INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? level = type; level is not null && !SymbolEqualityComparer.Default.Equals(level, member.ContainingType); level = level.BaseType)
+        {
+            if (!level.GetMembers(member.Name).IsEmpty)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private const string RequiredButNotRead = "it is required but never read (it has no public setter, or [JsonIgnore] leaves it out), which System.Text.Json refuses too";
+
+    /// <summary>How a member of the contract is read and written; null when it is left out, or reported as an error.</summary>
+    private static MemberBuilder? AnalyzeMember(ContractMember contract, MemberContext context)
+    {
+        ISymbol member = contract.Symbol;
         INamedTypeSymbol type = context.Type;
         Compilation compilation = context.Compilation;
         List<DiagnosticInfo> diagnostics = context.Diagnostics;
         string display = context.Display;
-        order = 0;
-        bool include = false, required = false, stringEnum = false, unsupported = false;
-        int ignore = IgnoreNever;
-        string? jsonName = null;
+        bool include = contract.Include, required = contract.Required, stringEnum = contract.StringEnum;
+        int ignore = contract.Ignore;
         LocationInfo? location = LocationInfo.From(member);
-        foreach (AttributeData attribute in member.GetAttributes())
+        // One error per member: an unsupported attribute says it all. None for what a member left out has.
+        if (ignore != IgnoreAlways && contract.UnsupportedAttribute is not null)
         {
-            switch (StjAttribute(attribute))
-            {
-                case "JsonIncludeAttribute":
-                    include = true;
-                    break;
-                case "JsonIgnoreAttribute":
-                    ignore = IgnoreAlways;
-                    foreach (KeyValuePair<string, TypedConstant> argument in attribute.NamedArguments)
-                    {
-                        if (argument.Key == "Condition" && argument.Value.Value is int ignoreCondition)
-                        {
-                            ignore = ignoreCondition;
-                        }
-                    }
-                    break;
-                case "JsonPropertyNameAttribute":
-                    jsonName = attribute.ConstructorArguments.Length == 1 ? attribute.ConstructorArguments[0].Value as string : null;
-                    break;
-                case "JsonPropertyOrderAttribute":
-                    order = attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is int o ? o : 0;
-                    break;
-                case "JsonRequiredAttribute":
-                    required = true;
-                    break;
-                case "JsonConverterAttribute":
-                    if (IsStringEnumConverter(attribute))
-                    {
-                        stringEnum = true;
-                    }
-                    else
-                    {
-                        diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location, "[JsonConverter] with a custom converter", display + "." + member.Name));
-                        unsupported = true;
-                    }
-                    break;
-                case "JsonExtensionDataAttribute":
-                case "JsonNumberHandlingAttribute":
-                case "JsonObjectCreationHandlingAttribute":
-                    diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location, "[" + attribute.AttributeClass!.Name + "]", display + "." + member.Name));
-                    unsupported = true;
-                    break;
-            }
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location, contract.UnsupportedAttribute, display + "." + member.Name));
+            return null;
         }
-        // One error per member: an unsupported attribute says it all.
-        if (ignore == IgnoreAlways || unsupported)
+        if (ignore == IgnoreAlways)
         {
+            if (required)
+            {
+                diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display, RequiredButNotRead));
+            }
+            return null;
+        }
+        if (HasLoneSurrogate(contract.JsonName))
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display, "its JSON name has a lone surrogate, which UTF-8 cannot represent"));
             return null;
         }
 
+        // Through its own type if another member hides it: what protected allows on this type, it does not on the base.
+        bool hidden = IsHidden(member, type);
+        INamedTypeSymbol through = hidden ? member.ContainingType : type;
         ITypeSymbol memberType;
         bool canGet, canSet, initOnly = false;
         if (member is IPropertySymbol property)
         {
             bool publicGet = property.GetMethod?.DeclaredAccessibility == Accessibility.Public;
             bool publicSet = property.SetMethod?.DeclaredAccessibility == Accessibility.Public;
-            if (!include && !publicGet && !publicSet)
-            {
-                return null;
-            }
             memberType = property.Type;
             canGet = property.GetMethod is not null && (publicGet || include);
             canSet = property.SetMethod is not null && (publicSet || include);
             initOnly = property.SetMethod?.IsInitOnly == true;
-            required |= property.IsRequired;
-            if ((canGet && !compilation.IsSymbolAccessibleWithin(property.GetMethod!, type))
-                || (canSet && !initOnly && !compilation.IsSymbolAccessibleWithin(property.SetMethod!, type)))
+            if ((canGet && !compilation.IsSymbolAccessibleWithin(property.GetMethod!, type, through))
+                || (canSet && !initOnly && !compilation.IsSymbolAccessibleWithin(property.SetMethod!, type, through)))
             {
                 diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display,
-                    "its accessor is not accessible from the type (a private member of a base type)"));
+                    "its accessor is not accessible from the type (a private member of a base type, or a protected one that another member hides)"));
                 return null;
             }
         }
         else
         {
             var field = (IFieldSymbol)member;
-            if (!include)
-            {
-                return null; // fields only with [JsonInclude], as System.Text.Json by default
-            }
             memberType = field.Type;
             canGet = true;
             canSet = !field.IsReadOnly;
-            required |= field.IsRequired;
-            if (!compilation.IsSymbolAccessibleWithin(field, type))
+            if (!compilation.IsSymbolAccessibleWithin(field, type, through))
             {
                 diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display,
-                    "it is not accessible from the type (a private member of a base type)"));
+                    "it is not accessible from the type (a private member of a base type, or a protected one that another member hides)"));
                 return null;
             }
         }
@@ -564,7 +661,12 @@ internal static class ModelBuilder
         {
             canSet = false;
         }
-        if (IsObsoleteError(member) || UsesObsoleteError(memberType))
+        if (required && !canSet)
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display, RequiredButNotRead));
+            return null;
+        }
+        if (IsObsoleteError(member) || UsesObsoleteError(memberType) || (hidden && UsesObsoleteError(member.ContainingType)))
         {
             diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedMember, location, member.Name, display,
                 "it uses an API marked [Obsolete] as an error, which generated code cannot name (leave the member out with [JsonIgnore])"));
@@ -623,12 +725,12 @@ internal static class ModelBuilder
 
         string name = EscapeIdentifier(member.Name);
         string metadataName = member.Name;
-        string resolvedName = jsonName ?? NamingPolicies.Apply(context.NamingPolicy, member.Name);
+        string resolvedName = contract.JsonName;
         string declaringName = declaring.ToDisplayString(FullyQualified);
         bool declaringIsValueType = declaring.IsValueType;
-        return new MemberBuilder(member, memberType, kind => new MemberModel(
+        return new MemberBuilder(kind => new MemberModel(
             name, metadataName, resolvedName, shape, canGet, kind == SetterKind.None ? setter : kind,
-            declaringName, declaringIsValueType, genericInit, required, condition));
+            declaringName, declaringIsValueType, hidden, genericInit, required, condition));
     }
 
     private static bool IsGeneric(INamedTypeSymbol type)
@@ -815,9 +917,15 @@ internal static class ModelBuilder
     private static IMethodSymbol? ChooseConstructor(INamedTypeSymbol type, List<DiagnosticInfo> diagnostics, LocationInfo? location, string display)
     {
         IMethodSymbol[] constructors = [.. type.InstanceConstructors];
-        IMethodSymbol? marked = constructors.FirstOrDefault(c => c.GetAttributes().Any(a => StjAttribute(a) == "JsonConstructorAttribute"));
-        if (marked is not null)
+        IMethodSymbol[] allMarked = [.. constructors.Where(c => c.GetAttributes().Any(a => StjAttribute(a) == "JsonConstructorAttribute"))];
+        if (allMarked.Length > 1)
         {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.NoConstructor, location, display, "more than one is marked [JsonConstructor]"));
+            return null;
+        }
+        if (allMarked.Length == 1)
+        {
+            IMethodSymbol marked = allMarked[0];
             return marked.Parameters.Length == 0 && type.IsValueType && marked.IsImplicitlyDeclared ? null : marked;
         }
         if (type.IsValueType)
@@ -1022,7 +1130,22 @@ internal static class ModelBuilder
             SpecialType.System_UInt64 => ShapeKind.UInt64,
             _ => ShapeKind.Int32,
         };
-        bool asString = stringEnum || type.GetAttributes().Any(a => StjAttribute(a) == "JsonConverterAttribute" && IsStringEnumConverter(a));
+        // A converter on the member takes precedence over the one of the enum.
+        bool asString = stringEnum;
+        foreach (AttributeData attribute in type.GetAttributes())
+        {
+            string? stj = StjAttribute(attribute);
+            if (stj is null || stringEnum)
+            {
+                continue;
+            }
+            if (stj != "JsonConverterAttribute" || !IsStringEnumConverter(attribute))
+            {
+                reason = $"the enum '{display}' has [{attribute.AttributeClass!.Name}], which the generator does not support but for JsonStringEnumConverter itself (a class derived from it is a converter of its own)";
+                return null;
+            }
+            asString = true;
+        }
         bool flags = type.GetAttributes().Any(a => IsType(a.AttributeClass, "System", "FlagsAttribute"));
         if (asString && flags)
         {
@@ -1037,11 +1160,23 @@ internal static class ModelBuilder
                 string jsonName = field.Name;
                 foreach (AttributeData attribute in field.GetAttributes())
                 {
-                    if (StjAttribute(attribute) == "JsonStringEnumMemberNameAttribute"
-                        && attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is string custom)
+                    string? stj = StjAttribute(attribute);
+                    if (stj is null || !asString || FieldAttributes.Contains(stj))
                     {
-                        jsonName = custom;
+                        continue;
                     }
+                    if (stj != "JsonStringEnumMemberNameAttribute")
+                    {
+                        reason = $"the member '{field.Name}' of the enum '{display}' has [{attribute.AttributeClass!.Name}], which the generator does not support";
+                        return null;
+                    }
+                    if (attribute.ConstructorArguments.Length != 1 || attribute.ConstructorArguments[0].Value is not string custom
+                        || custom.Trim().Length != custom.Length || HasLoneSurrogate(custom))
+                    {
+                        reason = $"the JSON name of the member '{field.Name}' of the enum '{display}' is null, starts or ends with a space, or has a lone surrogate";
+                        return null;
+                    }
+                    jsonName = custom;
                 }
                 members.Add(new EnumMember(EscapeIdentifier(field.Name), jsonName, IntegerLiteral(field.ConstantValue!, kind)));
             }
@@ -1107,9 +1242,51 @@ internal static class ModelBuilder
         return false;
     }
 
-    /// <summary>The name of <paramref name="attribute"/>'s class if it is an attribute of System.Text.Json.Serialization.</summary>
+    /// <summary>
+    /// The attributes of System.Text.Json that a field may have and that mean nothing on the member of an enum, where
+    /// System.Text.Json does not look for them.
+    /// </summary>
+    private static readonly HashSet<string> FieldAttributes = new(StringComparer.Ordinal)
+    {
+        "JsonConverterAttribute", "JsonExtensionDataAttribute", "JsonIgnoreAttribute", "JsonIncludeAttribute", "JsonNamingPolicyAttribute",
+        "JsonNumberHandlingAttribute", "JsonObjectCreationHandlingAttribute", "JsonPropertyNameAttribute", "JsonPropertyOrderAttribute", "JsonRequiredAttribute",
+    };
+
+    /// <summary>
+    /// The name of <paramref name="attribute"/>'s class if it is an attribute of System.Text.Json.Serialization; null for
+    /// any other attribute. A class derived from one of them (<c>JsonConverterAttribute</c> is made for that), which
+    /// System.Text.Json honors as its base, gets a name that no list has, so that it is refused.
+    /// </summary>
     private static string? StjAttribute(AttributeData attribute)
-        => attribute.AttributeClass is { ContainingType: null, Arity: 0 } type && IsNamespace(type.ContainingNamespace, Stj) ? type.Name : null;
+    {
+        for (INamedTypeSymbol? type = attribute.AttributeClass; type is not null; type = type.BaseType)
+        {
+            if (type is { ContainingType: null, Arity: 0 } && IsNamespace(type.ContainingNamespace, Stj))
+            {
+                return type.Name == "JsonAttribute" ? null // their common base: an attribute of the user's own
+                    : ReferenceEquals(type, attribute.AttributeClass) ? type.Name
+                    : "derived from " + type.Name;
+            }
+        }
+        return null;
+    }
+
+    private static bool HasLoneSurrogate(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (!char.IsSurrogate(text[i]))
+            {
+                continue;
+            }
+            if (!char.IsSurrogatePair(text, i))
+            {
+                return true;
+            }
+            i++;
+        }
+        return false;
+    }
 
     private static string Declaration(INamedTypeSymbol type)
     {

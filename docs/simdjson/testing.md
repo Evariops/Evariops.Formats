@@ -35,7 +35,9 @@ The generated code is tested against System.Text.Json with reflection and the sa
 - random instances written to the same bytes (System.Text.Json with relaxed escaping), then read back;
 - 3,000 mutated documents, every model shape and attribute, error codes and paths, cycles, and struct reads that allocate nothing.
 
-The source generator has its own tests, which run it through Roslyn's `CSharpGeneratorDriver`: every diagnostic it reports, generated code that compiles without a warning and without unsafe code, pipeline steps that stay cached across unrelated edits, and naming policies that match `JsonNamingPolicy`.
+The generator promises System.Text.Json's behavior or a build error, never a silent difference. One test holds it to that for every attribute of `System.Text.Json.Serialization`: it lists them by reflection, puts each one, with each of its arguments, wherever C# allows it, compiles the result, and requires the same JSON and the same objects as System.Text.Json, or an error. An attribute that a later .NET adds is tested the day the tests run on it. The members that share a name with one of a base type go through the same comparison.
+
+The source generator has other tests of its own, which run it through Roslyn's `CSharpGeneratorDriver`: every diagnostic it reports, generated code that compiles without a warning and without unsafe code, pipeline steps that stay cached across unrelated edits, and naming policies that match `JsonNamingPolicy`.
 
 ## Nothing allocated
 

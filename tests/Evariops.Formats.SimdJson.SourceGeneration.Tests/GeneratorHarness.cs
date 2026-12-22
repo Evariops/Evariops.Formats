@@ -7,18 +7,17 @@ namespace Evariops.Formats.SimdJson.SourceGeneration.Tests;
 /// <summary>Runs the generator on source code, the way the compiler runs it in a project.</summary>
 internal static class GeneratorHarness
 {
-    private static readonly MetadataReference[] References = BuildReferences();
+    /// <summary>What every compilation starts from: the symbols of the references are read once.</summary>
+    private static readonly CSharpCompilation Empty = CSharpCompilation.Create("Test", references: BuildReferences(),
+        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable, allowUnsafe: false));
 
     /// <summary>The C# of the .NET 10 SDK, as user projects compile it.</summary>
     public static readonly CSharpParseOptions ParseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp14);
 
     public static CSharpCompilation Compile(params string[] sources) => Compile(ParseOptions, sources);
 
-    public static CSharpCompilation Compile(CSharpParseOptions options, params string[] sources) => CSharpCompilation.Create(
-        "Test",
-        sources.Select((s, i) => CSharpSyntaxTree.ParseText(s, options, path: $"Source{i}.cs")),
-        References,
-        new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable, allowUnsafe: false));
+    public static CSharpCompilation Compile(CSharpParseOptions options, params string[] sources)
+        => Empty.AddSyntaxTrees(sources.Select((s, i) => CSharpSyntaxTree.ParseText(s, options, path: $"Source{i}.cs")));
 
     public static GeneratorDriver CreateDriver(bool trackSteps = false, CSharpParseOptions? options = null) => CSharpGeneratorDriver.Create(
         [new SimdJsonGenerator().AsSourceGenerator()],

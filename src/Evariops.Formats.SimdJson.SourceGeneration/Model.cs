@@ -107,6 +107,7 @@ internal enum WriteCondition
 /// <param name="Setter">How it is set when read (<see cref="SetterKind.None"/>: not read).</param>
 /// <param name="DeclaringType">The fully qualified type that declares it (for an <c>UnsafeAccessor</c>).</param>
 /// <param name="DeclaringTypeIsValueType">Whether that type is a struct.</param>
+/// <param name="Hidden">Whether another member hides it, so that it is reached through <paramref name="DeclaringType"/>: <c>((Base)value).X</c>.</param>
 /// <param name="GenericInit">For an <c>init</c> member of a generic base class: the generic form of its accessor.</param>
 /// <param name="IsRequired">C# <c>required</c> or <c>[JsonRequired]</c>: missing in the JSON is an error.</param>
 /// <param name="Condition">When it is written.</param>
@@ -120,6 +121,7 @@ internal sealed record MemberModel(
     SetterKind Setter,
     string DeclaringType,
     bool DeclaringTypeIsValueType,
+    bool Hidden,
     GenericAccessor? GenericInit,
     bool IsRequired,
     WriteCondition Condition);
@@ -151,6 +153,7 @@ internal sealed record ParameterModel(int Member, string DefaultValue);
 /// <param name="HintName">The name of the generated file, from the metadata names (no <c>@</c>, which Roslyn refuses).</param>
 /// <param name="IsValueType">Whether it is a struct.</param>
 /// <param name="DisallowUnmapped">Unknown properties are errors (<c>JsonUnmappedMemberHandling.Disallow</c>).</param>
+/// <param name="IgnoredNames">With <paramref name="DisallowUnmapped"/>, the JSON names of the members left out: skipped, not errors.</param>
 /// <param name="Members">The members read or written, in writing order.</param>
 /// <param name="Parameters">The parameters of the constructor, empty for a parameterless one.</param>
 /// <param name="ConstructorAccessor">The constructor is called through an <c>UnsafeAccessor</c> (required members it does not set).</param>
@@ -180,6 +183,7 @@ internal sealed record TypeModel(
     string HintName,
     bool IsValueType,
     bool DisallowUnmapped,
+    EquatableArray<string> IgnoredNames,
     EquatableArray<MemberModel> Members,
     EquatableArray<ParameterModel> Parameters,
     bool ConstructorAccessor,
