@@ -86,15 +86,21 @@ A stream is a struct, and `foreach` enumerates a copy of it. The structural posi
 
 Typed reads and writes come from a Roslyn source generator that ships in the package. For each type marked `[SimdJsonSerializable]`, it applies System.Text.Json's rules at build time (members, names, constructors, attributes) and writes the implementation of `ISimdJsonSerializable<T>`: two static methods, one to read the type and one to write it.
 
-**Reading** parses the whole document to the tape first, with the same SIMD passes as `Parse`. The generated code then walks it with `SimdJsonReader`. For each object, it loops over the properties, switches on the length of each name, then on its bytes read as a single integer, reads the value with the right type and assigns it. Nested types call each other's generated code directly. Numbers arrive already converted, from the tape. A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text instead: the tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument.
+**Reading** parses the whole document to the tape first, with the same SIMD passes as `Parse`. The generated code then walks it with `SimdJsonReader`. For each object, it loops over the properties, switches on the length of each name, then on its bytes read as a single integer, reads the value with the right type and assigns it. Nested types call each other's generated code directly. Numbers arrive already converted, from the tape. A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text instead: the tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument. A `decimal` of up to 18 digits and a `Guid`, read with two vectors, have a path of their own; .NET's `Utf8Parser` reads the other forms, or refuses them. A string that is all ASCII, as most are, is widened without being validated again.
 
 **Writing** copies each property name as a UTF-8 literal that already holds its quotes, colon and comma. Doubles are formatted with Ryu, which finds the shortest digits that parse back to the same value. The output is byte for byte that of `double.TryFormat`, 2 to 2.7 times as fast. Dates follow System.Text.Json's ISO 8601 format.
+
+A string is checked for escapes and narrowed to bytes in the same pass, up to 32 characters at a time. An escape met on the way is written in place. The first character beyond ASCII hands the rest over to .NET's transcoder, which is faster on such text. A `decimal` of at most 64 bits of digits and 8 decimals, and a `DateTime` that is not local, are written eight digits at a time in a register. .NET writes the others, and the tests check that both give the same bytes.
+
+The static methods of `SimdJsonSerializer` keep parsers and serializers from one call to the next. Nothing belongs to a thread, since an `async` caller goes on with another one: any thread takes an instance and any thread puts it back. Documents up to 16 KB and writes use a few slots, with no counter to share, where a search starts at the slot of the current processor. The parsers of larger documents are counted, and hold 64 MiB together at most.
 
 When a read fails, the generated code returns at once with an error code. The JSON path of the value at fault is computed from its tape position, and only when an exception is built: the `TryDeserialize` that returns the code alone never pays for it, and the one that gives the exception builds it without throwing it.
 
 ## Safety
 
 The library is verifiable code. It compiles without `AllowUnsafeBlocks` and uses only constructs the runtime can check: spans, array indexers, `Vector*.Create(span)`, `CopyTo(span)`, `BinaryPrimitives` and constant `ReadOnlySpan<byte>` tables. An analyzer refuses the rest at build time: `Unsafe`, `MemoryMarshal`, `CollectionsMarshal`, `NativeMemory`, `Marshal`, and the unchecked `Vector*.LoadUnsafe` and `StoreUnsafe` ([`BannedSymbols.txt`](../../src/Evariops.Formats.SimdJson/BannedSymbols.txt)).
+
+There is one exception, in `JsonStringWriter`: `MemoryMarshal.Cast<char, ushort>`, because no vector loads from a span of `char`. The span it gives has the same length and the same bounds checks, and any two bytes make a valid `ushort`, so it cannot reach other memory. Looking for the escapes after .NET's transcoding needs no such cast, but was slower than the two passes it would have replaced.
 
 So every access to a buffer is checked. In valid use the checks never fail: the bounds each loop relies on are proven in comments, and the tests run 20,000 mutated documents through every kernel. If one of those proofs were ever wrong, the result would be an exception, never a read or a write outside the parser's buffers. [performance.md](performance.md#what-verifiable-code-cost) compares this code with a first version that used pointers.
 
@@ -115,7 +121,10 @@ The code the generator writes into your assemblies follows the same rules, and i
 | `Internal/TapeBuilder.cs` | stage 2, and its variant that leaves the numbers to the batches |
 | `Internal/StringParser.cs` | unescaping |
 | `Internal/NumberParser.cs`, `NumberBatch.cs`, `NumberBatchAvx2.cs` | numbers, one at a time and eight at a time |
-| `Internal/DoubleFormatter.cs`, `Iso8601.cs` | writing doubles (Ryu) and dates |
+| `Internal/DoubleFormatter.cs`, `ValueFormatter.cs`, `Iso8601.cs` | writing doubles (Ryu), decimals and dates |
+| `Internal/JsonStringWriter.cs` | writing strings |
+| `Internal/ValueParser.cs` | reading decimals and GUIDs |
+| `Internal/SharedSlots.cs`, `LargeParsers.cs` | what the static methods keep between calls, for any thread |
 | `Internal/TapeType.cs` | the layout of a tape word |
 | `Internal/TapePath.cs` | the JSON path of a tape position, for the errors of typed reads |
 | `Internal/*.g.cs` | the tables of powers of five and of Ryu, generated by the programs in `tools/` |

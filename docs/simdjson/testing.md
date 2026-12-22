@@ -33,6 +33,7 @@ The generated code is tested against System.Text.Json with reflection and the sa
 - the reference files (twitter, citm_catalog, canada) read into typed models, on every kernel;
 - more than 8,000 numbers read into the 11 numeric types, compared by bits for floating-point types and by scale for `decimal`, and corpora of dates, times, `Guid`, Base64, `char`, `Uri` and enum names: both libraries accept with the same value, or both refuse;
 - random instances written to the same bytes (System.Text.Json with relaxed escaping), then read back;
+- the strings, decimals, dates and GUIDs that have a path of their own, against the reference that .NET gives: strings of 0 to 140 characters with each kind of special character in every place, 200,000 decimals, 120,000 dates, every character in every place of a `Guid`, on outputs with room to spare and on outputs that give exactly what they are asked;
 - 3,000 mutated documents, every model shape and attribute, error codes and paths, cycles, and struct reads that allocate nothing.
 
 The generator promises System.Text.Json's behavior or a build error, never a silent difference. One test holds it to that for every attribute of `System.Text.Json.Serialization`: it lists them by reflection, puts each one, with each of its arguments, wherever C# allows it, compiles the result, and requires the same JSON and the same objects as System.Text.Json, or an error. An attribute that a later .NET adds is tested the day the tests run on it. The members that share a name with one of a base type go through the same comparison.
