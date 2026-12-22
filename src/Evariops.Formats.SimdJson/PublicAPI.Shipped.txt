@@ -1,5 +1,9 @@
 #nullable enable
 const Evariops.Formats.SimdJson.SimdJsonParser.DefaultMaxDepth = 1024 -> int
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserializeArray<T>(System.ReadOnlySpan<byte> utf8Json, out T?[]? value) -> Evariops.Formats.SimdJson.SimdJsonError
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserializeArray<T>(System.ReadOnlySpan<byte> utf8Json, out T?[]? value, out Evariops.Formats.SimdJson.SimdJsonException? exception) -> Evariops.Formats.SimdJson.SimdJsonError
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserializeList<T>(System.ReadOnlySpan<byte> utf8Json, out System.Collections.Generic.List<T?>? value) -> Evariops.Formats.SimdJson.SimdJsonError
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserializeList<T>(System.ReadOnlySpan<byte> utf8Json, out System.Collections.Generic.List<T?>? value, out Evariops.Formats.SimdJson.SimdJsonException? exception) -> Evariops.Formats.SimdJson.SimdJsonError
 override Evariops.Formats.SimdJson.SimdJsonElement.ToString() -> string!
 override Evariops.Formats.SimdJson.SimdJsonProperty.ToString() -> string!
 Evariops.Formats.SimdJson.ISimdJsonSerializable<TSelf>
@@ -239,3 +243,4 @@ Evariops.Formats.SimdJson.SimdJsonSerializer.EscapeHtml.init -> void
 Evariops.Formats.SimdJson.SimdJsonWriter.EscapeHtml.get -> bool
 Evariops.Formats.SimdJson.SimdJsonWriter.EscapeHtml.init -> void
 static Evariops.Formats.SimdJson.SimdJsonSerializer.TryDeserialize<T>(System.ReadOnlySpan<byte> utf8Json, out T? value) -> Evariops.Formats.SimdJson.SimdJsonError
+static Evariops.Formats.SimdJson.SimdJsonSerializer.TryDeserialize<T>(System.ReadOnlySpan<byte> utf8Json, out T? value, out Evariops.Formats.SimdJson.SimdJsonException? exception) -> Evariops.Formats.SimdJson.SimdJsonError
