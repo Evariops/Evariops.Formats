@@ -137,7 +137,7 @@ public ref struct SimdJsonReader
     public readonly string GetString()
     {
         ReadOnlySpan<byte> utf8 = GetUtf8String();
-        return utf8.IsEmpty ? string.Empty : Encoding.UTF8.GetString(utf8);
+        return NewString(utf8);
     }
 
     /// <summary>The current string as a new <see cref="string"/> (allocates); false if the token is not a string.</summary>
@@ -149,9 +149,13 @@ public ref struct SimdJsonReader
             return false;
         }
         ReadOnlySpan<byte> utf8 = CurrentString();
-        value = utf8.IsEmpty ? string.Empty : Encoding.UTF8.GetString(utf8);
+        value = NewString(utf8);
         return true;
     }
+
+    /// <summary>Most strings are ASCII, which Latin-1 only widens; UTF-8 would be validated again, which the parser has done.</summary>
+    private static string NewString(ReadOnlySpan<byte> utf8) =>
+        Ascii.IsValid(utf8) ? Encoding.Latin1.GetString(utf8) : Encoding.UTF8.GetString(utf8);
 
     /// <summary>Whether the current string or property name equals <paramref name="utf8Text"/>.</summary>
     public readonly bool ValueEquals(ReadOnlySpan<byte> utf8Text)
@@ -178,7 +182,7 @@ public ref struct SimdJsonReader
     public readonly bool TryGetGuid(out Guid value)
     {
         if (TryGetStringBytes(out ReadOnlySpan<byte> utf8) && utf8.Length == 36
-            && Utf8Parser.TryParse(utf8, out value, out int consumed, 'D') && consumed == 36)
+            && (ValueParser.TryGuid(utf8, out value) || (Utf8Parser.TryParse(utf8, out value, out int consumed, 'D') && consumed == 36)))
         {
             return true;
         }
@@ -391,7 +395,7 @@ public ref struct SimdJsonReader
         if (TryGetNumberText(out ReadOnlySpan<byte> text))
         {
             // As System.Text.Json reads it: Utf8Parser rounds a 29th digit half up, where decimal.TryParse rounds it half to even.
-            return Utf8Parser.TryParse(text, out value, out int consumed) && consumed == text.Length;
+            return ValueParser.TryDecimal(text, out value) || (Utf8Parser.TryParse(text, out value, out int consumed) && consumed == text.Length);
         }
         Span<byte> shortest = stackalloc byte[DoubleFormatter.BufferLength];
         int length = DoubleFormatter.Format(BitConverter.UInt64BitsToDouble(raw), shortest);
