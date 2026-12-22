@@ -108,6 +108,18 @@ internal static class TapePath
     /// </summary>
     private static void AppendName(StringBuilder path, ReadOnlySpan<byte> utf8)
     {
+        // No more than what is kept is decoded, however long the name: a character takes 3 bytes at most (one outside the
+        // BMP takes 4, and counts for two), so that what is left here still has more than MaxNameLength characters.
+        const int MaxBytes = 3 * (MaxNameLength + 2);
+        if (utf8.Length > MaxBytes)
+        {
+            int length = MaxBytes;
+            while ((utf8[length] & 0xC0) == 0x80)
+            {
+                length--; // not in the middle of a character
+            }
+            utf8 = utf8.Slice(0, length);
+        }
         string name = Encoding.UTF8.GetString(utf8);
         bool cut = name.Length > MaxNameLength;
         if (cut)

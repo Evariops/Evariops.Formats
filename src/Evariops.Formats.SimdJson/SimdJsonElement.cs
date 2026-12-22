@@ -374,7 +374,7 @@ public readonly struct SimdJsonElement
     /// <exception cref="KeyNotFoundException">The object has no such property.</exception>
     public SimdJsonElement this[ReadOnlySpan<char> propertyName] => GetProperty(propertyName);
 
-    /// <summary>The value of a property (first match, linear scan).</summary>
+    /// <summary>The value of a property (linear scan). Of two properties with one name, the first; typed reads keep the last.</summary>
     /// <exception cref="KeyNotFoundException">The object has no such property.</exception>
     public SimdJsonElement GetProperty(ReadOnlySpan<byte> utf8PropertyName)
     {
@@ -385,7 +385,7 @@ public readonly struct SimdJsonElement
         return value;
     }
 
-    /// <summary>The value of a property (first match, linear scan).</summary>
+    /// <summary>The value of a property (linear scan). Of two properties with one name, the first; typed reads keep the last.</summary>
     /// <exception cref="KeyNotFoundException">The object has no such property.</exception>
     public SimdJsonElement GetProperty(ReadOnlySpan<char> propertyName)
     {
@@ -396,7 +396,7 @@ public readonly struct SimdJsonElement
         return value;
     }
 
-    /// <summary>Looks up a property by UTF-8 name.</summary>
+    /// <summary>Looks up a property by UTF-8 name. Of two properties with one name, gives the first; typed reads keep the last.</summary>
     /// <exception cref="InvalidOperationException">The value is not an object.</exception>
     public bool TryGetProperty(ReadOnlySpan<byte> utf8PropertyName, out SimdJsonElement value)
     {
@@ -428,7 +428,10 @@ public readonly struct SimdJsonElement
         return false;
     }
 
-    /// <summary>Looks up a property by name (compared to the UTF-8 keys without allocating).</summary>
+    /// <summary>
+    /// Looks up a property by name (compared to the UTF-8 keys without allocating). Of two properties with one name, gives
+    /// the first; typed reads keep the last.
+    /// </summary>
     /// <exception cref="InvalidOperationException">The value is not an object.</exception>
     public bool TryGetProperty(ReadOnlySpan<char> propertyName, out SimdJsonElement value)
     {

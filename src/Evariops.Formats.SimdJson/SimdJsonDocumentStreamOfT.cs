@@ -11,7 +11,11 @@ namespace Evariops.Formats.SimdJson;
 /// not fit <typeparamref name="T"/> does not: <see cref="TryMoveNext"/> reports it, and the next call reads the
 /// document after it, so that one bad record does not stop an ingest.
 /// </para>
-/// <para>The stream reads the input: keep it unchanged while enumerating.</para>
+/// <para>
+/// The stream reads the input: keep it unchanged while enumerating. It is a struct: <c>foreach</c> enumerates a copy of it,
+/// and leaves the stream itself where it was, with its <see cref="CurrentOffset"/>. To go on after a document that does not
+/// fit, call <see cref="TryMoveNext"/> yourself.
+/// </para>
 /// </remarks>
 public ref struct SimdJsonDocumentStream<T>
     where T : ISimdJsonSerializable<T>
@@ -33,7 +37,7 @@ public ref struct SimdJsonDocumentStream<T>
     /// </summary>
     public readonly int CurrentOffset => _documents.CurrentOffset;
 
-    /// <summary>Returns this stream (enables <c>foreach</c>).</summary>
+    /// <summary>Returns a copy of this stream, at the same document (enables <c>foreach</c>): each moves on its own.</summary>
     public readonly SimdJsonDocumentStream<T> GetEnumerator() => this;
 
     /// <summary>Reads the next document.</summary>

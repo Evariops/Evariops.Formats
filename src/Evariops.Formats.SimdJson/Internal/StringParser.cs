@@ -112,14 +112,14 @@ internal static class StringParser
 
     /// <summary>
     /// Whether the tape builders take <see cref="TryShort"/> inline and leave every other string to
-    /// <see cref="ParseToWord"/> (AVX2 and AVX-512); otherwise <see cref="Parse"/> is inlined whole.
+    /// <see cref="ParseStringToTape"/> (AVX2 and AVX-512); otherwise <see cref="Parse"/> is inlined whole.
     /// </summary>
     internal static bool HasShortPath => Vector256.IsHardwareAccelerated;
 
     /// <summary>
     /// The common case of <see cref="Parse"/>, for the tape builders: a string that ends in its first 32 bytes, before
     /// any backslash. Copies those bytes to <c>dst[d..]</c> and returns the length of the string (0 to 31); returns -1
-    /// for any other string (longer, escaped, or too close to the end of the input), which <see cref="ParseToWord"/>
+    /// for any other string (longer, escaped, or too close to the end of the input), which <see cref="ParseStringToTape"/>
     /// then parses. Needs <see cref="HasShortPath"/>.
     /// </summary>
     /// <remarks>
@@ -144,8 +144,8 @@ internal static class StringParser
     }
 
     /// <summary>
-    /// For the tape builder of streams: parses a string value as <see cref="ParseToWord"/> does and writes its word to
-    /// the tape itself. <paramref name="srcAndD"/> packs the input offset (low half) and the string buffer offset;
+    /// For the tape builder of streams: parses a string value as <see cref="Parse"/> does and writes its word to the tape
+    /// itself. <paramref name="srcAndD"/> packs the input offset (low half) and the string buffer offset;
     /// <paramref name="tapeAndPos"/> packs the tape index (low half) and the next structural, which this method only
     /// passes through. Out of line: the strings that <see cref="TryShort"/> leaves.
     /// </summary>
@@ -153,6 +153,9 @@ internal static class StringParser
     /// <remarks>
     /// The cursors go through the call, in and out, rather than staying live across it in the caller's frame: around
     /// a call, the register allocator of the whole state machine saves and restores every one of them, in each record.
+    /// With AVX-512 VBMI and VBMI2, the escape blocks run here, inlined, from the first byte of the string: one call rather
+    /// than two (this method, then <see cref="ParseEscapes512"/>), and the first 32 bytes, which <see cref="TryShort"/> has
+    /// just looked at, are not looked at again.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static Cursors ParseStringToTape(ReadOnlySpan<byte> buf, byte[] dst, ulong[] tape, ulong srcAndD, ulong tapeAndPos)
@@ -186,33 +189,6 @@ internal static class StringParser
         }
         tape[(int)(uint)tapeAndPos] = word;
         return new Cursors(tapeAndPos + 1, end);
-    }
-
-    /// <summary>
-    /// Parses a string as <see cref="Parse"/> does and returns its tape word, of type <paramref name="type"/>, with the
-    /// offset in <paramref name="dst"/> one past what it wrote; a word of 0 if the string is invalid. Out of line: the
-    /// strings that <see cref="TryShort"/> leaves.
-    /// </summary>
-    /// <remarks>
-    /// With AVX-512 VBMI and VBMI2, the escape blocks run here, inlined, from the first byte of the string: one call
-    /// rather than two (this method, then <see cref="ParseEscapes512"/>), and the first 32 bytes, which
-    /// <see cref="TryShort"/> has just looked at, are not looked at again. A string with escapes in each record (the
-    /// compressed-JSON demo's) costs 10 cycles less.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    public static StringWord ParseToWord(byte type, ReadOnlySpan<byte> buf, int src, byte[] dst, int d)
-    {
-        int end = UsesEscapeBlocks ? EscapeBlocks(buf, src, dst, d) : Parse(buf, src, dst, d);
-        if (end < 0)
-        {
-            return default;
-        }
-        int length = end - d;
-        if ((uint)length < TapeType.LongString)
-        {
-            return new StringWord(TapeType.Make(type, ((ulong)(uint)length << TapeType.StringLengthShift) | (uint)d), end);
-        }
-        return new StringWord(TapeBuilder.LongStringWord(type, dst, d, length), end + 4);
     }
 
     /// <summary>
@@ -270,7 +246,7 @@ internal static class StringParser
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static int ParseEscapes512(ReadOnlySpan<byte> buf, int src, byte[] strings, int d) => EscapeBlocks(buf, src, strings, d);
 
-    /// <summary>The body of <see cref="ParseEscapes512"/>, inlined into <see cref="ParseToWord"/> as well.</summary>
+    /// <summary>The body of <see cref="ParseEscapes512"/>, inlined into <see cref="ParseStringToTape"/> as well.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int EscapeBlocks(ReadOnlySpan<byte> buf, int src, byte[] strings, int d)
     {
@@ -741,14 +717,4 @@ internal readonly struct Cursors(ulong tapeAndPos, long end)
 
     /// <summary>The offset in the string buffer one past the string's bytes; negative for an invalid string.</summary>
     public readonly long End = end;
-}
-
-/// <summary>A string's tape word and the end of its bytes in the string buffer (<see cref="StringParser.ParseToWord"/>).</summary>
-internal readonly struct StringWord(ulong word, int end)
-{
-    /// <summary>The tape word; 0 for an invalid string.</summary>
-    public readonly ulong Word = word;
-
-    /// <summary>The offset in the string buffer one past the string's bytes.</summary>
-    public readonly int End = end;
 }

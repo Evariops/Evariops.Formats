@@ -54,7 +54,7 @@ It needs no stack either. While a container is open, its opening word on the tap
 
 The parser owns three buffers and reuses them from one parse to the next: the structural positions, one `uint` per input byte; the tape, sized after stage 1 to `min(length + 3, 2 × structurals + 2)` words; and the strings, one byte per input byte. `ParseMany` adds a fourth, the structural characters, one byte per input byte, which it allocates the first time it runs. Once they have grown to the largest document, parsing allocates nothing.
 
-All told, a parser holds about 10 bytes per byte of the largest document it has read, for JSON of short objects, and 13 at most, when every byte is a structural: 4 for the positions, 1 for the strings, and 8 per word of tape. `SimdJsonParser.RetainedBytes` gives the exact figure.
+All told, a parser holds about 10 bytes per byte of the largest document it has read, for JSON of short objects, and 13 at most, when every byte is a structural: 4 for the positions, 1 for the strings, and 8 per word of tape. `ParseMany` adds one. When a buffer is too small, it grows by half at least, so that documents each a little larger than the last do not allocate every time: a parser that has read such a sequence holds up to half more than those figures, 19.5 bytes per byte at the very worst, or 21 with `ParseMany`. `EnsureCapacity` sizes the buffers exactly. `SimdJsonParser.RetainedBytes` gives the exact figure.
 
 ## Strings
 
@@ -72,13 +72,15 @@ Documents with scattered numbers keep parsing them in place, while their bytes a
 
 ## Reading the tape
 
-A `SimdJsonElement` is 16 bytes: the parser's buffers, a position on the tape, and the *generation* of the parse it came from. Each parse, successful or not, bumps the generation, so an element kept from an earlier parse throws instead of reading another document's values. Its methods read the tape directly: an object's members are the words between its start and its end, and the number of items is in its first word.
+A `SimdJsonElement` is 16 bytes: the parser's buffers, a position on the tape, and the *generation* of the parse it came from. Each parse, successful or not, bumps the generation, so an element kept from an earlier parse throws instead of reading another document's values. Whatever else writes over the tape or replaces it does the same: the next document of a stream, `EnsureCapacity`. Its methods read the tape directly: an object's members are the words between its start and its end, and the number of items is in its first word.
 
 `SimdJsonReader` walks the tape forward, token by token. Since every word says what it is, it keeps no stack and `Skip` jumps over a container in one step, using the end position its first word holds. It is the fastest way to visit every value, and the code generated for typed reads uses it.
 
 `ParseMany` reads newline-delimited JSON and concatenated documents. It runs stage 1 once over the whole input, then stage 2 as the documents are read. For it, stage 1 also writes the character of each structural next to its position, in a fourth buffer, so that stage 2 reads the commas, colons and brackets in order rather than from the input at each position.
 
 Stage 2 builds small documents a few at a time: one call goes on to the next document while it has written fewer than 64 tape words, and the documents lie one after the other on the tape. This saves the call and its checks for each record, about 3 % of the operations on D. Lemire's records of 162 bytes. It stops at a few documents on purpose. The code that reads a document right after its parse tests the same values that stage 2 just went through, a boolean or the length of an array, and the CPU predicts those branches from its recent history. With twenty documents per call, that history no longer holds the document's parse when its turn comes, and the mispredictions undo the gain.
+
+A stream is a struct, and `foreach` enumerates a copy of it. The structural positions do not change while the copies go on, but the tape does: each copy remembers the generation it gave its last document, and when the parser's differs, another one has written over the tape, so it builds its next documents again from the positions.
 
 ## Typed reads and writes
 
@@ -88,7 +90,7 @@ Typed reads and writes come from a Roslyn source generator that ships in the pac
 
 **Writing** copies each property name as a UTF-8 literal that already holds its quotes, colon and comma. Doubles are formatted with Ryu, which finds the shortest digits that parse back to the same value. The output is byte for byte that of `double.TryFormat`, 2 to 2.7 times as fast. Dates follow System.Text.Json's ISO 8601 format.
 
-When a read fails, the generated code returns at once with an error code. The JSON path of the value at fault is computed from its tape position, and only when an exception is built: `TryDeserialize` never pays for it.
+When a read fails, the generated code returns at once with an error code. The JSON path of the value at fault is computed from its tape position, and only when an exception is built: the `TryDeserialize` that returns the code alone never pays for it, and the one that gives the exception builds it without throwing it.
 
 ## Safety
 

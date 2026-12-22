@@ -132,8 +132,10 @@ public sealed partial class SimdJsonParser
     /// <summary>The bytes that the parser's buffers hold, which it keeps from one parse to the next.</summary>
     /// <remarks>
     /// <para>
-    /// The buffers grow to fit the largest document parsed, and are then reused: about 11 bytes per byte of that
-    /// document for typical JSON, 14 at most, plus one byte per input byte once <see cref="ParseMany"/> has run.
+    /// The buffers grow to fit the largest document parsed, and are then reused: about 10 bytes per byte of that document
+    /// for JSON of short objects, 13 at most, and one more once <see cref="ParseMany"/> has run. They grow by half at least,
+    /// so that documents each a little larger than the last do not allocate every time: up to half more than those figures
+    /// after such a sequence. <see cref="EnsureCapacity"/> sizes them exactly, for the worst case.
     /// </para>
     /// <para>
     /// A caller that keeps parsers, in a pool or a thread-static field, compares this number with its own cap and drops a
@@ -160,8 +162,14 @@ public sealed partial class SimdJsonParser
     /// Pre-allocates the buffers for documents up to <paramref name="maxLength"/> bytes, so that parsing them never allocates.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Call it before a parse. Larger buffers replace those of the last parse, whose elements and stream then throw
+    /// <see cref="InvalidOperationException"/>, as after another parse; when the buffers are large enough, nothing changes.
+    /// </para>
+    /// <para>
     /// <see cref="ParseMany"/> needs one more byte per input byte, which its first call allocates; after it, this method
     /// sizes that buffer too.
+    /// </para>
     /// </remarks>
     /// <param name="maxLength">Largest document to parse without allocating, in bytes.</param>
     /// <exception cref="ArgumentOutOfRangeException">
@@ -171,12 +179,20 @@ public sealed partial class SimdJsonParser
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxLength);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxLength, MaxInputLength);
+        // Worst case for the tape: every byte a structural (see TryParse).
+        int words = maxLength + 3 + TapeSlack;
+        if (maxLength <= _capacity && words <= _document.Tape.Length)
+        {
+            return;
+        }
+        // The new buffers hold nothing of the last parse.
+        _document.Invalidate();
+        _inputVersion++;
         if (maxLength > _capacity)
         {
             Grow(maxLength, exact: true);
         }
-        // Worst case for the tape: every byte a structural (see TryParse).
-        _document.EnsureTape(maxLength + 3 + TapeSlack, exact: true);
+        _document.EnsureTape(words, exact: true);
     }
 
     /// <summary>Parses a UTF-8 JSON document.</summary>

@@ -1,1 +1,6 @@
 #nullable enable
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserializeArray<T>(System.ReadOnlySpan<byte> utf8Json, out T?[]? value) -> Evariops.Formats.SimdJson.SimdJsonError
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserializeArray<T>(System.ReadOnlySpan<byte> utf8Json, out T?[]? value, out Evariops.Formats.SimdJson.SimdJsonException? exception) -> Evariops.Formats.SimdJson.SimdJsonError
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserializeList<T>(System.ReadOnlySpan<byte> utf8Json, out System.Collections.Generic.List<T?>? value) -> Evariops.Formats.SimdJson.SimdJsonError
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserializeList<T>(System.ReadOnlySpan<byte> utf8Json, out System.Collections.Generic.List<T?>? value, out Evariops.Formats.SimdJson.SimdJsonException? exception) -> Evariops.Formats.SimdJson.SimdJsonError
+static Evariops.Formats.SimdJson.SimdJsonSerializer.TryDeserialize<T>(System.ReadOnlySpan<byte> utf8Json, out T? value, out Evariops.Formats.SimdJson.SimdJsonException? exception) -> Evariops.Formats.SimdJson.SimdJsonError

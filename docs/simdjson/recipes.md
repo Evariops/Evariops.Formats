@@ -15,7 +15,7 @@ This page shows how to get the most out of SimdJson in the situations that come 
 
 ## Keeping parsers
 
-A parser keeps its buffers at the size of the largest document it has read, about ten times that size. That is what makes it fast on the next document, and what makes a rare large document expensive to keep. `SimdJsonParser.RetainedBytes` says how much a parser holds: keep parsers only within a budget of your own.
+A parser keeps its buffers at the size of the largest document it has read, about ten times that size ([up to twice that in the worst case](architecture.md#stage-2-and-the-tape)). That is what makes it fast on the next document, and what makes a rare large document expensive to keep. `SimdJsonParser.RetainedBytes` says how much a parser holds: keep parsers only within a budget of your own.
 
 [SimdJsonParserPool](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/SimdJsonParserPool.cs) is a pool of a few parsers that any thread can rent, with a budget for all of them together, 128 MiB by default. A budget rather than a cap per parser keeps a few large parsers when large documents come often, and drops them when too many come at once:
 
@@ -80,7 +80,9 @@ Do not hold the span that `SimdJsonSerializer.Serialize` returns across an `awai
 
 `Deserialize<T>` throws a `SimdJsonException` whose `Error` says what went wrong and whose `Path` says where (`$.items[3].id`). When a failure is rare, as with the responses of a known API, catch it once and wrap it: that costs nothing when the read succeeds, and the error comes from the same parse. [ReadErrors.Read](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/ReadErrors.cs) does that.
 
-`TryDeserialize<T>` returns the code without an exception, but not the path: use it to try one type and then another, not to report an error.
+When failures are common, as with request bodies from anyone, do not throw at all: `parser.TryDeserialize(utf8Json, out T? value, out SimdJsonException? exception)` gives the same exception, with its path, without throwing it. It costs an object instead of the unwinding of the stack, and nothing when the read succeeds.
+
+`TryDeserialize<T>` without that parameter returns the code alone, and does not work the path out: use it to try one type and then another.
 
 ## Polymorphic types
 

@@ -109,6 +109,36 @@ public sealed partial class SimdJsonParser
         return array;
     }
 
+    /// <summary>Reads a JSON array of <typeparamref name="T"/> values into a new array (see <see cref="DeserializeArray{T}"/>), without throwing.</summary>
+    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="value">The array on success, <c>null</c> for a JSON <c>null</c>; <c>null</c> on failure too.</param>
+    /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
+    public SimdJsonError TryDeserializeArray<T>(ReadOnlySpan<byte> utf8Json, out T?[]? value)
+        where T : ISimdJsonSerializable<T>
+    {
+        value = null;
+        SimdJsonError error = TryParseForRead(utf8Json, out SimdJsonReader reader);
+        return error != SimdJsonError.None ? error : TryReadArray(ref reader, out value) ? SimdJsonError.None : ErrorOf(reader);
+    }
+
+    /// <summary>
+    /// Reads a JSON array of <typeparamref name="T"/> values into a new array, and on failure gives the exception that
+    /// <see cref="DeserializeArray{T}"/> would throw, without throwing it (see
+    /// <see cref="TryDeserialize{T}(ReadOnlySpan{byte}, out T, out SimdJsonException)"/>).
+    /// </summary>
+    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="value">The array on success, <c>null</c> for a JSON <c>null</c>; <c>null</c> on failure too.</param>
+    /// <param name="exception">On failure, what went wrong and where; <c>null</c> on success.</param>
+    /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
+    public SimdJsonError TryDeserializeArray<T>(ReadOnlySpan<byte> utf8Json, out T?[]? value, out SimdJsonException? exception)
+        where T : ISimdJsonSerializable<T>
+    {
+        value = null;
+        SimdJsonError error = TryParseForRead(utf8Json, out SimdJsonReader reader);
+        exception = error != SimdJsonError.None ? new SimdJsonException(error) : TryReadArray(ref reader, out value) ? null : reader.CreateException();
+        return exception?.Error ?? SimdJsonError.None;
+    }
+
     /// <summary>Reads a JSON array of <typeparamref name="T"/> values into a new list; <c>null</c> for a JSON <c>null</c>.</summary>
     /// <exception cref="SimdJsonException">The input is not valid JSON, or it does not fit (<see cref="SimdJsonException.Path"/> tells where).</exception>
     public List<T?>? DeserializeList<T>(ReadOnlySpan<byte> utf8Json)
@@ -120,6 +150,36 @@ public sealed partial class SimdJsonParser
             throw reader.CreateException();
         }
         return list;
+    }
+
+    /// <summary>Reads a JSON array of <typeparamref name="T"/> values into a new list (see <see cref="DeserializeList{T}"/>), without throwing.</summary>
+    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="value">The list on success, <c>null</c> for a JSON <c>null</c>; <c>null</c> on failure too.</param>
+    /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
+    public SimdJsonError TryDeserializeList<T>(ReadOnlySpan<byte> utf8Json, out List<T?>? value)
+        where T : ISimdJsonSerializable<T>
+    {
+        value = null;
+        SimdJsonError error = TryParseForRead(utf8Json, out SimdJsonReader reader);
+        return error != SimdJsonError.None ? error : TryReadList(ref reader, out value) ? SimdJsonError.None : ErrorOf(reader);
+    }
+
+    /// <summary>
+    /// Reads a JSON array of <typeparamref name="T"/> values into a new list, and on failure gives the exception that
+    /// <see cref="DeserializeList{T}"/> would throw, without throwing it (see
+    /// <see cref="TryDeserialize{T}(ReadOnlySpan{byte}, out T, out SimdJsonException)"/>).
+    /// </summary>
+    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="value">The list on success, <c>null</c> for a JSON <c>null</c>; <c>null</c> on failure too.</param>
+    /// <param name="exception">On failure, what went wrong and where; <c>null</c> on success.</param>
+    /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
+    public SimdJsonError TryDeserializeList<T>(ReadOnlySpan<byte> utf8Json, out List<T?>? value, out SimdJsonException? exception)
+        where T : ISimdJsonSerializable<T>
+    {
+        value = null;
+        SimdJsonError error = TryParseForRead(utf8Json, out SimdJsonReader reader);
+        exception = error != SimdJsonError.None ? new SimdJsonException(error) : TryReadList(ref reader, out value) ? null : reader.CreateException();
+        return exception?.Error ?? SimdJsonError.None;
     }
 
     /// <summary>
@@ -156,15 +216,31 @@ public sealed partial class SimdJsonParser
     /// <summary>Parses with number offsets (throws on invalid JSON) and returns a reader on the root's first token.</summary>
     private SimdJsonReader ParseForRead(ReadOnlySpan<byte> utf8Json)
     {
-        SimdJsonError error = TryParseCore<KeepNumberOffsets>(utf8Json, out _);
+        SimdJsonError error = TryParseForRead(utf8Json, out SimdJsonReader reader);
         if (error != SimdJsonError.None)
         {
             ThrowParseError(error);
         }
-        SimdJsonReader reader = RootReader(SkipByteOrderMark(utf8Json));
-        reader.Read();
         return reader;
     }
+
+    /// <summary>Parses with number offsets and gives a reader on the root's first token; <c>default</c> for invalid JSON.</summary>
+    private SimdJsonError TryParseForRead(ReadOnlySpan<byte> utf8Json, out SimdJsonReader reader)
+    {
+        SimdJsonError error = TryParseCore<KeepNumberOffsets>(utf8Json, out _);
+        if (error != SimdJsonError.None)
+        {
+            reader = default;
+            return error;
+        }
+        reader = RootReader(SkipByteOrderMark(utf8Json));
+        reader.Read();
+        return SimdJsonError.None;
+    }
+
+    /// <summary>The error of a read that failed: an implementation written by hand may return false without setting one.</summary>
+    private static SimdJsonError ErrorOf(in SimdJsonReader reader)
+        => reader.Error == SimdJsonError.None ? SimdJsonError.InvalidValue : reader.Error;
 
     /// <summary>A reader over the root of the last parse, with its input (after the byte order mark) for exact numbers.</summary>
     private SimdJsonReader RootReader(ReadOnlySpan<byte> utf8Json)
