@@ -56,9 +56,11 @@ The tests of the ASP.NET Core package talk to a real Kestrel, over HTTP, in mini
 | Check | What it catches |
 |:--|:--|
 | The tests on Linux x64 and Linux ARM64, with .NET 10 and .NET 11 | a difference on one architecture or one runtime; on ARM64, a bug in the NEON paths, which only CI runs on hardware |
-| The tests with every kernel the runner supports | a kernel that disagrees with the others |
-| A Native AOT sample, published and run on Linux x64 | a trimming or AOT warning in the generated code (warnings are errors), or a value it reads or writes wrong |
-| The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package |
+| The tests with every kernel the runner supports; the summary of the run lists them, with a warning when AVX-512 is not among them | a kernel that disagrees with the others |
+| The library's tests again on x64, without AVX-512, then without AVX2, then without any SIMD | a bug in the paths that strings and numbers take on lesser processors: they follow the processor, whatever kernel a test asks for |
+| The tables of powers of five and ten, generated again | a table edited by hand, or a generator that no longer writes it |
+| A Native AOT sample, published and run on Linux x64 and Linux ARM64 | a trimming or AOT warning in the generated code (warnings are errors), or a value it reads or writes wrong |
+| The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package, or with the documentation of internal members |
 | The repository's hooks: betterleaks and zizmor | a secret in a commit, an unsafe workflow |
 
 The build of the tests fetches their data first, and missing data fails a test rather than skipping it, on CI as anywhere else. The benchmarks are built, so that they keep compiling, but never run: their figures mean something on a quiet machine only.
@@ -86,8 +88,10 @@ The other two are for the dataset benchmarks, and come when they are first neede
 ```sh
 dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
+dotnet test --project tests/Evariops.Formats.SimdJson.AspNetCore.Tests -c Release
+dotnet test --project samples/Evariops.Formats.SimdJson.Recipes -c Release
 ```
 
-The first project runs on .NET 10 and on .NET 11, one after the other. Its first build downloads the data, in a few seconds.
+Each project runs on .NET 10 and on .NET 11. The first build of the first one downloads the data, in a few seconds.
 
-To test another kernel than the best one, turn the instruction sets off: `DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to the 128-bit kernel, `DOTNET_EnableHWIntrinsic=0` to the scalar one.
+To test as on a lesser processor, turn instruction sets off: `DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to the 128-bit kernel, `DOTNET_EnableHWIntrinsic=0` to the scalar one. `SIMDJSON_EXPECTED_KERNEL=Avx2`, for instance, makes the run fail if its best kernel is another, as CI does.
