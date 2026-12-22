@@ -32,9 +32,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # CI mirror of the local prek hooks: local hooks can be bypassed.
+      # CI mirror of the local prek hooks: local hooks can be bypassed. Renovate moves the version (renovate.json).
       - name: prek run --all-files
-        run: pipx run prek run --all-files
+        run: pipx run prek==0.6.1 run --all-files
 
   zizmor:
     name: Workflow security (zizmor)
@@ -112,19 +112,47 @@ jobs:
       - name: Build
         run: dotnet build Evariops.Formats.slnx -c Release ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
 
+      # The tables of the number parser and formatter are generated, and nobody reads them: what is committed must be what
+      # the generators write.
+      - name: Generated tables
+        run: |
+          dotnet run tools/GeneratePowersOfFive.cs
+          dotnet run tools/GenerateRyuTables.cs
+          if ! git diff --exit-code --stat -- src; then
+            echo "::error::a generated table differs from what its generator in tools/ writes: run it again, and commit"
+            exit 1
+          fi
+
+      # The kernels that a run tests are those of its runner: KernelTests writes them in the summary of the run.
       - name: Test
         run: |
           dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
+          if [[ "$RUNNER_ARCH" == X64 ]] && ! grep -q Avx512 "$GITHUB_STEP_SUMMARY"; then
+            echo "::warning title=AVX-512 not tested::this runner has no AVX-512: run the job again for another one, or the tests on a machine that has it"
+          fi
           dotnet test tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release --no-build
           dotnet test samples/Evariops.Formats.SimdJson.Recipes -c Release --no-build
           dotnet test tests/Evariops.Formats.SimdJson.AspNetCore.Tests -c Release --no-build
 
+      # The same tests on lesser processors. Strings and numbers take the best path of the processor, whatever kernel a test
+      # asks for: only these runs test their other paths. Each names the kernel it is for, and KernelTests fails if the
+      # switch no longer leaves that one.
+      - name: Test without AVX-512, without AVX2, without SIMD
+        if: runner.arch == 'X64'
+        run: |
+          DOTNET_EnableAVX512=0 SIMDJSON_EXPECTED_KERNEL=Avx2 dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
+          DOTNET_EnableAVX2=0 SIMDJSON_EXPECTED_KERNEL=Vector128 dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
+          DOTNET_EnableHWIntrinsic=0 SIMDJSON_EXPECTED_KERNEL=Scalar dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
+
       # The generated code under Native AOT: the sample publishes without a trimming or AOT warning (warnings are
       # errors), then checks what it reads and writes.
       - name: Native AOT sample
-        if: matrix.os == 'ubuntu-26.04'
+        env:
+          RUNTIME: ${{ runner.arch == 'ARM64' && 'linux-arm64' || 'linux-x64' }}
         run: |
-          dotnet publish samples/Evariops.Formats.SimdJson.AotSample -c Release -r linux-x64 -o "$RUNNER_TEMP/aot"
+          # What Native AOT links with; the images of GitHub's runners are not all the same.
+          command -v clang > /dev/null || { sudo apt-get update && sudo apt-get install -y clang zlib1g-dev; }
+          dotnet publish samples/Evariops.Formats.SimdJson.AotSample -c Release -r "$RUNTIME" -o "$RUNNER_TEMP/aot"
           "$RUNNER_TEMP/aot/Evariops.Formats.SimdJson.AotSample"
 
       - name: Pack
@@ -161,6 +189,13 @@ jobs:
               "lib/net11\\.0/$name\\.dll" "lib/net11\\.0/$name\\.xml" "$@"; do
               if ! grep -qxE "$entry" <<< "$contents"; then
                 echo "::error::$package has no $entry"
+                exit 1
+              fi
+            done
+            # The comments of internal members stay out of the package (tools/TrimDocumentation.cs).
+            for framework in net10.0 net11.0; do
+              if unzip -p "$package" "lib/$framework/$assembly.xml" | grep -q '<member name="[A-Z]:[^"]*\.Internal\.'; then
+                echo "::error::the documentation of $package for $framework holds internal members"
                 exit 1
               fi
             done

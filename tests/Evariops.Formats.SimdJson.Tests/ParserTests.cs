@@ -223,6 +223,31 @@ public class ParserTests
     }
 
     [Fact]
+    public void Elements_end_when_EnsureCapacity_replaces_the_buffers()
+    {
+        var parser = new SimdJsonParser();
+        parser.EnsureCapacity(1000);
+        SimdJsonElement root = parser.Parse("{\"a\":[1,\"b\"]}"u8);
+        parser.EnsureCapacity(1000);   // large enough: nothing changes
+        parser.EnsureCapacity(10);
+        Assert.Equal("{\"a\":[1,\"b\"]}", root.ToJsonString());
+
+        SimdJsonArrayEnumerator items = root["a"].EnumerateArray();
+        parser.EnsureCapacity(1001);
+        Assert.Throws<InvalidOperationException>(() => root.ValueKind);
+        Assert.Throws<InvalidOperationException>(() => root["a"]);
+        Assert.Throws<InvalidOperationException>(() => root.ToJsonString());
+        Assert.Throws<InvalidOperationException>(() => items.MoveNext());
+
+        // The tape alone too small: a document of strings leaves one smaller than the worst case.
+        parser = new SimdJsonParser();
+        root = parser.Parse(Encoding.UTF8.GetBytes("[\"" + new string('a', 5000) + "\"]"));
+        parser.EnsureCapacity(5000);
+        Assert.Throws<InvalidOperationException>(() => root.ValueKind);
+        Assert.Equal(1, parser.Parse("[1]"u8)[0].GetInt64());
+    }
+
+    [Fact]
     public void Enumerates_arrays_and_objects()
     {
         var parser = new SimdJsonParser();

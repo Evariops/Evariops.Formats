@@ -81,15 +81,35 @@ public class NdjsonStreamsTests
     }
 
     [Fact]
-    public async Task An_invalid_line_stops_the_stream()
+    public async Task An_invalid_line_stops_the_stream_after_the_lines_before_it()
     {
         var pipe = new Pipe();
-        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes("{\"id\":1}\n{\"id\":2,}\n"), TestContext.Current.CancellationToken);
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes("{\"id\":1}\n{\"id\":\"two\"}\n{\"id\":3}\n"), TestContext.Current.CancellationToken);
         await pipe.Writer.CompleteAsync();
-        await Assert.ThrowsAsync<SimdJsonException>(async () =>
+        var read = new List<long>();
+        InvalidDataException error = await Assert.ThrowsAsync<InvalidDataException>(async () =>
         {
-            await foreach (Item _ in NdjsonStreams.ReadAsync<Item>(pipe.Reader, cancellationToken: TestContext.Current.CancellationToken))
+            await foreach (Item item in NdjsonStreams.ReadAsync<Item>(pipe.Reader, cancellationToken: TestContext.Current.CancellationToken))
             {
+                read.Add(item.Id);
+            }
+        });
+        Assert.Equal([1], read);
+        Assert.StartsWith("Line 2 ", error.Message);
+        Assert.Equal("$.id", Assert.IsType<SimdJsonException>(error.InnerException).Path);
+    }
+
+    [Fact]
+    public async Task A_line_longer_than_the_limit_is_refused_when_it_came_whole()
+    {
+        var pipe = new Pipe();
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes("{\"id\":1}\n{\"id\":2,\"name\":\"" + new string('a', 10_000) + "\"}\n{\"id\":3}\n"), TestContext.Current.CancellationToken);
+        await pipe.Writer.CompleteAsync();
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        {
+            await foreach (Item item in NdjsonStreams.ReadAsync<Item>(pipe.Reader, maxLineBytes: 4096, TestContext.Current.CancellationToken))
+            {
+                Assert.Equal(1, item.Id);
             }
         });
     }

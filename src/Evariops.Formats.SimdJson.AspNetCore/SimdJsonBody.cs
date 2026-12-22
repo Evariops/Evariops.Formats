@@ -16,14 +16,21 @@ namespace Evariops.Formats.SimdJson.AspNetCore;
 /// go. A body that is not JSON is answered 415, JSON that does not fit <typeparamref name="T"/> 400, with the JSON path
 /// of the value at fault in the message, as System.Text.Json's binding answers. The server's limit on the size of a
 /// request body applies (Kestrel answers 413 beyond it, 30 MB by default): SimdJson takes about ten times a body's size
-/// while it reads it.
+/// while it reads it, so give each endpoint the limit it needs, with
+/// <c>.WithMetadata(new RequestSizeLimitAttribute(bytes))</c>.
+/// </para>
+/// <para>
+/// A body in another charset than UTF-8, named by its Content-Type, is transcoded first; one that .NET does not know is
+/// answered 415.
 /// </para>
 /// <para>OpenAPI sees the parameter as a JSON body of type <typeparamref name="T"/>.</para>
 /// </remarks>
 public sealed class SimdJsonBody<T> : IEndpointParameterMetadataProvider
     where T : ISimdJsonSerializable<T>
 {
-    private SimdJsonBody(T? value) => Value = value;
+    /// <summary>Creates a body that holds <paramref name="value"/>, to call a handler without a request: in its tests.</summary>
+    /// <param name="value">The value.</param>
+    public SimdJsonBody(T? value) => Value = value;
 
     /// <summary>The value the body holds; <c>null</c> for a body that reads <c>null</c>.</summary>
     public T? Value { get; }
@@ -31,11 +38,11 @@ public sealed class SimdJsonBody<T> : IEndpointParameterMetadataProvider
     /// <summary>Reads the body: minimal APIs call this for a parameter of this type.</summary>
     /// <param name="context">The request.</param>
     /// <returns>The body.</returns>
-    /// <exception cref="BadHttpRequestException">415 for a body that is not JSON, 400 for JSON that does not read.</exception>
+    /// <exception cref="BadHttpRequestException">415 for a body that is not JSON or whose charset is unknown, 400 for JSON that does not read.</exception>
     public static async ValueTask<SimdJsonBody<T>?> BindAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return new SimdJsonBody<T>(await Bodies.ReadAsync<T>(context.Request, context.RequestAborted).ConfigureAwait(false));
+        return new SimdJsonBody<T>(await RequestBodies.ReadAsync<T>(context.Request, context.RequestAborted).ConfigureAwait(false));
     }
 
     /// <summary>Says that the endpoint accepts a JSON body of type <typeparamref name="T"/>, for OpenAPI.</summary>

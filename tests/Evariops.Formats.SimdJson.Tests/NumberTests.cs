@@ -29,6 +29,17 @@ public class NumberTests
             $"{number}: got {actual:R} (0x{BitConverter.DoubleToInt64Bits(actual):X16}), expected {expected:R} (0x{BitConverter.DoubleToInt64Bits(expected):X16})");
     }
 
+    [Fact]
+    public void Ties_followed_by_zeros_round_to_even()
+    {
+        // The README gives this number among the differences from System.Text.Json, whose JsonElement rounds it up.
+        var parser = new SimdJsonParser();
+        Assert.Equal(1e16, ParseDouble(parser, "10000000000000001.00000"));
+        Assert.Equal(10000000000000004.0, ParseDouble(parser, "10000000000000003.00000"));
+        AssertSameAsBcl(parser, "10000000000000001.00000");
+        AssertSameAsBcl(parser, "13555243883405077.000");
+    }
+
     [Theory]
     [InlineData("0.0")]
     [InlineData("-0.0")]

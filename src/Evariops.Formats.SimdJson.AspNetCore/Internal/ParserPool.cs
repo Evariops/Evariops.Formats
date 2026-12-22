@@ -8,33 +8,56 @@ namespace Evariops.Formats.SimdJson.AspNetCore.Internal;
 internal sealed class ParserPool(long maxRetainedBytes, int size)
 {
     private readonly SimdJsonParser?[] _parsers = new SimdJsonParser?[size];
+    private long _maxRetainedBytes = maxRetainedBytes;
     private long _retainedBytes;
 
-    /// <summary>The pool of the process: 128 MiB, two parsers per processor at most.</summary>
+    /// <summary>The pool of the process: <see cref="SimdJsonRequestParsers"/> sets its budget; two parsers per processor at most.</summary>
     public static ParserPool Shared { get; } = new(128 << 20, Environment.ProcessorCount * 2);
+
+    /// <summary>What the parsers in the pool may hold, all together. Lowered, it drops the parsers beyond it at once.</summary>
+    public long MaxRetainedBytes
+    {
+        get => Volatile.Read(ref _maxRetainedBytes);
+        set
+        {
+            Volatile.Write(ref _maxRetainedBytes, value);
+            for (int i = 0; i < _parsers.Length && RetainedBytes > value; i++)
+            {
+                Take(i);
+            }
+        }
+    }
 
     /// <summary>What the parsers in the pool hold, all together.</summary>
     public long RetainedBytes => Volatile.Read(ref _retainedBytes);
 
     public SimdJsonParser Rent()
     {
-        SimdJsonParser?[] parsers = _parsers;
-        for (int i = 0; i < parsers.Length; i++)
+        for (int i = 0; i < _parsers.Length; i++)
         {
-            SimdJsonParser? parser = parsers[i];
-            if (parser is not null && Interlocked.CompareExchange(ref parsers[i], null, parser) == parser)
+            if (Take(i) is SimdJsonParser parser)
             {
-                Interlocked.Add(ref _retainedBytes, -parser.RetainedBytes);
                 return parser;
             }
         }
         return new SimdJsonParser();
     }
 
+    private SimdJsonParser? Take(int i)
+    {
+        SimdJsonParser? parser = _parsers[i];
+        if (parser is null || Interlocked.CompareExchange(ref _parsers[i], null, parser) != parser)
+        {
+            return null;
+        }
+        Interlocked.Add(ref _retainedBytes, -parser.RetainedBytes);
+        return parser;
+    }
+
     public void Return(SimdJsonParser parser)
     {
         long bytes = parser.RetainedBytes;
-        if (Interlocked.Add(ref _retainedBytes, bytes) <= maxRetainedBytes)
+        if (Interlocked.Add(ref _retainedBytes, bytes) <= MaxRetainedBytes)
         {
             SimdJsonParser?[] parsers = _parsers;
             for (int i = 0; i < parsers.Length; i++)

@@ -4,6 +4,7 @@ using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -39,6 +40,10 @@ public class MinimalApiTests
         });
         app.MapGet("/orders/{count:int}", (int count) => SimdJsonResults.Array(Enumerable.Range(0, count).Select(i => new Order { Id = i, Customer = "c" + i })));
         app.MapGet("/stream/{count:int}", (int count) => SimdJsonResults.Array(Orders(count)));
+        app.MapPost("/created", (SimdJsonBody<Order> body) => SimdJsonResults.Created("/orders/" + body.Value!.Id, body.Value));
+        app.MapPost("/small", (SimdJsonBody<Order> body) => Results.NoContent()).WithMetadata(new RequestSizeLimitAttribute(1000));
+        app.MapGet("/sequence", async (HttpResponse response) => await response.WriteAsSimdJsonArrayAsync(new[] { new Line { Quantity = 1 }, null }, response.HttpContext.RequestAborted));
+        app.MapGet("/both", async (HttpResponse response) => await response.WriteAsSimdJsonArrayAsync(new Both(), response.HttpContext.RequestAborted));
         app.MapGet("/written", async (HttpResponse response) => await response.WriteAsSimdJsonAsync(new Order { Id = 1 }, response.HttpContext.RequestAborted));
     }, maxRequestBodySize: maxRequestBodySize);
 
@@ -51,6 +56,20 @@ public class MinimalApiTests
                 await Task.Yield();
             }
             yield return new Order { Id = i, Customer = "c" + i };
+        }
+    }
+
+    /// <summary>A sequence of both kinds: the call compiles, and takes the asynchronous one.</summary>
+    private sealed class Both : IEnumerable<Line>, IAsyncEnumerable<Line>
+    {
+        public IEnumerator<Line> GetEnumerator() => throw new NotSupportedException();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public async IAsyncEnumerator<Line> GetAsyncEnumerator(CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            yield return new Line { Quantity = 5 };
         }
     }
 
@@ -88,6 +107,50 @@ public class MinimalApiTests
         await using Server server = await StartAsync(maxRequestBodySize: 10_000);
         using HttpResponseMessage response = await server.Client.PostAsync("/orders", Json(OrderJson(1000)), Cancel);
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_endpoint_has_its_own_body_size_limit()
+    {
+        await using Server server = await StartAsync();
+        using HttpResponseMessage small = await server.Client.PostAsync("/small", Json(OrderJson(1)), Cancel);
+        Assert.Equal(HttpStatusCode.NoContent, small.StatusCode);
+        using HttpResponseMessage large = await server.Client.PostAsync("/small", Json(OrderJson(1000)), Cancel);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, large.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("utf-16")]
+    [InlineData("UTF-16BE")]
+    [InlineData("iso-8859-1")]
+    [InlineData("\"utf-8\"")]
+    public async Task A_body_in_another_charset_is_transcoded(string charset)
+    {
+        await using Server server = await StartAsync();
+        const string json = """{"id":7,"customer":"Zoé","lines":null}""";
+        foreach ((string path, string body, string expected) in new[]
+        {
+            ("/orders", json, json),
+            ("/lines", string.Concat(Enumerable.Repeat("{\"product\":\"é\",\"quantity\":3}\n", 2000)), "2000 6000"),
+        })
+        {
+            using var content = new ByteArrayContent(Encoding.GetEncoding(charset.Trim('"')).GetBytes(body));
+            content.Headers.TryAddWithoutValidation("Content-Type", "application/json; charset=" + charset);
+            using HttpResponseMessage response = await server.Client.PostAsync(path, content, Cancel);
+            Assert.Equal(expected, await response.Content.ReadAsStringAsync(Cancel));
+        }
+    }
+
+    [Theory]
+    [InlineData("/orders")]
+    [InlineData("/lines")]
+    public async Task An_unknown_charset_is_a_415(string path)
+    {
+        await using Server server = await StartAsync();
+        using var content = new ByteArrayContent("{}"u8.ToArray());
+        content.Headers.TryAddWithoutValidation("Content-Type", "application/json; charset=klingon");
+        using HttpResponseMessage response = await server.Client.PostAsync(path, content, Cancel);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, response.StatusCode);
     }
 
     [Fact]
@@ -153,6 +216,36 @@ public class MinimalApiTests
     }
 
     [Fact]
+    public async Task Sequences_are_written_by_the_extension()
+    {
+        await using Server server = await StartAsync();
+        Assert.Equal("""[{"product":null,"quantity":1},null]""", await server.Client.GetStringAsync("/sequence", Cancel));
+        Assert.Equal("""[{"product":null,"quantity":5}]""", await server.Client.GetStringAsync("/both", Cancel));
+    }
+
+    [Fact]
+    public async Task A_created_result_has_its_location()
+    {
+        await using Server server = await StartAsync();
+        using HttpResponseMessage response = await server.Client.PostAsync("/created", Json(OrderJson(1)), Cancel);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal("/orders/7", response.Headers.Location!.OriginalString);
+        Assert.Equal(OrderJson(1), await response.Content.ReadAsStringAsync(Cancel));
+    }
+
+    [Fact]
+    public void A_handler_is_tested_without_a_request()
+    {
+        static SimdJsonCreatedResult<Order> Handler(SimdJsonBody<Order> body) => SimdJsonResults.Created(null, body.Value);
+
+        var order = new Order { Id = 7 };
+        SimdJsonCreatedResult<Order> result = Handler(new SimdJsonBody<Order>(order));
+        Assert.Same(order, result.Value);
+        Assert.Null(result.Location);
+        Assert.Equal(StatusCodes.Status201Created, result.StatusCode);
+    }
+
+    [Fact]
     public async Task OpenAPI_sees_the_body_and_the_responses()
     {
         await using Server server = await StartAsync();
@@ -167,5 +260,8 @@ public class MinimalApiTests
 
         RouteEndpoint list = endpoints.Single(e => e.RoutePattern.RawText == "/orders/{count:int}");
         Assert.Contains(list.Metadata.GetOrderedMetadata<IProducesResponseTypeMetadata>(), m => m.Type == typeof(Order[]));
+
+        RouteEndpoint created = endpoints.Single(e => e.RoutePattern.RawText == "/created");
+        Assert.Equal(StatusCodes.Status201Created, created.Metadata.GetOrderedMetadata<IProducesResponseTypeMetadata>().Single(m => m.Type == typeof(Order)).StatusCode);
     }
 }

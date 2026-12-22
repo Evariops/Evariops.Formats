@@ -271,6 +271,11 @@ public class SerializationTests
         var parser = new SimdJsonParser();
         Assert.Equal(2, parser.Deserialize<InternalType>("{\"Value\":1,\"Value\":2}"u8)!.Value);
         Assert.Equal(2, parser.Deserialize<Collections>("{\"Dictionary\":{\"a\":1,\"a\":2}}"u8)!.Dictionary!["a"]);
+
+        // Elements give the first, a documented difference from typed reads and from System.Text.Json.
+        SimdJsonElement root = parser.Parse("{\"Value\":1,\"Value\":2}"u8);
+        Assert.Equal((1, 1, 1), (root["Value"u8].GetInt32(), root["Value"].GetInt32(), root.AtPointer("/Value"u8).GetInt32()));
+        Assert.Equal(2, root.GetPropertyCount());
     }
 
     [Fact]

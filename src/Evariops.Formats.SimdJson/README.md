@@ -75,7 +75,7 @@ foreach (SimdJsonElement document in parser.ParseMany(utf8Lines))
 }
 ```
 
-Documents may be separated by whitespace or by nothing at all (`{"a":1}{"b":2}`), and a document may span several lines. The stream ends at the first invalid document, where the loop throws `SimdJsonException`. Calling `TryMoveNext` yourself gets the error code instead, and `CurrentOffset` says where the invalid document starts: skip its line and call `ParseMany` again on the rest. Stage 1 checks the whole input before the first document, though: invalid UTF-8, a control character in a string or an unclosed string anywhere fails the stream before it starts.
+Documents may be separated by whitespace or by nothing at all (`{"a":1}{"b":2}`), and a document may span several lines. The stream ends at the first invalid document, where the loop throws `SimdJsonException`. Calling `TryMoveNext` yourself gets the error code instead, and `CurrentOffset` says where the invalid document starts: skip its line and call `ParseMany` again on the rest. (`foreach` works on a copy of the stream, a struct, so the `CurrentOffset` of your own does not move: to stop and go on, call `MoveNext` or `TryMoveNext`.) Stage 1 checks the whole input before the first document, though: invalid UTF-8, a control character in a string or an unclosed string anywhere fails the stream before it starts.
 
 ### Without exceptions
 
@@ -87,19 +87,19 @@ if (error != SimdJsonError.None)
 }
 ```
 
-`TryParse` and `TryDeserialize` return an error code where `Parse` and `Deserialize` throw `SimdJsonException`, as the `OperationStatus` methods of .NET do: the code says why, without an exception. `TryMoveNext` returns false at the end of a stream and on an error, and its code tells them apart.
+`TryParse` and `TryDeserialize` return an error code where `Parse` and `Deserialize` throw `SimdJsonException`, as the `OperationStatus` methods of .NET do: the code says why, without an exception. When you need the message and the JSON path too, `TryDeserialize` has an overload that gives the exception without throwing it ([when a read fails](#when-a-read-fails)). `TryMoveNext` returns false at the end of a stream and on an error, and its code tells them apart.
 
 ### How long values live
 
 An element reads the parser's buffers, and **the next parse overwrites them**, successful or not; with `ParseMany`, the next document does. So:
 
-- an element, an enumerator or a reader from an earlier parse throws `InvalidOperationException` instead of reading another document's values;
+- an element, an enumerator or a reader from an earlier parse throws `InvalidOperationException` instead of reading another document's values; so does one from before an `EnsureCapacity` that had to replace the buffers;
 - a `ReadOnlySpan<byte>` you get from the parser, a string or a property name, points into its buffers: copy it to keep it past the next parse;
 - a parser is not thread-safe: use one per thread.
 
 ### How much memory a parser keeps
 
-A parser keeps its buffers at the size of the largest document it has read: about 10 bytes per byte of that document for JSON of short objects, 13 at most, and one byte more per input byte once it has run `ParseMany`. `RetainedBytes` gives the exact figure.
+A parser keeps its buffers at the size of the largest document it has read: about 10 bytes per byte of that document for JSON of short objects, 13 at most, and one more once it has run `ParseMany`. The buffers grow by half at least, so that documents each a little larger than the last do not allocate every time: after such a sequence, a parser holds up to half more than that. `RetainedBytes` gives the exact figure.
 
 A parser that reads one large document then many small ones keeps the large one's buffers. If you keep parsers in a pool or a thread-static field, compare `RetainedBytes` with your own cap after each use and drop a parser above it: the next one starts small.
 
@@ -124,6 +124,8 @@ finally
 SimdJson reads strict JSON (RFC 8259): no comments, no trailing commas. It validates all of the UTF-8, and skips a leading byte order mark. A lone surrogate such as `\uD800` is refused (`InvalidEscape`).
 
 Integers up to `long.MaxValue` are stored as `Int64`, larger ones up to `ulong.MaxValue` as `UInt64`, anything beyond as `Double`; `-0` is the integer 0. A number beyond the range of `double`, such as `1e400`, is refused (`InvalidNumber`), as simdjson does. When `ToJsonString` and `WriteTo` write a value back, a double whose shortest form is an integer gets a `.0` (`1.0`, `-0.0`, `100.0` for `1e2`), so that it parses back as a double, with its sign.
+
+An object may have two properties with one name, as the RFC allows: `TryGetProperty`, `GetProperty` and the indexer give the **first**, `EnumerateObject` and the reader both, and typed reads keep the **last**, as System.Text.Json does everywhere. If you check a document through its elements and then read it into a type, the two can see different values: check the object you have read instead.
 
 Documents can nest 1,024 levels deep by default (`MaxDepth`, a constructor argument). Parsing uses no stack at any depth.
 
@@ -186,7 +188,7 @@ The rules and attributes are System.Text.Json's, so one set of annotations serve
 | Scalars | `bool`, every integer type, `float`, `double`, `decimal`, `char`, `string`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid`, `Uri`, `byte[]` as Base64, enums, and `Nullable<T>` of these |
 | Objects | classes, structs and records marked `[SimdJsonSerializable]`, nested or recursive, generic or not, and any type that implements `ISimdJsonSerializable<T>` by hand |
 | Collections | arrays, jagged ones included; `List<T>` and the interfaces it implements (`IList<T>`, `IEnumerable<T>`, `IReadOnlyList<T>`...); `Dictionary<string, T>` and its interfaces |
-| Members | public properties, written if they have a public getter and read if they have a setter or an `init` accessor; fields and non-public members marked `[JsonInclude]`; members of base types, after the type's own, in System.Text.Json's order |
+| Members | public properties, written if they have a public getter and read if they have a setter or an `init` accessor; fields and non-public members marked `[JsonInclude]`; members of base types, after the type's own, in System.Text.Json's order. A member that hides one of a base type (`new`, `override`) is settled as System.Text.Json settles it: a private one hides nothing, and two that have different JSON names are both written |
 | Construction | the public parameterless constructor, or else the only public one, or the one marked `[JsonConstructor]`, whose parameters match members by name, ignoring case, and take their default value when the JSON lacks them; `init` and `required` members |
 | Attributes | `[JsonPropertyName]`, `[JsonIgnore]` and its conditions, `[JsonInclude]`, `[JsonRequired]`, `[JsonPropertyOrder]`, `[JsonConstructor]`, `[JsonUnmappedMemberHandling(Disallow)]`, enums as names with `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` and `[JsonStringEnumMemberName]` |
 | Naming | camelCase, snake_case and kebab-case, with System.Text.Json's algorithms, set on the type or for a whole assembly (`[assembly: SimdJsonSerializable(...)]`) |
@@ -204,7 +206,7 @@ public sealed partial class Page<T> where T : ISimdJsonSerializable<T>
 Page<Tweet>? page = parser.Deserialize<Page<Tweet>>(utf8Json);
 ```
 
-Anything else is a build error that names the member and the reason, never a silent difference: custom converters, polymorphism, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, dictionary keys other than strings, type parameters without that constraint, and types nested in a generic type (`SIMDJSON001` to `SIMDJSON006`). Polymorphism takes a few lines by hand: [the recipes](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md#polymorphic-types) show how. A type with such an error still gets generated code, which throws, so that the code using it compiles and the build reports that one error. `SIMDJSON007` reports a failure of the generator itself on one type, without losing the others.
+Anything else is a build error that names the member and the reason, never a silent difference: custom converters, on a member, a type or an enum (a class derived from `JsonStringEnumConverter` is one), polymorphism, unions, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, dictionary keys other than strings, type parameters without that constraint, and types nested in a generic type (`SIMDJSON001` to `SIMDJSON006`). So is any other attribute of System.Text.Json, such as those .NET 11 adds: `[JsonNamingPolicy]`, `[JsonIgnore]` on a type, `[JsonUnion]`. And so is a declaration that System.Text.Json itself refuses at run time, such as a required member marked `[JsonIgnore]`. Polymorphism takes a few lines by hand: [the recipes](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md#polymorphic-types) show how. A type with such an error still gets generated code, which throws, so that the code using it compiles and the build reports that one error. `SIMDJSON007` reports a failure of the generator itself on one type, without losing the others.
 
 ### How values convert
 
@@ -216,17 +218,18 @@ Typed reads and writes stop at 64 levels of nesting by default, as System.Text.J
 
 ### Where it differs from System.Text.Json
 
-Three differences, all deliberate:
+Four differences, all deliberate:
 
 - **Escaping.** SimdJson escapes the minimum: `"`, `\` and control characters. It writes other text as UTF-8. That is what System.Text.Json writes with `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`, but for the few characters that encoder still escapes (U+007F to U+009F, U+2028, U+2029, characters outside the BMP...). System.Text.Json's default also escapes non-ASCII and HTML-sensitive characters.
 
   If your JSON ends up in an HTML page or a `<script>` element, a string must not be able to end it: set `EscapeHtml` on the serializer or the writer. It then escapes `<`, `>`, `&`, `'`, U+2028 and U+2029 too, as six-character escapes like System.Text.Json's, in strings, dictionary keys and the strings of elements. Property names and enum names come from your code and are written as declared.
 - **Strict input.** The JSON is validated as `Parse` validates it, everywhere in the document, including in a property the type does not have, which System.Text.Json skips without reading. So comments, trailing commas, invalid UTF-8, numbers beyond the range of `double` and lone surrogates are refused.
 - **`float` rounding.** A number exactly halfway between two `float` values, written with more digits than a `double` keeps, rounds to the even one, as `float.Parse` and exact arithmetic do. System.Text.Json reads it through `Utf8Parser`, which rounds it up. This concerns about 2,000 of 300,000 numbers drawn at such midpoints, and SimdJson is the correct one.
+- **`double` rounding.** The same goes for a `double`: a number exactly halfway between two of them and followed by zeros, such as `10000000000000001.00000`, rounds to the even one, `10000000000000000`, as `double.Parse` does. System.Text.Json reads `10000000000000002`.
 
 ### When a read fails
 
-`Deserialize<T>` throws `SimdJsonException`, and `TryDeserialize<T>` returns the same code without throwing. For invalid JSON, the code is the parser's. For valid JSON that does not fit the type, it is one of `UnexpectedType`, `NumberOutOfRange`, `InvalidValue`, `MissingRequiredProperty` or `UnknownProperty`, and the exception's `Path` says where:
+`Deserialize<T>` throws `SimdJsonException`, and `TryDeserialize<T>` returns the same code without throwing. A second overload of `TryDeserialize<T>` also gives that exception as an `out` parameter, with its message and its path, without throwing it: that is the one for input that is often invalid, such as request bodies from anyone. `TryDeserializeArray<T>` and `TryDeserializeList<T>` have both forms. For invalid JSON, the code is the parser's. For valid JSON that does not fit the type, it is one of `UnexpectedType`, `NumberOutOfRange`, `InvalidValue`, `MissingRequiredProperty` or `UnknownProperty`, and the exception's `Path` says where:
 
 ```
 The JSON number 40000 does not fit in short. Path: $.items[3].count.
@@ -252,7 +255,7 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 
 | Type | What it does |
 |:--|:--|
-| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `RetainedBytes`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `TryDeserialize<T>`, `DeserializeArray<T>`, `DeserializeList<T>`, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
+| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `RetainedBytes`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `DeserializeArray<T>` and `DeserializeList<T>`, each with its `Try` forms, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
 | `SimdJsonElement` | A value of the document: `ValueKind`, `NumberType`, `GetInt64` and the other getters with their `TryGet` forms, `GetUtf8String`, `TryCopyString`, `ValueEquals`, indexers by position and by name, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo`, `ToJsonString`. |
 | `SimdJsonProperty` | A property: `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |

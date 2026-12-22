@@ -330,6 +330,71 @@ public class ApiTests
         Assert.True(e.Path!.Length < 100, e.Path);
     }
 
+    [Theory]
+    [InlineData("x")]
+    [InlineData("é")]
+    [InlineData("語")]
+    [InlineData("\U0001F600")]
+    [InlineData("a\U0001F600")]
+    [InlineData("x語")]
+    public void A_name_is_cut_at_the_same_place_whatever_its_length(string unit)
+    {
+        // Decoded in part when it is long: the path is the one of the whole name, cut after 64 characters, never inside one.
+        string cut = string.Concat(Enumerable.Repeat(unit, 64))[..64];
+        cut = char.IsHighSurrogate(cut[^1]) ? cut[..^1] : cut;
+        foreach (int length in new[] { 65, 66, 67, 68, 69, 70, 97, 130, 196, 197, 198, 199, 200, 5000 })
+        {
+            string name = string.Concat(Enumerable.Repeat(unit, length));
+            byte[] json = Encoding.UTF8.GetBytes("{\"Dictionary\":{\"" + name + "\":\"not a number\"}}");
+            new SimdJsonParser().TryDeserialize(json, out Collections? _, out SimdJsonException? e);
+            Assert.Equal("$.Dictionary['" + cut + "...']", e!.Path);
+        }
+    }
+
+    [Fact]
+    public void Arrays_and_lists_read_without_throwing()
+    {
+        var parser = new SimdJsonParser();
+        foreach (string input in new[] { "[{\"X\":1},{\"X\":true}]", "[{\"X\":1}", "{}", "3", "[{\"X\":1}] x", "" })
+        {
+            byte[] json = Encoding.UTF8.GetBytes(input);
+            SimdJsonException thrown = Assert.Throws<SimdJsonException>(() => parser.DeserializeArray<Point>(json));
+            Assert.Equal(thrown.Error, parser.TryDeserializeArray(json, out Point[]? array));
+            Assert.Null(array);
+            Assert.Equal(thrown.Error, parser.TryDeserializeArray(json, out array, out SimdJsonException? given));
+            Assert.Null(array);
+            Assert.Equal((thrown.Error, thrown.Path, thrown.Message), (given!.Error, given.Path, given.Message));
+
+            thrown = Assert.Throws<SimdJsonException>(() => parser.DeserializeList<Point>(json));
+            Assert.Equal(thrown.Error, parser.TryDeserializeList(json, out List<Point>? list));
+            Assert.Null(list);
+            Assert.Equal(thrown.Error, parser.TryDeserializeList(json, out list, out given));
+            Assert.Null(list);
+            Assert.Equal((thrown.Error, thrown.Path, thrown.Message), (given!.Error, given.Path, given.Message));
+        }
+
+        Assert.Equal(SimdJsonError.None, parser.TryDeserializeArray("[{\"X\":1},{}]"u8, out Point[]? points, out SimdJsonException? none));
+        Assert.Null(none);
+        Assert.Equal([1.0, 0], points!.Select(p => p.X));
+        Assert.Equal(SimdJsonError.None, parser.TryDeserializeList("[{\"X\":1},{}]"u8, out List<Point>? values, out none));
+        Assert.Null(none);
+        Assert.Equal([1.0, 0], values!.Select(p => p.X));
+        Assert.Equal(SimdJsonError.None, parser.TryDeserializeArray("null"u8, out points));
+        Assert.Null(points);
+        Assert.Equal(SimdJsonError.None, parser.TryDeserializeList("null"u8, out values));
+        Assert.Null(values);
+    }
+
+    [Fact]
+    public void The_static_TryDeserialize_gives_the_exception_too()
+    {
+        Assert.Equal(SimdJsonError.UnexpectedType, SimdJsonSerializer.TryDeserialize("{\"X\":\"one\"}"u8, out Point _, out SimdJsonException? e));
+        Assert.Equal("$.X", e!.Path);
+        Assert.Equal(SimdJsonError.None, SimdJsonSerializer.TryDeserialize("{\"X\":2}"u8, out Point point, out e));
+        Assert.Null(e);
+        Assert.Equal(2, point.X);
+    }
+
     [Fact]
     public void TryDeserialize_gives_the_exception_Deserialize_would_throw_without_throwing_it()
     {

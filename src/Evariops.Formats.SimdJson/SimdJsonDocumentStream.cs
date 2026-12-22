@@ -8,8 +8,15 @@ namespace Evariops.Formats.SimdJson;
 /// <c>foreach</c>.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The current document is valid until the stream moves on, or its parser parses anything else. The stream reads the
 /// input: keep it unchanged while enumerating.
+/// </para>
+/// <para>
+/// The stream is a struct: <c>foreach</c> enumerates a copy of it, and leaves the stream itself where it was, with its
+/// <see cref="CurrentOffset"/>. To go on after an error, or to stop and go on later, call <see cref="MoveNext"/> or
+/// <see cref="TryMoveNext"/> yourself.
+/// </para>
 /// </remarks>
 public ref struct SimdJsonDocumentStream
 {
@@ -28,7 +35,8 @@ public ref struct SimdJsonDocumentStream
     private int _generation;
     private int _offset;
     // The documents built by one call of the tape builder (see TapeBuilder.BuildNext): the tape index of the next one's
-    // root, and the structural after the last one.
+    // root, and the structural after the last one. They are on the tape as long as the document's generation is the one
+    // this stream gave it: a copy of the stream (foreach makes one) that moves on writes over them.
     private int _following;
     private int _built;
     private bool _keepNumberOffsets; // for typed reads (see INumberOffsets)
@@ -68,11 +76,11 @@ public ref struct SimdJsonDocumentStream
     /// <summary>
     /// The offset in the input of the first byte of the current document; after an error, of the invalid document (0 for
     /// the errors of the whole input: invalid UTF-8, a control character in a string, an unclosed string, a too large
-    /// input).
+    /// input). A <c>foreach</c> does not move it (see the remarks of the type).
     /// </summary>
     public readonly int CurrentOffset => _offset;
 
-    /// <summary>Returns this stream (enables <c>foreach</c>).</summary>
+    /// <summary>Returns a copy of this stream, at the same document (enables <c>foreach</c>): each moves on its own.</summary>
     public readonly SimdJsonDocumentStream GetEnumerator() => this;
 
     /// <summary>Parses the next document.</summary>
@@ -103,25 +111,25 @@ public ref struct SimdJsonDocumentStream
     {
         // The common case first, in as few instructions as possible: a document that is an array or an object, built
         // by the tape builder of streams with the documents that follow it, and taken from the tape (each document of
-        // NDJSON pays for this path). Within the documents of one call, only the version needs a test: the others hold
-        // from the call (the end of the input, an error, typed reads and a default stream all start a call).
+        // NDJSON pays for this path). Within the documents of one call, only the generation needs a test: the others hold
+        // from the call (the end of the input, an error, typed reads and a default stream all start a call). When it
+        // differs, something else has used the tape since: another input, an error below, or another copy of this
+        // stream, whose structurals are still there. This one then builds its documents again from where it is.
         int start = _next;
         SimdJsonParser? parser = _parser;
         int root = _following;
-        if (start != _built)
+        if (start == _built || parser!.Document.Generation != _generation)
         {
-            if (parser!.InputVersion != _version)
+            if (start >= _count || _done || parser is null || _keepNumberOffsets)
             {
-                SimdJsonParser.ThrowStreamReplaced();
+                return MoveNextSlow(out error);
             }
-        }
-        else if (start < _count && !_done && parser is not null && !_keepNumberOffsets)
-        {
             if (parser.InputVersion != _version)
             {
                 SimdJsonParser.ThrowStreamReplaced();
             }
             SimdJsonDocument built = parser.Document;
+            built.Generation++; // the call writes over the tape, whatever it returns: the documents before it end here
             ulong[] tape = built.Tape;
             int end = TapeBuilder.BuildNext<NoNumberOffsets>(_utf8Json, parser.Structurals, parser.Chars, tape, built.Strings, start, _bound, parser.MaxDepth);
             if (end <= 0)
@@ -138,10 +146,6 @@ public ref struct SimdJsonDocumentStream
             }
             _built = end;
             root = 1;
-        }
-        else
-        {
-            return MoveNextSlow(out error);
         }
         // The root's opening word points at its closing root word, which holds the next structural; the next
         // document's root follows it.

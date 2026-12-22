@@ -20,7 +20,7 @@ Beyond those, 3,000 random documents cover escapes, Unicode and numbers of every
 
 On simdjson's reference files, the tree SimdJson builds matches `JsonDocument`'s, doubles compared bit for bit, and `SimdJsonReader` returns the same tokens as `Utf8JsonReader`.
 
-Numbers get their own tests: 600,000 random values and the hard cases (subnormals, ties rounded to even, 2⁵³ + 1, more than 19 digits), each compared bit for bit with `double.Parse`. Writing a `double` is checked the other way round: the same bytes as `double.TryFormat` for every power of 2 and of 10 and their neighbours, 2 million random bit patterns, short decimals, integers and subnormals.
+Numbers get their own tests: 600,000 random values and the hard cases (subnormals, ties rounded to even, 2⁵³ + 1, more than 19 digits), each compared bit for bit with `double.Parse`. That is the reference rather than System.Text.Json, which rounds a few ties the wrong way ([the differences](../../src/Evariops.Formats.SimdJson/README.md#where-it-differs-from-systemtextjson)). Writing a `double` is checked the other way round: the same bytes as `double.TryFormat` for every power of 2 and of 10 and their neighbours, 2 million random bit patterns, short decimals, integers and subnormals.
 
 ## The kernels agree
 
@@ -35,7 +35,17 @@ The generated code is tested against System.Text.Json with reflection and the sa
 - random instances written to the same bytes (System.Text.Json with relaxed escaping), then read back;
 - 3,000 mutated documents, every model shape and attribute, error codes and paths, cycles, and struct reads that allocate nothing.
 
-The source generator has its own tests, which run it through Roslyn's `CSharpGeneratorDriver`: every diagnostic it reports, generated code that compiles without a warning and without unsafe code, pipeline steps that stay cached across unrelated edits, and naming policies that match `JsonNamingPolicy`.
+The generator promises System.Text.Json's behavior or a build error, never a silent difference. One test holds it to that for every attribute of `System.Text.Json.Serialization`: it lists them by reflection, puts each one, with each of its arguments, wherever C# allows it, compiles the result, and requires the same JSON and the same objects as System.Text.Json, or an error. An attribute that a later .NET adds is tested the day the tests run on it. The members that share a name with one of a base type go through the same comparison.
+
+The source generator has other tests of its own, which run it through Roslyn's `CSharpGeneratorDriver`: every diagnostic it reports, generated code that compiles without a warning and without unsafe code, pipeline steps that stay cached across unrelated edits, and naming policies that match `JsonNamingPolicy`.
+
+## Behind ASP.NET Core
+
+The tests of the ASP.NET Core package talk to a real Kestrel, over HTTP, in minimal APIs and in MVC. Three of its promises get more attention, because nothing shows when they break:
+
+- **What a handler reads does not depend on the network.** Bodies of newline-delimited JSON, valid and not, are cut in two at every byte, then in pieces of several sizes: the values read, the line at fault and the status must be the same each time. The same tests run on the recipe that the package's code comes from, so that neither gets a fix without the other.
+- **A response is whole or visibly broken.** Values fail to write after a few bytes, a few kilobytes and a few megabytes: the client gets the error page alone, or a connection that breaks, never the start of the JSON followed by the error.
+- **A model has one JSON.** In MVC, the same type is read and written alone, in arrays, lists and other sequences, with property names that only SimdJson's code gives it.
 
 ## Nothing allocated
 
@@ -46,9 +56,11 @@ The source generator has its own tests, which run it through Roslyn's `CSharpGen
 | Check | What it catches |
 |:--|:--|
 | The tests on Linux x64 and Linux ARM64, with .NET 10 and .NET 11 | a difference on one architecture or one runtime; on ARM64, a bug in the NEON paths, which only CI runs on hardware |
-| The tests with every kernel the runner supports | a kernel that disagrees with the others |
-| A Native AOT sample, published and run on Linux x64 | a trimming or AOT warning in the generated code (warnings are errors), or a value it reads or writes wrong |
-| The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package |
+| The tests with every kernel the runner supports; the summary of the run lists them, with a warning when AVX-512 is not among them | a kernel that disagrees with the others |
+| The library's tests again on x64, without AVX-512, then without AVX2, then without any SIMD | a bug in the paths that strings and numbers take on lesser processors: they follow the processor, whatever kernel a test asks for |
+| The tables of powers of five and ten, generated again | a table edited by hand, or a generator that no longer writes it |
+| A Native AOT sample, published and run on Linux x64 and Linux ARM64 | a trimming or AOT warning in the generated code (warnings are errors), or a value it reads or writes wrong |
+| The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package, or with the documentation of internal members |
 | The repository's hooks: betterleaks and zizmor | a secret in a commit, an unsafe workflow |
 
 The build of the tests fetches their data first, and missing data fails a test rather than skipping it, on CI as anywhere else. The benchmarks are built, so that they keep compiling, but never run: their figures mean something on a quiet machine only.
@@ -76,8 +88,10 @@ The other two are for the dataset benchmarks, and come when they are first neede
 ```sh
 dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
+dotnet test --project tests/Evariops.Formats.SimdJson.AspNetCore.Tests -c Release
+dotnet test --project samples/Evariops.Formats.SimdJson.Recipes -c Release
 ```
 
-The first project runs on .NET 10 and on .NET 11, one after the other. Its first build downloads the data, in a few seconds.
+Each project runs on .NET 10 and on .NET 11. The first build of the first one downloads the data, in a few seconds.
 
-To test another kernel than the best one, turn the instruction sets off: `DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to the 128-bit kernel, `DOTNET_EnableHWIntrinsic=0` to the scalar one.
+To test as on a lesser processor, turn instruction sets off: `DOTNET_EnableAVX512=0` falls back to AVX2, `DOTNET_EnableAVX2=0` to the 128-bit kernel, `DOTNET_EnableHWIntrinsic=0` to the scalar one. `SIMDJSON_EXPECTED_KERNEL=Avx2`, for instance, makes the run fail if its best kernel is another, as CI does.

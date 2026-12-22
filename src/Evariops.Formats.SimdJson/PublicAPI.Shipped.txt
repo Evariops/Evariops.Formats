@@ -101,8 +101,10 @@ Evariops.Formats.SimdJson.SimdJsonParser.DeserializeMany<T>(System.ReadOnlySpan<
 Evariops.Formats.SimdJson.SimdJsonParser.EnsureCapacity(int maxLength) -> void
 Evariops.Formats.SimdJson.SimdJsonParser.MaxDepth.get -> int
 Evariops.Formats.SimdJson.SimdJsonParser.Parse(System.ReadOnlySpan<byte> utf8Json) -> Evariops.Formats.SimdJson.SimdJsonElement
+Evariops.Formats.SimdJson.SimdJsonParser.RetainedBytes.get -> long
 Evariops.Formats.SimdJson.SimdJsonParser.SimdJsonParser(int maxDepth = 1024, int deserializeMaxDepth = 64) -> void
 Evariops.Formats.SimdJson.SimdJsonParser.TryDeserialize<T>(System.ReadOnlySpan<byte> utf8Json, out T? value) -> Evariops.Formats.SimdJson.SimdJsonError
+Evariops.Formats.SimdJson.SimdJsonParser.TryDeserialize<T>(System.ReadOnlySpan<byte> utf8Json, out T? value, out Evariops.Formats.SimdJson.SimdJsonException? exception) -> Evariops.Formats.SimdJson.SimdJsonError
 Evariops.Formats.SimdJson.SimdJsonParser.TryParse(System.ReadOnlySpan<byte> utf8Json, out Evariops.Formats.SimdJson.SimdJsonElement root) -> Evariops.Formats.SimdJson.SimdJsonError
 Evariops.Formats.SimdJson.SimdJsonProperty
 Evariops.Formats.SimdJson.SimdJsonProperty.Deconstruct(out System.ReadOnlySpan<byte> utf8Name, out Evariops.Formats.SimdJson.SimdJsonElement value) -> void

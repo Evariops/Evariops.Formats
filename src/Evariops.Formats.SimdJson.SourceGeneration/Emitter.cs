@@ -176,10 +176,21 @@ internal sealed class Emitter
                     Line($"present{i / 64} |= {Bit(i)};");
                 }
                 Line("continue;");
-            }))).ToArray();
-        if (readable.Length > 0)
+            }))).ToList();
+        if (_type.DisallowUnmapped)
         {
-            EmitNameSwitch("name", readable);
+            // The names that the type knows but does not read, those it writes from a property without a setter for
+            // instance, are skipped like System.Text.Json does: only the others are unknown.
+            readable.AddRange(members.Where(m => m.Setter == SetterKind.None).Select(m => m.JsonName).Concat(_type.IgnoredNames)
+                .Select(name => (Encoding.UTF8.GetBytes(name), (System.Action)(() =>
+                {
+                    Line("reader.Skip();");
+                    Line("continue;");
+                }))));
+        }
+        if (readable.Count > 0)
+        {
+            EmitNameSwitch("name", [.. readable]);
         }
         Line(_type.DisallowUnmapped
             ? $"return reader.Fail({Error}.UnknownProperty, {Literal(_type.DisplayName)});"
@@ -234,8 +245,12 @@ internal sealed class Emitter
                 ? $"SimdJsonInit{index}(ref result, {value});"
                 : $"SimdJsonInit{index}(result, {value});";
         }
-        return $"result.{member.Name} = {value};";
+        return $"{Access("result", member)} = {value};";
     }
+
+    /// <summary>A member of <paramref name="instance"/>, through the base type that declares it when another member hides it.</summary>
+    private static string Access(string instance, MemberModel member)
+        => member.Hidden ? $"(({member.DeclaringType}){instance}).{member.Name}" : $"{instance}.{member.Name}";
 
     /// <summary>Declares <paramref name="local"/> and reads it, returning false from the method when the value does not fit.</summary>
     private void EmitReadValue(TypeShape shape, string local)
@@ -323,7 +338,7 @@ internal sealed class Emitter
             {
                 continue;
             }
-            string expression = "value." + member.Name;
+            string expression = Access("value", member);
             string withComma = Utf8Literal("," + JsonString(_jsonNames[i]) + ":");
             string withoutComma = Utf8Literal(JsonString(_jsonNames[i]) + ":");
             string prefix = state switch

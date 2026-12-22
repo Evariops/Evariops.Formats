@@ -17,6 +17,9 @@ internal static class NamingPolicies
     public const int KebabCaseLower = 4;
     public const int KebabCaseUpper = 5;
 
+    /// <summary>Whether <see cref="Apply"/> has the algorithm of <paramref name="policy"/> (.NET 11 adds <c>PascalCase</c>, 6, which it does not have).</summary>
+    public static bool IsKnown(int policy) => policy is >= Unspecified and <= KebabCaseUpper;
+
     public static string Apply(int policy, string name) => policy switch
     {
         CamelCase => ToCamelCase(name),

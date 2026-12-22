@@ -217,6 +217,98 @@ public class ParseManyTests
         Assert.Equal(2, stream.Current[0].GetInt64());
     }
 
+    /// <summary>What may follow a document: another one, on the tape already or not, a scalar, an error, nothing.</summary>
+    public static TheoryData<string> Followers =>
+        ["{\"b\":[1,2,3]}", "5", "\"text\"", "-1.5", "null", "[1,[2,", "[1,x]", "{\"b\":7", "nul", "]", "{\"b\":\"\\q\"}", new string('[', 2000) + new string(']', 2000)];
+
+    [Theory]
+    [MemberData(nameof(Followers))]
+    public void Elements_end_when_the_stream_moves_on_whatever_comes_next(string follower)
+    {
+        // Enough documents before the last one for it to be in the same call of the tape builder, or not.
+        foreach (int before in new[] { 1, 2, 3, 40 })
+        {
+            var parser = new SimdJsonParser();
+            byte[] input = Utf8(string.Concat(Enumerable.Repeat("{\"a\":1,\"c\":[7,8]} ", before)) + follower);
+            SimdJsonDocumentStream stream = parser.ParseMany(input);
+            for (int i = 0; i < before; i++)
+            {
+                Assert.True(stream.MoveNext());
+            }
+            SimdJsonElement last = stream.Current;
+            Assert.Equal("{\"a\":1,\"c\":[7,8]}", last.ToJsonString());
+            stream.TryMoveNext(out _);
+            Assert.Throws<InvalidOperationException>(() => last.ToJsonString());
+            Assert.Throws<InvalidOperationException>(() => last["a"]);
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(200)]
+    public void A_copy_of_a_stream_moves_on_its_own(int length)
+    {
+        // Documents of several sizes, so that the tape builder makes one or many of them at a time, and scalars.
+        string[] documents = [.. Enumerable.Range(0, 60).Select(i => i % 7 == 3 ? i.ToString(CultureInfo.InvariantCulture)
+            : "{\"id\":" + i.ToString(CultureInfo.InvariantCulture) + ",\"v\":[" + string.Join(',', Enumerable.Repeat("0", length)) + "]}")];
+        byte[] input = Utf8(string.Join('\n', documents));
+        for (int first = 0; first < 12; first++)
+        {
+            for (int stop = first; stop < 60; stop += 5)
+            {
+                var parser = new SimdJsonParser();
+                SimdJsonDocumentStream stream = parser.ParseMany(input);
+                for (int i = 0; i < first; i++)
+                {
+                    Assert.True(stream.MoveNext());
+                    Assert.Equal(documents[i], stream.Current.ToJsonString());
+                }
+                int offset = stream.CurrentOffset;
+                int k = first;
+                foreach (SimdJsonElement document in stream)
+                {
+                    Assert.Equal(documents[k], document.ToJsonString());
+                    if (k++ == stop)
+                    {
+                        break;
+                    }
+                }
+                Assert.Equal(offset, stream.CurrentOffset);
+                for (int i = first; i < documents.Length; i++)
+                {
+                    Assert.True(stream.MoveNext());
+                    Assert.Equal(documents[i], stream.Current.ToJsonString());
+                }
+                Assert.False(stream.MoveNext());
+            }
+        }
+    }
+
+    [Fact]
+    public void Two_copies_of_a_stream_read_in_turn()
+    {
+        var parser = new SimdJsonParser();
+        string[] documents = [.. Enumerable.Range(0, 100).Select(i => $"{{\"id\":{i}}}")];
+        SimdJsonDocumentStream one = parser.ParseMany(Utf8(string.Join('\n', documents) + "\n[1,x]"));
+        Assert.True(one.MoveNext());
+        SimdJsonDocumentStream two = one;
+        for (int i = 1; i < documents.Length; i++)
+        {
+            Assert.True(one.MoveNext());
+            SimdJsonElement mine = one.Current;
+            Assert.Equal(documents[i], mine.ToJsonString());
+            Assert.True(two.MoveNext());
+            Assert.Equal(documents[i], two.Current.ToJsonString());
+            Assert.Throws<InvalidOperationException>(() => mine.ToJsonString());
+        }
+        SimdJsonError expected = new SimdJsonParser().TryParse("[1,x]"u8, out _);
+        Assert.False(one.TryMoveNext(out SimdJsonError error));
+        Assert.Equal(expected, error);
+        Assert.False(two.TryMoveNext(out error));
+        Assert.Equal(expected, error);
+    }
+
     [Fact]
     public void Another_parse_ends_the_stream()
     {
@@ -234,6 +326,13 @@ public class ParseManyTests
             SimdJsonDocumentStream stream = parser.ParseMany(input);
             stream.MoveNext();
             parser.ParseMany(input);
+            stream.TryMoveNext(out _);
+        });
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            SimdJsonDocumentStream stream = parser.ParseMany(input);
+            stream.MoveNext();
+            parser.EnsureCapacity(100_000);
             stream.TryMoveNext(out _);
         });
     }

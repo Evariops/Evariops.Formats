@@ -12,7 +12,7 @@ namespace Evariops.Formats.SimdJson;
 /// <para>
 /// <see cref="Serialize{T}(T)"/> returns a span over that buffer, valid until the next call on this serializer. A
 /// serializer is not thread-safe: use one per thread, or the static methods (<see cref="SerializeToUtf8Bytes{T}"/>,
-/// <see cref="SerializeToString{T}"/>, <see cref="Deserialize{T}"/>, <see cref="TryDeserialize{T}"/>), which keep one serializer and one parser per thread.
+/// <see cref="SerializeToString{T}"/>, <see cref="Deserialize{T}"/>, <see cref="TryDeserialize{T}(ReadOnlySpan{byte}, out T)"/>), which keep one serializer and one parser per thread.
 /// They keep the parser only while it holds at most 2 MiB (<see cref="SimdJsonParser.RetainedBytes"/>), which documents up
 /// to about 200 KB need: above that size each call builds a new parser, so keep your own to read large documents often.
 /// </para>
@@ -238,6 +238,29 @@ public sealed class SimdJsonSerializer
         }
     }
 
+    /// <summary>
+    /// Reads a value of type <typeparamref name="T"/> from UTF-8 JSON, and on failure gives the exception that
+    /// <see cref="Deserialize{T}"/> would throw, without throwing it: its code, its message and the path of the value at
+    /// fault (see <see cref="SimdJsonParser.TryDeserialize{T}(ReadOnlySpan{byte}, out T, out SimdJsonException)"/>).
+    /// </summary>
+    /// <param name="utf8Json">The JSON text (a leading UTF-8 byte order mark is skipped).</param>
+    /// <param name="value">The value on success, <c>default</c> otherwise.</param>
+    /// <param name="exception">On failure, what went wrong and where; <c>null</c> on success.</param>
+    /// <returns><see cref="SimdJsonError.None"/> on success, the error code otherwise.</returns>
+    public static SimdJsonError TryDeserialize<T>(ReadOnlySpan<byte> utf8Json, out T? value, out SimdJsonException? exception)
+        where T : ISimdJsonSerializable<T>
+    {
+        SimdJsonParser parser = RentParser();
+        try
+        {
+            return parser.TryDeserialize(utf8Json, out value, out exception);
+        }
+        finally
+        {
+            ReturnParser(parser);
+        }
+    }
+
     // ------------------------------------------------------------------ internals
 
     /// <summary>
@@ -252,8 +275,8 @@ public sealed class SimdJsonSerializer
     }
 
     /// <summary>
-    /// Keeps the parser for the thread only if what it holds is small: its buffers grow to about 13 bytes per input byte
-    /// (structural index, tape, strings), and each thread of a server would otherwise keep its largest input's.
+    /// Keeps the parser for the thread only if what it holds is small (see <see cref="SimdJsonParser.RetainedBytes"/>): each
+    /// thread of a server would otherwise keep the buffers of its largest input.
     /// </summary>
     private static void ReturnParser(SimdJsonParser parser)
     {

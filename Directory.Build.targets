@@ -1,0 +1,16 @@
+<Project>
+
+  <!--
+    The documentation in a package holds what its users can see: the compiler writes the comments of internal members too
+    (see tools/TrimDocumentation.cs). At pack time only, on the files about to be packed, both targets at once; the next
+    build copies the compiler's own file again.
+  -->
+  <Target Name="TrimPackedDocumentation" BeforeTargets="GenerateNuspec" Condition="'$(IsPackable)' == 'true' and '$(GenerateDocumentationFile)' == 'true'">
+    <ItemGroup>
+      <_PackedFramework Include="$(TargetFrameworks)" />
+      <_PackedAssembly Include="@(_PackedFramework->'&quot;$(MSBuildProjectDirectory)/$(BaseOutputPath)$(Configuration)/%(Identity)/$(AssemblyName).dll&quot;')" />
+    </ItemGroup>
+    <Exec Command="dotnet run --file &quot;$(MSBuildThisFileDirectory)tools/TrimDocumentation.cs&quot; -- @(_PackedAssembly, ' ')" />
+  </Target>
+
+</Project>
