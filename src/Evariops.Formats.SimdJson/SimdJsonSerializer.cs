@@ -276,6 +276,12 @@ public sealed class SimdJsonSerializer
         return (length <= SmallDocument ? s_smallParsers.Take(out home) : s_largeParsers.Take()) ?? new SimdJsonParser();
     }
 
+    /// <summary>A parser for documents that are not small, or for many of them (<see cref="SimdJsonLines"/>).</summary>
+    internal static SimdJsonParser RentLargeParser() => s_largeParsers.Take() ?? new SimdJsonParser();
+
+    /// <summary>Gives back a parser of <see cref="RentLargeParser"/>.</summary>
+    internal static void ReturnLargeParser(SimdJsonParser parser) => s_largeParsers.Put(parser);
+
     private static void ReturnParser(SimdJsonParser parser, int length, int home)
     {
         if (length <= SmallDocument)

@@ -82,6 +82,8 @@ Stage 2 builds small documents a few at a time: one call goes on to the next doc
 
 A stream is a struct, and `foreach` enumerates a copy of it. The structural positions do not change while the copies go on, but the tape does: each copy remembers the generation it gave its last document, and when the parser's differs, another one has written over the tape, so it builds its next documents again from the positions.
 
+`SimdJsonLines` reads one document per line on several cores. The input is cut at the first newline past every 128 KiB, and each task takes the next block with a parser of its own. Finding the cut needs no parse, because JSON allows no newline in a string; a document over several lines is refused wherever it falls, so that the result does not depend on the cuts. The block and what its parser writes stay in the L2 cache, which is why a single task already parses up to 15 % faster than `ParseMany` over 64 MiB. Larger blocks were no faster. A block that fails is read again line by line, from the line at fault: stage 1 checks its whole input first, and the caller must get the lines before. The blocks are taken in order, so once one has failed and those taken before it are read, the first failure is known. A parser belongs to a task's block and never to a thread, and goes back to the pool of the static methods at the end.
+
 ## Typed reads and writes
 
 Typed reads and writes come from a Roslyn source generator that ships in the package. For each type marked `[SimdJsonSerializable]`, it applies System.Text.Json's rules at build time (members, names, constructors, attributes) and writes the implementation of `ISimdJsonSerializable<T>`: two static methods, one to read the type and one to write it.
@@ -125,6 +127,7 @@ The code the generator writes into your assemblies follows the same rules, and i
 |:--|:--|
 | `SimdJsonParser.cs` | the entry point: buffers, kernel selection, `Parse`, `TryParse`, `ParseMany` |
 | `SimdJsonParser.Deserialize.cs` | typed reads: `Deserialize`, `TryDeserialize`, root arrays, `DeserializeMany` |
+| `SimdJsonLines.cs`, `Internal/LineBlocks.cs` | one document per line, on several cores |
 | `SimdJsonElement.cs`, `SimdJsonEnumerators.cs` | random access to the tape, and the struct enumerators |
 | `SimdJsonReader.cs` | the forward reader, and the typed reads the generated code calls |
 | `SimdJsonReader.WithoutTape.cs` | the reader on the text and its structurals, without a tape |

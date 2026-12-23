@@ -53,12 +53,21 @@ public ref struct SimdJsonDocumentStream<T>
         {
             return true;
         }
+        return TryMoveNextFromTape(out SimdJsonException? exception) || (exception is null ? false : throw exception);
+    }
+
+    /// <summary><see cref="MoveNext"/> without throwing its exception.</summary>
+    internal bool TryMoveNextOrExplain(out SimdJsonException? exception)
+    {
+        exception = null;
+        return _documents.TryReadNext(out _current) || TryMoveNextFromTape(out exception);
+    }
+
+    private bool TryMoveNextFromTape(out SimdJsonException? exception)
+    {
         if (!_documents.TryMoveNext(out SimdJsonError error))
         {
-            if (error != SimdJsonError.None)
-            {
-                throw new SimdJsonException(error);
-            }
+            exception = error == SimdJsonError.None ? null : new SimdJsonException(error);
             return false;
         }
         SimdJsonReader reader = DocumentReader();
@@ -66,8 +75,10 @@ public ref struct SimdJsonDocumentStream<T>
         if (!T.TryReadJson(ref reader, out _current))
         {
             _current = default;
-            throw reader.CreateException();
+            exception = reader.CreateException();
+            return false;
         }
+        exception = null;
         return true;
     }
 
@@ -100,6 +111,9 @@ public ref struct SimdJsonDocumentStream<T>
         error = reader.Error == SimdJsonError.None ? SimdJsonError.InvalidValue : reader.Error;
         return false;
     }
+
+    /// <summary>The documents that the values are read from.</summary>
+    internal readonly SimdJsonDocumentStream Documents => _documents;
 
     private readonly SimdJsonReader DocumentReader()
     {

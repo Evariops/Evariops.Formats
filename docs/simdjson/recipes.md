@@ -11,6 +11,7 @@ This page shows how to get the most out of SimdJson in the situations that come 
 | a document to explore, or two to compare | `parser.Parse`, then `SimdJsonElement` | random access: indexers, `TryGetProperty`, `AtPointer` |
 | a whole document to visit once | `element.CreateReader()` | the fastest way through every value |
 | many documents, one per line | `parser.ParseMany`, `parser.DeserializeMany<T>` | one SIMD pass over all of them |
+| many megabytes of them, and idle cores | `SimdJsonLines.ForEachAsync<T>`, or `DeserializeAsync<T>` to keep the order | the lines are read in blocks, side by side |
 | a body or a stream that arrives in pieces | [the recipes below](#reading-a-body) | the parser needs the whole document: the waiting happens first |
 
 ## Keeping parsers

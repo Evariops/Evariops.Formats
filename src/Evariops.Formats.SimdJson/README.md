@@ -77,6 +77,21 @@ foreach (SimdJsonElement document in parser.ParseMany(utf8Lines))
 
 Documents may be separated by whitespace or by nothing at all (`{"a":1}{"b":2}`), and a document may span several lines. The stream ends at the first invalid document, where the loop throws `SimdJsonException`. Calling `TryMoveNext` yourself gets the error code instead, and `CurrentOffset` says where the invalid document starts: skip its line and call `ParseMany` again on the rest. (`foreach` works on a copy of the stream, a struct, so the `CurrentOffset` of your own does not move: to stop and go on, call `MoveNext` or `TryMoveNext`.) Stage 1 checks the whole input before the first document, though: invalid UTF-8, a control character in a string or an unclosed string anywhere fails the stream before it starts.
 
+#### On several cores
+
+When the input is large and each document is on one line, `SimdJsonLines` cuts it at its newlines and reads the blocks side by side:
+
+```csharp
+// The values in their order, while the next ones are read ahead.
+await foreach (Tweet? tweet in SimdJsonLines.DeserializeAsync<Tweet>(utf8Lines)) { }
+
+// Or on the tasks that read them: in no order, several at a time, and faster.
+await SimdJsonLines.ForEachAsync<Tweet>(utf8Lines, tweet => Handle(tweet));
+await SimdJsonLines.ForEachElementAsync(utf8Lines, element => Handle(element));   // valid until it returns
+```
+
+Each takes the number of tasks, one per processor by default, and a `CancellationToken`. When a line cannot be read, the exception has its number, and the lines before it are read first. On 4 virtual processors, 64 MiB of orders are read 3.4 to 3.9 times as fast as with `DeserializeMany`, and 2.7 to 3 times in order. A server that already has a request per core gains nothing from it.
+
 ### Without exceptions
 
 ```csharp
@@ -261,6 +276,7 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 | `SimdJsonProperty` | A property: `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |
 | `SimdJsonDocumentStream`, `SimdJsonDocumentStream<T>` | The documents of `ParseMany` and `DeserializeMany<T>`: `MoveNext`, `TryMoveNext`, `Current`, `CurrentOffset`. |
+| `SimdJsonLines` | One document per line, on several cores: `DeserializeAsync<T>`, in order, `ForEachAsync<T>` and `ForEachElementAsync`. |
 | `SimdJsonReader` | The forward-only reader: `Read`, `TokenType`, `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, the number and Boolean getters, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for hand-written typed reads, `ReadProperty`, `ReadElement`, `TryReadValue<T>`, `TryReadNumbers<T>`, `GetCountHint`, a `TryGet` for every supported type and `Fail`. |
 | `SimdJsonSerializer` | Writes typed values into a buffer it owns and reuses: `Serialize<T>`, into its buffer or an `IBufferWriter<byte>`, root arrays and sequences, `EnsureCapacity`, `MaxDepth` (64), `EscapeHtml`. Its static methods share a pool of instances with the default settings: `Deserialize<T>`, `TryDeserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
 | `SimdJsonWriter` | A writer of minified UTF-8: `WriteStartObject`, `WritePropertyName`, `WriteString`, `WriteNumber`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`, `EscapeHtml`. |
@@ -269,7 +285,7 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 
 Everything else is internal. The public API is listed in `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt`, and the build fails when it changes without them.
 
-There is no `Stream` or `async` API: the SIMD passes need the whole document, so read it into memory first.
+No method reads from a `Stream`: the SIMD passes need the whole document, so read it into memory first. The methods of `SimdJsonLines` are asynchronous for their tasks, and read from memory too.
 
 ## Limitations
 

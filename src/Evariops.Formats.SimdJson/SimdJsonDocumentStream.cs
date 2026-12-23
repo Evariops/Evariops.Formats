@@ -91,6 +91,17 @@ public ref struct SimdJsonDocumentStream
         return true;
     }
 
+    /// <summary>Whether the current document starts and ends on the same line of the input.</summary>
+    internal readonly bool IsOnOneLine
+        => _utf8Json.Slice(_offset, _parser!.StructuralOffset(_next - 1) - _offset).IndexOf((byte)'\n') < 0;
+
+    /// <summary>
+    /// Where the next document starts in an input of <paramref name="length"/> bytes, byte order mark included; its end when
+    /// there is none.
+    /// </summary>
+    internal readonly int NextOffset(int length)
+        => _next < _count ? length - _utf8Json.Length + _parser!.StructuralOffset(_next) : length;
+
     /// <summary>The current document's tape, generation and root, for a typed read.</summary>
     internal readonly SimdJsonDocument? CurrentDocument => _current;
 
