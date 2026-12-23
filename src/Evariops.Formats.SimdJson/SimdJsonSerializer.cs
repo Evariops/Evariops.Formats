@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text;
+using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson;
 
@@ -11,10 +12,11 @@ namespace Evariops.Formats.SimdJson;
 /// <remarks>
 /// <para>
 /// <see cref="Serialize{T}(T)"/> returns a span over that buffer, valid until the next call on this serializer. A
-/// serializer is not thread-safe: use one per thread, or the static methods (<see cref="SerializeToUtf8Bytes{T}"/>,
-/// <see cref="SerializeToString{T}"/>, <see cref="Deserialize{T}"/>, <see cref="TryDeserialize{T}(ReadOnlySpan{byte}, out T)"/>), which keep one serializer and one parser per thread.
-/// They keep the parser only while it holds at most 2 MiB (<see cref="SimdJsonParser.RetainedBytes"/>), which documents up
-/// to about 200 KB need: above that size each call builds a new parser, so keep your own to read large documents often.
+/// serializer is not thread-safe: use one for each operation in progress, or the static methods (<see cref="SerializeToUtf8Bytes{T}"/>,
+/// <see cref="SerializeToString{T}"/>, <see cref="Deserialize{T}"/>, <see cref="TryDeserialize{T}(ReadOnlySpan{byte}, out T)"/>), which share a pool of serializers and parsers.
+/// The pool keeps at most 64 MiB of parsers for documents above 16 KB, about ten times the size of the documents read at
+/// the same time (<see cref="SimdJsonParser.RetainedBytes"/>). A call beyond that builds a new parser: to read documents
+/// of several megabytes often, keep parsers of your own.
 /// </para>
 /// <para>
 /// Strings are escaped minimally (see <see cref="SimdJsonWriter"/>): non-ASCII text is written as UTF-8, where
@@ -24,17 +26,19 @@ namespace Evariops.Formats.SimdJson;
 public sealed class SimdJsonSerializer
 {
     private const int InitialBuffer = 4096;
-    private const int KeptBuffer = 1 << 20;      // what the static methods keep per thread
-    private const long KeptParserBytes = 2 << 20; // the most a parser may hold for the static methods to keep it
+    private const int KeptBuffer = 1 << 20;             // the largest buffer that a serializer of the static methods keeps, see Grow
+    private const int SmallDocument = 16 << 10;         // its parser holds at most 20 times that: no need to count it
+    private const long KeptLargeParserBytes = 64 << 20; // what the parsers of the larger documents may hold together
 
-    [ThreadStatic]
-    private static SimdJsonSerializer? t_serializer;
-
-    [ThreadStatic]
-    private static SimdJsonParser? t_parser;
+    // What the static methods keep between calls, for any thread: an async caller goes on with another one.
+    private static readonly SharedSlots<SimdJsonSerializer> s_serializers = new();
+    private static readonly SharedSlots<SimdJsonParser> s_smallParsers = new();
+    private static readonly LargeParsers s_largeParsers = new(KeptLargeParserBytes);
 
     private readonly int _maxDepth;
+    private readonly bool _isShared;  // one of the static methods'
     private byte[] _buffer = [];
+    private byte[]? _kept;            // while _buffer is a large one of the array pool: the one to go back to
 
     /// <summary>
     /// Default maximum nesting depth of typed writes and reads (<see cref="MaxDepth"/>, <see cref="SimdJsonWriter"/>,
@@ -54,6 +58,12 @@ public sealed class SimdJsonSerializer
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
         _maxDepth = maxDepth;
+    }
+
+    private SimdJsonSerializer(bool isShared)
+        : this()
+    {
+        _isShared = isShared;
     }
 
     /// <summary>Maximum nesting depth of the output.</summary>
@@ -164,20 +174,20 @@ public sealed class SimdJsonSerializer
         return writer.Written;
     }
 
-    // ------------------------------------------------------------------ static methods (one instance per thread)
+    // ------------------------------------------------------------------ static methods (instances of a shared pool)
 
     /// <summary>Writes <paramref name="value"/> as JSON, into a new array.</summary>
     public static byte[] SerializeToUtf8Bytes<T>(T? value)
         where T : ISimdJsonSerializable<T>
     {
-        SimdJsonSerializer serializer = RentSerializer();
+        SimdJsonSerializer serializer = RentSerializer(out int home);
         try
         {
             return serializer.Serialize(value).ToArray();
         }
         finally
         {
-            ReturnSerializer(serializer);
+            ReturnSerializer(serializer, home);
         }
     }
 
@@ -185,14 +195,14 @@ public sealed class SimdJsonSerializer
     public static string SerializeToString<T>(T? value)
         where T : ISimdJsonSerializable<T>
     {
-        SimdJsonSerializer serializer = RentSerializer();
+        SimdJsonSerializer serializer = RentSerializer(out int home);
         try
         {
             return Encoding.UTF8.GetString(serializer.Serialize(value));
         }
         finally
         {
-            ReturnSerializer(serializer);
+            ReturnSerializer(serializer, home);
         }
     }
 
@@ -205,14 +215,14 @@ public sealed class SimdJsonSerializer
     public static T? Deserialize<T>(ReadOnlySpan<byte> utf8Json)
         where T : ISimdJsonSerializable<T>
     {
-        SimdJsonParser parser = RentParser();
+        SimdJsonParser parser = RentParser(utf8Json.Length, out int home);
         try
         {
             return parser.Deserialize<T>(utf8Json);
         }
         finally
         {
-            ReturnParser(parser);
+            ReturnParser(parser, utf8Json.Length, home);
         }
     }
 
@@ -227,14 +237,14 @@ public sealed class SimdJsonSerializer
     public static SimdJsonError TryDeserialize<T>(ReadOnlySpan<byte> utf8Json, out T? value)
         where T : ISimdJsonSerializable<T>
     {
-        SimdJsonParser parser = RentParser();
+        SimdJsonParser parser = RentParser(utf8Json.Length, out int home);
         try
         {
             return parser.TryDeserialize(utf8Json, out value);
         }
         finally
         {
-            ReturnParser(parser);
+            ReturnParser(parser, utf8Json.Length, home);
         }
     }
 
@@ -250,47 +260,50 @@ public sealed class SimdJsonSerializer
     public static SimdJsonError TryDeserialize<T>(ReadOnlySpan<byte> utf8Json, out T? value, out SimdJsonException? exception)
         where T : ISimdJsonSerializable<T>
     {
-        SimdJsonParser parser = RentParser();
+        SimdJsonParser parser = RentParser(utf8Json.Length, out int home);
         try
         {
             return parser.TryDeserialize(utf8Json, out value, out exception);
         }
         finally
         {
-            ReturnParser(parser);
+            ReturnParser(parser, utf8Json.Length, home);
         }
     }
 
     // ------------------------------------------------------------------ internals
 
     /// <summary>
-    /// The parser of the current thread, taken out of its slot while in use: a read that calls the static methods again
-    /// (from a setter) gets its own parser.
+    /// A parser taken out of the pool while in use: a read that calls the static methods again (from a setter) gets another
+    /// one. The size of the document says which parsers to look at, so that a small document neither waits for the budget
+    /// of the large ones nor takes one of their parsers.
     /// </summary>
-    private static SimdJsonParser RentParser()
+    private static SimdJsonParser RentParser(int length, out int home)
     {
-        SimdJsonParser parser = t_parser ?? new SimdJsonParser();
-        t_parser = null;
-        return parser;
+        home = 0;
+        return (length <= SmallDocument ? s_smallParsers.Take(out home) : s_largeParsers.Take()) ?? new SimdJsonParser();
     }
 
-    /// <summary>
-    /// Keeps the parser for the thread only if what it holds is small (see <see cref="SimdJsonParser.RetainedBytes"/>): each
-    /// thread of a server would otherwise keep the buffers of its largest input.
-    /// </summary>
-    private static void ReturnParser(SimdJsonParser parser)
+    /// <summary>A parser for documents that are not small, or for many of them (<see cref="SimdJsonLines"/>).</summary>
+    internal static SimdJsonParser RentLargeParser() => s_largeParsers.Take() ?? new SimdJsonParser();
+
+    /// <summary>Gives back a parser of <see cref="RentLargeParser"/>.</summary>
+    internal static void ReturnLargeParser(SimdJsonParser parser) => s_largeParsers.Put(parser);
+
+    private static void ReturnParser(SimdJsonParser parser, int length, int home)
     {
-        if (parser.RetainedBytes <= KeptParserBytes)
+        if (length <= SmallDocument)
         {
-            t_parser = parser;
+            s_smallParsers.Put(parser, home);
+        }
+        else
+        {
+            s_largeParsers.Put(parser);
         }
     }
 
     /// <summary>The size of the output buffer (tests).</summary>
     internal int BufferCapacity => _buffer.Length;
-
-    /// <summary>The bytes held by the parser the current thread keeps for <see cref="Deserialize{T}"/>, 0 if none (tests).</summary>
-    internal static long ThreadParserBytes => t_parser?.RetainedBytes ?? 0;
 
     private byte[] Buffer()
     {
@@ -305,6 +318,10 @@ public sealed class SimdJsonSerializer
     /// Called by a writer on this serializer's buffer when <paramref name="count"/> more bytes do not fit after
     /// <paramref name="written"/>: a larger buffer, holding the bytes written.
     /// </summary>
+    /// <remarks>
+    /// The static methods copy their output before they return: past <see cref="KeptBuffer"/>, their buffers come from the
+    /// array pool, and go back to it. Otherwise each large output would allocate several times its size.
+    /// </remarks>
     internal byte[] Grow(ReadOnlySpan<byte> written, int count)
     {
         long needed = (long)written.Length + count;
@@ -317,25 +334,36 @@ public sealed class SimdJsonSerializer
             }
             size = Array.MaxLength;
         }
-        byte[] bigger = GC.AllocateUninitializedArray<byte>((int)size);
+        bool isRented = _isShared && size > KeptBuffer;
+        byte[] bigger = isRented ? ArrayPool<byte>.Shared.Rent((int)size) : GC.AllocateUninitializedArray<byte>((int)size);
         written.CopyTo(bigger);
+        if (isRented)
+        {
+            byte[] former = _buffer;
+            if (_kept is null)
+            {
+                _kept = former;
+            }
+            else
+            {
+                ArrayPool<byte>.Shared.Return(former);
+            }
+        }
         _buffer = bigger;
         return bigger;
     }
 
-    private static SimdJsonSerializer RentSerializer()
-    {
-        SimdJsonSerializer serializer = t_serializer ?? new SimdJsonSerializer();
-        t_serializer = null;
-        return serializer;
-    }
+    private static SimdJsonSerializer RentSerializer(out int home) => s_serializers.Take(out home) ?? new SimdJsonSerializer(isShared: true);
 
-    private static void ReturnSerializer(SimdJsonSerializer serializer)
+    private static void ReturnSerializer(SimdJsonSerializer serializer, int home)
     {
-        if (serializer._buffer.Length > KeptBuffer)
+        if (serializer._kept is { } kept)
         {
-            serializer._buffer = [];
+            byte[] large = serializer._buffer;
+            serializer._buffer = kept;
+            serializer._kept = null;
+            ArrayPool<byte>.Shared.Return(large);
         }
-        t_serializer = serializer;
+        s_serializers.Put(serializer, home);
     }
 }

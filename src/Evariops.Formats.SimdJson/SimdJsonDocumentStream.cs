@@ -62,6 +62,46 @@ public ref struct SimdJsonDocumentStream
         _built = _next; // the next document starts a call, which tests the mode
     }
 
+    /// <summary>Prepares the structurals for <see cref="TryReadNext{T}"/>.</summary>
+    internal readonly void EndIndex()
+    {
+        if (_bound > 0)
+        {
+            SimdJsonReader.EndIndex(_parser!.Structurals, _count, _bound - 1);
+        }
+    }
+
+    /// <summary>
+    /// Reads the next document straight from the text. When it cannot, for any reason, the stream has not moved:
+    /// <see cref="TryMoveNext"/> parses the document, or tells why there is none.
+    /// </summary>
+    internal bool TryReadNext<T>(out T? value)
+        where T : ISimdJsonSerializable<T>
+    {
+        int start = _next;
+        if (_done || _parser is null || start >= _count
+            || !_parser.TryReadNextWithoutTape(_utf8Json, _version, start, _count, _bound, out int end, out value))
+        {
+            value = default;
+            return false;
+        }
+        _offset = _parser.StructuralOffset(start);
+        _next = end;
+        _built = end; // the next document starts a call of the tape builder, if it needs one
+        return true;
+    }
+
+    /// <summary>Whether the current document starts and ends on the same line of the input.</summary>
+    internal readonly bool IsOnOneLine
+        => _utf8Json.Slice(_offset, _parser!.StructuralOffset(_next - 1) - _offset).IndexOf((byte)'\n') < 0;
+
+    /// <summary>
+    /// Where the next document starts in an input of <paramref name="length"/> bytes, byte order mark included; its end when
+    /// there is none.
+    /// </summary>
+    internal readonly int NextOffset(int length)
+        => _next < _count ? length - _utf8Json.Length + _parser!.StructuralOffset(_next) : length;
+
     /// <summary>The current document's tape, generation and root, for a typed read.</summary>
     internal readonly SimdJsonDocument? CurrentDocument => _current;
 

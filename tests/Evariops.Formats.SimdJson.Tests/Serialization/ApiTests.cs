@@ -95,7 +95,7 @@ public class ApiTests
             Assert.Equal(p, SimdJsonSerializer.Deserialize<Person>(SimdJsonSerializer.SerializeToUtf8Bytes(p)));
         });
 
-        // Large outputs work (and their buffer is not kept per thread).
+        // Large outputs work (and their buffer is not kept).
         string big = new('x', 3 << 20);
         Assert.Equal(big.Length + 12, SimdJsonSerializer.SerializeToUtf8Bytes(new StringHolder { Value = big }).Length);
         Assert.Equal("{\"Value\":\"s\"}", SimdJsonSerializer.SerializeToString(new StringHolder { Value = "s" }));

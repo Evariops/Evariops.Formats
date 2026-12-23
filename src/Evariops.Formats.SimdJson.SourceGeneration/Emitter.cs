@@ -27,7 +27,6 @@ internal sealed class Emitter
     private readonly Dictionary<TypeShape, int> _readHelpers = [];
     private readonly Dictionary<TypeShape, int> _writeHelpers = [];
     private readonly Queue<(TypeShape Shape, bool Read, int Index)> _pending = new();
-    private bool _genericRead;
     private bool _genericWrite;
     private int _indent;
 
@@ -77,6 +76,8 @@ internal sealed class Emitter
         Line($"static bool global::Evariops.Formats.SimdJson.ISimdJsonSerializable<{t}>.TryReadJson(ref {Reader} reader, out {t} value) => SimdJsonTryRead(ref reader, out value);");
         Line();
         Line($"static void global::Evariops.Formats.SimdJson.ISimdJsonSerializable<{t}>.WriteJson(ref {Writer} writer, {t} value) => SimdJsonWrite(ref writer, value);");
+        Line();
+        Line($"static bool global::Evariops.Formats.SimdJson.ISimdJsonSerializable<{t}>.ReadsWithoutTape => true;");
         Line();
         if (stub)
         {
@@ -162,40 +163,54 @@ internal sealed class Emitter
             }
         }
 
-        Line($"while (reader.Read() && reader.TokenType == {Token}.PropertyName)");
+        Line("while (reader.ReadProperty(out global::System.ReadOnlySpan<byte> name))");
         Open();
-        Line("global::System.ReadOnlySpan<byte> name = reader.GetUtf8String();");
-        Line("reader.Read();");
-        var readable = Enumerable.Range(0, members.Length).Where(i => members[i].Setter != SetterKind.None)
-            .Select(i => (Encoding.UTF8.GetBytes(_jsonNames[i]), (System.Action)(() =>
-            {
-                EmitReadValue(members[i].Shape, "v");
-                Line(withConstructor ? $"m{i} = v;" : Assignment(members[i], i, "v"));
-                if (needPresence)
-                {
-                    Line($"present{i / 64} |= {Bit(i)};");
-                }
-                Line("continue;");
-            }))).ToList();
+        int[] readable = [.. Enumerable.Range(0, members.Length).Where(i => members[i].Setter != SetterKind.None)];
+        var names = readable.Select(i => (Encoding.UTF8.GetBytes(_jsonNames[i]), (System.Action)(() => Line($"goto Member{i};")))).ToList();
         if (_type.DisallowUnmapped)
         {
             // The names that the type knows but does not read, those it writes from a property without a setter for
             // instance, are skipped like System.Text.Json does: only the others are unknown.
-            readable.AddRange(members.Where(m => m.Setter == SetterKind.None).Select(m => m.JsonName).Concat(_type.IgnoredNames)
+            names.AddRange(members.Where(m => m.Setter == SetterKind.None).Select(m => m.JsonName).Concat(_type.IgnoredNames)
                 .Select(name => (Encoding.UTF8.GetBytes(name), (System.Action)(() =>
                 {
                     Line("reader.Skip();");
                     Line("continue;");
                 }))));
         }
-        if (readable.Count > 0)
+        if (names.Count > 0)
         {
-            EmitNameSwitch("name", [.. readable]);
+            EmitNameSwitch("name", [.. names]);
         }
-        Line(_type.DisallowUnmapped
-            ? $"return reader.Fail({Error}.UnknownProperty, {Literal(_type.DisplayName)});"
-            : "reader.Skip();");
+        if (_type.DisallowUnmapped)
+        {
+            Line($"return reader.Fail({Error}.UnknownProperty, {Literal(_type.DisplayName)});");
+        }
+        else
+        {
+            Line("reader.Skip();");
+            Line("continue;");
+        }
+        // The members in the order in which they are written, each one followed by the next: a document in that order, as
+        // most are, goes from one to the other without the switch.
+        for (int k = 0; k < readable.Length; k++)
+        {
+            int i = readable[k];
+            Line($"Member{i}:");
+            Open();
+            EmitReadValue(members[i].Shape, "v");
+            Line(withConstructor ? $"m{i} = v;" : Assignment(members[i], i, "v"));
+            if (needPresence)
+            {
+                Line($"present{i / 64} |= {Bit(i)};");
+            }
+            Close();
+            Line(k + 1 < readable.Length
+                ? $"if (!reader.TryReadProperty({Utf8Literal(JsonString(_jsonNames[readable[k + 1]]) + ":")})) continue;"
+                : "continue;");
+        }
         Close();
+        Line(NotAtEnd("EndObject"));
 
         // Required members.
         for (int i = 0; i < members.Length; i++)
@@ -222,6 +237,9 @@ internal sealed class Emitter
         Line("return true;");
         Close();
     }
+
+    /// <summary>After a loop over a container: it also ends where the text is invalid, for a reader without a tape.</summary>
+    private static string NotAtEnd(string token) => $"if (reader.TokenType != {Token}.{token}) return false;";
 
     /// <summary>How the type is created: <c>new T(args)</c>, the constructor accessor, or <c>default</c> for a struct.</summary>
     private string Creation(string arguments = "")
@@ -296,8 +314,7 @@ internal sealed class Emitter
                 Line($"if (!{shape.TypeName}.SimdJsonTryRead(ref reader, out {shape.TypeName} {local})) return false;");
                 break;
             case ShapeKind.Object:
-                _genericRead = true;
-                Line($"if (!SimdJsonReadGeneric<{shape.TypeName}>(ref reader, out {shape.TypeName} {local})) return false;");
+                Line($"if (!reader.TryReadValue<{shape.TypeName}>(out {shape.TypeName} {local})) return false;");
                 break;
             default:
                 Line($"if (!SimdJsonRead{ReadHelper(shape)}(ref reader, out {shape.TypeName} {local})) return false;");
@@ -493,18 +510,10 @@ internal sealed class Emitter
                 EmitWriteHelper(shape, index);
             }
         }
-        if (_genericRead)
-        {
-            Line();
-            // A type parameter name of its own, which a generic type's parameters do not hide.
-            Line($"private static bool SimdJsonReadGeneric<TSimdJsonValue>(ref {Reader} reader, out TSimdJsonValue value) where TSimdJsonValue : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TSimdJsonValue>");
-            _indent++;
-            Line("=> TSimdJsonValue.TryReadJson(ref reader, out value);");
-            _indent--;
-        }
         if (_genericWrite)
         {
             Line();
+            // A type parameter name of its own, which a generic type's parameters do not hide.
             Line($"private static void SimdJsonWriteGeneric<TSimdJsonValue>(ref {Writer} writer, TSimdJsonValue value) where TSimdJsonValue : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TSimdJsonValue>");
             _indent++;
             Line("=> TSimdJsonValue.WriteJson(ref writer, value);");
@@ -542,7 +551,7 @@ internal sealed class Emitter
                 // (ignoring case, numbers in strings, comma-separated names, surrounding spaces); integers as numbers.
                 Line($"if (reader.TokenType == {Token}.String)");
                 Open();
-                Line("global::System.ReadOnlySpan<byte> s = reader.GetUtf8String();");
+                Line("if (!reader.TryGetUtf8String(out global::System.ReadOnlySpan<byte> s)) return false;");
                 if (e.Members.Length > 0)
                 {
                     EmitNameSwitch("s", [.. e.Members.Select(m => (Encoding.UTF8.GetBytes(m.JsonName), (System.Action)(() =>
@@ -579,47 +588,53 @@ internal sealed class Emitter
                 break;
             }
 
+            case ShapeKind.Array or ShapeKind.List when shape.Element!.Kind is >= ShapeKind.Byte and <= ShapeKind.Decimal:
+                Line($"if (!reader.TryReadNumbers({display}, {Literal(shape.Element.DisplayName)}, out {shape.ConstructName ?? shape.TypeName} numbers)) return false;");
+                Line("value = numbers;");
+                Line("return true;");
+                break;
+
             case ShapeKind.Array:
                 Line($"if (reader.TokenType != {Token}.StartArray) return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Array, {display});");
-                Line($"{shape.TypeName} array = {NewArray(shape.Element!, "reader.GetArrayLength()")};");
+                Line("int length = reader.GetCountHint();");
+                Line($"{shape.TypeName} array = length == 0 ? global::System.Array.Empty<{shape.Element!.TypeName}>() : {NewArray(shape.Element!, "length")};");
                 Line("int i = 0;");
-                Line($"while (reader.Read() && reader.TokenType != {Token}.EndArray)");
+                Line("while (reader.ReadElement())");
                 Open();
-                if (shape.Element!.Kind == ShapeKind.Object && !shape.Element.DirectCall)
-                {
-                    // An implementation written by hand that returns before the end of its value would leave more values
-                    // than the array has: an error rather than an IndexOutOfRangeException.
-                    Line($"if (i == array.Length) return reader.Fail({Error}.InvalidValue, {Literal(shape.Element.DisplayName + " (its TryReadJson returned before the end of its value)")});");
-                }
+                Line($"if (i == array.Length) {Reader}.GrowArray(ref array);");
                 EmitReadValue(shape.Element!, "v");
                 Line("array[i++] = v;");
                 Close();
+                Line(NotAtEnd("EndArray"));
+                Line($"if (i != array.Length) {Reader}.TrimArray(ref array, i);");
                 Line("value = array;");
                 Line("return true;");
                 break;
 
             case ShapeKind.List:
                 Line($"if (reader.TokenType != {Token}.StartArray) return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Array, {display});");
-                Line($"var list = new {shape.ConstructName}(reader.GetArrayLength());");
-                Line($"while (reader.Read() && reader.TokenType != {Token}.EndArray)");
+                Line($"var list = new {shape.ConstructName}(reader.GetCountHint());");
+                Line("while (reader.ReadElement())");
                 Open();
                 EmitReadValue(shape.Element!, "v");
                 Line("list.Add(v);");
                 Close();
+                Line(NotAtEnd("EndArray"));
+                // Of its exact size from a tape, and grown otherwise: a short one is not worth the copy.
+                Line("if (list.Count > 64) list.TrimExcess();");
                 Line("value = list;");
                 Line("return true;");
                 break;
 
             case ShapeKind.Dictionary:
                 Line($"if (reader.TokenType != {Token}.StartObject) return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Object, {display});");
-                Line($"var dictionary = new {shape.ConstructName}(reader.GetPropertyCount());");
-                Line($"while (reader.Read() && reader.TokenType == {Token}.PropertyName)");
+                Line($"var dictionary = new {shape.ConstructName}(reader.GetCountHint());");
+                Line("while (reader.ReadProperty(out string key))");
                 Open();
-                Line("string key = reader.GetString();");
-                Line("reader.Read();");
                 EmitReadValue(shape.Element!, "v");
                 Line("dictionary[key] = v;");
                 Close();
+                Line(NotAtEnd("EndObject"));
                 Line("value = dictionary;");
                 Line("return true;");
                 break;

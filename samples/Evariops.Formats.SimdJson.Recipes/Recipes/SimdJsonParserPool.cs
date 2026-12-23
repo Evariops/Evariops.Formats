@@ -22,7 +22,7 @@ public sealed class SimdJsonParserPool
     /// The most the parsers in the pool may hold together (<see cref="SimdJsonParser.RetainedBytes"/>): a parser returned
     /// beyond it is dropped. 128 MiB by default, a dozen parsers of 1 MB documents.
     /// </param>
-    /// <param name="size">How many parsers the pool keeps: one per thread that parses at the same time is enough.</param>
+    /// <param name="size">How many parsers the pool keeps: as many as there are documents parsed at the same time is enough.</param>
     public SimdJsonParserPool(long maxRetainedBytes = 128 << 20, int size = 0)
     {
         _maxRetainedBytes = maxRetainedBytes;

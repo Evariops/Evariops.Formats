@@ -6,11 +6,12 @@ This page shows how to get the most out of SimdJson in the situations that come 
 
 | You have | Use | Why |
 |:--|:--|:--|
-| a small document now and then | `SimdJsonSerializer.Deserialize<T>`, `SerializeToUtf8Bytes<T>` | one parser and one serializer per thread, kept for you |
-| large documents, read often | a `SimdJsonParser` you keep, or a [pool](#keeping-parsers) | the static methods keep no parser past 2 MiB of buffers, which documents above about 200 KB need |
+| a document now and then | `SimdJsonSerializer.Deserialize<T>`, `SerializeToUtf8Bytes<T>` | parsers and serializers kept for you, in a pool that every thread shares |
+| large documents, read often | a `SimdJsonParser` you keep, or a [pool](#keeping-parsers) | the static methods keep 64 MiB of parsers for them, about ten times the size of the documents read at the same time |
 | a document to explore, or two to compare | `parser.Parse`, then `SimdJsonElement` | random access: indexers, `TryGetProperty`, `AtPointer` |
 | a whole document to visit once | `element.CreateReader()` | the fastest way through every value |
 | many documents, one per line | `parser.ParseMany`, `parser.DeserializeMany<T>` | one SIMD pass over all of them |
+| many megabytes of them, and idle cores | `SimdJsonLines.ForEachAsync<T>`, or `DeserializeAsync<T>` to keep the order | the lines are read in blocks, side by side |
 | a body or a stream that arrives in pieces | [the recipes below](#reading-a-body) | the parser needs the whole document: the waiting happens first |
 
 ## Keeping parsers

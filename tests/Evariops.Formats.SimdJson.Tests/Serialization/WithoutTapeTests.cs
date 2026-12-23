@@ -1,0 +1,729 @@
+using System.Globalization;
+using System.Runtime.ExceptionServices;
+using System.Text;
+
+namespace Evariops.Formats.SimdJson.Tests.Serialization;
+
+[SimdJsonSerializable]
+public sealed partial class NumberArrays
+{
+    public byte[][]? Blobs { get; set; } // Base64, unlike the others
+    public List<byte>? Bytes { get; set; }
+    public sbyte[]? SBytes { get; set; }
+    public short[]? Shorts { get; set; }
+    public ushort[]? UShorts { get; set; }
+    public int[]? Ints { get; set; }
+    public uint[]? UInts { get; set; }
+    public long[]? Longs { get; set; }
+    public ulong[]? ULongs { get; set; }
+    public float[]? Floats { get; set; }
+    public double[]? Doubles { get; set; }
+    public decimal[]? Decimals { get; set; }
+    public List<int>? IntList { get; set; }
+    public List<float>? FloatList { get; set; }
+    public IReadOnlyList<double>? DoubleList { get; set; }
+    public double[][]? Pairs { get; set; }
+}
+
+[SimdJsonSerializable]
+public sealed partial class ThrowingSetter
+{
+    private int _value;
+
+    public int Value
+    {
+        get => _value;
+        set => _value = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), "negative");
+    }
+
+    public string? Name { get; set; }
+}
+
+/// <summary>A type that reads itself with the code of the current test, with or without a tape.</summary>
+public sealed class Probe : ISimdJsonSerializable<Probe>
+{
+    public delegate bool Read(ref SimdJsonReader reader);
+
+    /// <summary>Set by the tests of one class, which run one after the other.</summary>
+    public static Read? Code { get; set; }
+
+    public static bool ReadsWithoutTape => true;
+
+    public static bool TryReadJson(ref SimdJsonReader reader, out Probe? value)
+    {
+        value = new Probe();
+        return Code!(ref reader);
+    }
+
+    public static void WriteJson(ref SimdJsonWriter writer, Probe? value) => writer.WriteNull();
+}
+
+/// <summary>
+/// Typed reads straight from the text: the same values, errors and messages as from a tape, on every kernel, for single
+/// documents, root arrays and streams.
+/// </summary>
+public class WithoutTapeTests
+{
+    private static readonly byte[] Alphabet = "\"\\{}[]:,0123456789-.eEtruefalsnu \n\t\u00e9\u0001"u8.ToArray();
+
+    /// <summary>The kernels, each with a parser of each mode.</summary>
+    private static (SimdJsonParser Tape, SimdJsonParser Text)[] Parsers(int maxDepth = SimdJsonSerializer.DefaultMaxDepth)
+        => [.. Kernels.Supported.Select(k => (new SimdJsonParser(k, deserializeMaxDepth: maxDepth) { WithoutTape = false }, new SimdJsonParser(k, deserializeMaxDepth: maxDepth)))];
+
+    private static string Describe(SimdJsonError error, SimdJsonException? exception) => $"{error}: {exception?.Message}";
+
+    private static string Short(byte[] json) => Encoding.UTF8.GetString(json.AsSpan(0, Math.Min(json.Length, 2000)));
+
+    private static string Write<T>(T? value)
+        where T : ISimdJsonSerializable<T>
+        => value is null ? "null" : Encoding.UTF8.GetString(new SimdJsonSerializer().Serialize(value));
+
+    /// <summary>Reads a document in both modes. Returns whether it was read.</summary>
+    private static bool Same<T>((SimdJsonParser Tape, SimdJsonParser Text)[] parsers, byte[] json)
+        where T : ISimdJsonSerializable<T>
+    {
+        bool read = false;
+        foreach ((SimdJsonParser tape, SimdJsonParser text) in parsers)
+        {
+            SimdJsonError expected = tape.TryDeserialize(json, out T? value, out SimdJsonException? exception);
+            SimdJsonError actual = text.TryDeserialize(json, out T? other, out SimdJsonException? otherException);
+            Assert.True(Describe(expected, exception) == Describe(actual, otherException),
+                $"{Describe(expected, exception)} from a tape, {Describe(actual, otherException)} from the text ({text.Implementation}): {Short(json)}");
+            Assert.True(Write(value) == Write(other), $"Other values ({text.Implementation}): {Short(json)}");
+            Assert.Equal(0, tape.ReadsWithoutTape);
+            read = expected == SimdJsonError.None;
+        }
+        return read;
+    }
+
+    private static byte[] Mutate(Random random, byte[] json)
+    {
+        json = (byte[])json.Clone();
+        for (int k = random.Next(1, 4); k > 0; k--)
+        {
+            int at = random.Next(json.Length);
+            byte other = Alphabet[random.Next(Alphabet.Length)];
+            switch (random.Next(4))
+            {
+                case 0: json[at] = other; break;
+                case 1: json = [.. json[..at], .. json[(at + 1)..]]; break;
+                case 2: json = json[..Math.Max(at, 1)]; break;
+                default: json = [.. json[..at], other, .. json[at..]]; break;
+            }
+            if (json.Length == 0)
+            {
+                return "["u8.ToArray();
+            }
+        }
+        return json;
+    }
+
+    // ------------------------------------------------------------------ whole documents
+
+    [Fact]
+    public void Generated_types_are_read_without_a_tape()
+    {
+        foreach ((_, SimdJsonParser parser) in Parsers())
+        {
+            Assert.Equal(5, parser.Deserialize<Person>("{\"Name\":\"a\",\"Age\":5}"u8)!.Age);
+            Assert.Equal(1, parser.ReadsWithoutTape);
+            Assert.Equal(2, parser.DeserializeArray<Point>(" [ {\"X\":1} , {\"Y\":2} ] "u8)!.Length);
+            Assert.Equal(2, parser.DeserializeList<Point>("[{\"X\":1},{\"Y\":2}]"u8)!.Count);
+            Assert.Equal(3, parser.ReadsWithoutTape);
+            int documents = 0;
+            foreach (Point point in parser.DeserializeMany<Point>("{\"X\":1} {\"X\":1}\n[] {\"X\":1}"u8.Slice(0, 15)))
+            {
+                Assert.Equal(1.0, point.X);
+                documents++;
+            }
+            Assert.Equal(2, documents);
+            Assert.Equal(5, parser.ReadsWithoutTape);
+
+            // From a tape: what is not a whole container, and what fails.
+            Assert.Null(parser.Deserialize<Person>("null"u8));
+            Assert.Equal(SimdJsonError.UnexpectedType, parser.TryDeserialize("{\"Name\":5}"u8, out Person? _));
+            Assert.Equal(5, parser.ReadsWithoutTape);
+        }
+    }
+
+    [Fact]
+    public void Files_are_read_without_a_tape_unless_they_are_coordinates()
+    {
+        TestData.Require();
+        foreach ((_, SimdJsonParser parser) in Parsers())
+        {
+            Assert.NotNull(parser.Deserialize<TwitterRoot>(File.ReadAllBytes(Path.Combine(TestData.JsonExamples, "twitter.json"))));
+            Assert.NotNull(parser.Deserialize<CitmCatalog>(File.ReadAllBytes(Path.Combine(TestData.JsonExamples, "citm_catalog.json"))));
+            Assert.Equal(2, parser.ReadsWithoutTape);
+            Assert.NotNull(parser.Deserialize<FeatureCollection>(File.ReadAllBytes(Path.Combine(TestData.JsonExamples, "canada.json"))));
+            Assert.Equal(2, parser.ReadsWithoutTape);
+        }
+    }
+
+    [Fact]
+    public void Mutated_documents_give_the_same_values_or_the_same_errors()
+    {
+        var parsers = Parsers();
+        var random = new Random(11);
+        byte[][] people = [.. new[]
+        {
+            "{\"Name\":\"a\",\"Age\":5,\"Email\":\"a@b.c\",\"Tags\":[\"x\",\"y\\n\",null]}",
+            "{ \"Tags\" : [ ] , \"Unknown\" : { \"a\" : [ 1 , { } , \"\\u00e9\" , true , null , -1.5e3 ] } , \"Age\" : 12 , \"Name\" : \"b\\\\\" }",
+            "{\"N\\u0061me\":\"escaped\",\"Age\":-1,\"Email\":null}",
+        }.Select(Encoding.UTF8.GetBytes)];
+        byte[] nodes = "{\"Id\":1,\"Next\":{\"Id\":2,\"Next\":null,\"Children\":[]},\"Children\":[{\"Id\":3},{\"Id\":4,\"Children\":[{\"Id\":5}]},{}]}"u8.ToArray();
+        byte[] collections = """
+            {"Array":[1,2,3],"List":["a",null,"\"b\""],"Points":[{"X":1.5,"Y":-2},{}],"ReadOnly":[1,null,3],"Colors":[0,2],"Shades":["Light","very-dark"],
+             "Dictionary":{"a":1,"b\t":2},"Strings":{"x":null,"y":"z"},"PointsByName":{"o":{"X":0,"Y":0,"Z":0}},"Jagged":[[1],[],[2,3],null],
+             "Nested":[[1,2],[3]],"Blobs":["AQID",""],"Mixed":{"p":[{"X":1},null],"q":[]},"Other":[[[{"a":[{}]}]]]}
+            """u8.ToArray();
+        byte[] required = "{\"Id\":\"a\",\"Count\":1,\"Label\":\"l\"}"u8.ToArray();
+        int read = 0;
+        for (int round = 0; round < 12_000; round++)
+        {
+            read += (round % 4) switch
+            {
+                0 => Same<Person>(parsers, Mutate(random, people[round / 4 % people.Length])),
+                1 => Same<Node>(parsers, Mutate(random, nodes)),
+                2 => Same<Collections>(parsers, Mutate(random, collections)),
+                _ => Same<WithRequired>(parsers, Mutate(random, required)),
+            } ? 1 : 0;
+        }
+        Assert.True(read > 1000, $"only {read} mutated documents were valid");
+        Assert.All(parsers, p => Assert.InRange(p.Text.ReadsWithoutTape, read * 9 / 10, read));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("{")]
+    [InlineData("[")]
+    [InlineData("]")]
+    [InlineData("}")]
+    [InlineData("{}")]
+    [InlineData("{ }")]
+    [InlineData("{,}")]
+    [InlineData("{}}")]
+    [InlineData("{}{}")]
+    [InlineData("{} x")]
+    [InlineData("[{}")]
+    [InlineData("{]")]
+    [InlineData("[}")]
+    [InlineData("{\"Id\"}")]
+    [InlineData("{\"Id\":}")]
+    [InlineData("{\"Id\":1,}")]
+    [InlineData("{\"Id\" 1}")]
+    [InlineData("{\"Id\":1 \"Next\":null}")]
+    [InlineData("{\"Id\":1}]")]
+    [InlineData("{\"Id\":1]")]
+    [InlineData("{\"Id\":[}")]
+    [InlineData("{\"Children\":[{\"Id\":1}}")]
+    [InlineData("{\"Children\":[{\"Id\":1}]")]
+    [InlineData("{\"Children\":[{\"Id\":1},]}")]
+    [InlineData("{\"Children\":[,{\"Id\":1}]}")]
+    [InlineData("{\"Children\":[{\"Id\":1}{\"Id\":1}]}")]
+    [InlineData("{\"Children\":[{\"Id\":1},{\"Id\":1}")]
+    [InlineData("{\"Next\":{\"Next\":{\"Next\":{\"Next\":{}")]
+    [InlineData("{\"a\":[[[[[1}")]
+    [InlineData("[[[[[1]")]
+    [InlineData("[[[[[[[[[[]")]
+    [InlineData("{\"a\":[[[[[[[[1]}")]
+    [InlineData("{\"Next\":{},\"\\x\":1}")]
+    [InlineData("{\"Next\":{},\"\\u12\":1}")]
+    [InlineData("{\"Children\":[],\"\\x\":1}")]
+    [InlineData("{\"a\":\"\\x\"}")]
+    [InlineData("{\"a\":[\"\\ud800\"]}")]
+    [InlineData("{\"a\":nul}")]
+    [InlineData("{\"a\":nulll}")]
+    [InlineData("{\"Next\":nulll}")]
+    [InlineData("{\"Next\":true}")]
+    [InlineData("{\"a\":truefalse}")]
+    [InlineData("{\"a\":false}")]
+    [InlineData("{\"a\":01}")]
+    [InlineData("{\"a\":1.}")]
+    [InlineData("{\"a\":-}")]
+    [InlineData("{\"Id\":1e5}")]
+    [InlineData("{\"Id\":1.0}")]
+    [InlineData("{\"Id\":\"1\"}")]
+    [InlineData("{\"Id\":1x}")]
+    [InlineData("{\"Id\":1\"\"}")]
+    [InlineData("{\"Id\":1,\"Id\":2}")]
+    public void Edge_cases_give_the_same_results(string json)
+    {
+        byte[] utf8 = Encoding.UTF8.GetBytes(json);
+        Same<Node>(Parsers(), utf8);
+        Same<Node>(Parsers(), [0xEF, 0xBB, 0xBF, .. utf8]);
+        SameStream<Node>(Parsers(), utf8);
+        SameStream<Node>(Parsers(), [.. "{\"Id\":7}\n"u8, .. utf8, .. "\n{\"Id\":8} {\"Children\":[]}"u8]);
+    }
+
+    [Fact]
+    public void Depth_is_limited_as_from_a_tape()
+    {
+        var parsers = Parsers(maxDepth: 10);
+        for (int depth = 1; depth < 80; depth++)
+        {
+            string nodes = string.Concat(Enumerable.Repeat("{\"Next\":", depth - 1)) + "{}" + new string('}', depth - 1);
+            Assert.Equal(depth <= 10, Same<Node>(parsers, Encoding.UTF8.GetBytes(nodes)));
+            string skipped = "{\"a\":" + new string('[', depth - 1) + new string(']', depth - 1) + (depth == 1 ? "1}" : "}");
+            Assert.Equal(depth <= 10, Same<Node>(parsers, Encoding.UTF8.GetBytes(skipped)));
+        }
+
+        // Deeper than what a skipped value counts in one word, and than the default limit.
+        var deep = Parsers(maxDepth: 300);
+        for (int depth = 60; depth < 70; depth++)
+        {
+            string mixed = string.Concat(Enumerable.Range(0, depth).Select(i => i % 3 == 0 ? "{\"b\":" : "[")) + "1"
+                + string.Concat(Enumerable.Range(0, depth).Reverse().Select(i => i % 3 == 0 ? "}" : "]"));
+            Assert.True(Same<Node>(deep, Encoding.UTF8.GetBytes("{\"a\":" + mixed + ",\"Id\":3}")));
+            Assert.False(Same<Node>(deep, Encoding.UTF8.GetBytes("{\"a\":" + mixed + "],\"Id\":3}")));
+        }
+    }
+
+    // ------------------------------------------------------------------ streams
+
+    /// <summary>Reads a stream in both modes: the same values, up to the same error, at the same offsets.</summary>
+    private static int SameStream<T>((SimdJsonParser Tape, SimdJsonParser Text)[] parsers, byte[] json)
+        where T : ISimdJsonSerializable<T>
+    {
+        int documents = 0;
+        foreach ((SimdJsonParser tape, SimdJsonParser text) in parsers)
+        {
+            List<string> expected = Outcomes(tape), actual = Outcomes(text);
+            Assert.True(expected.SequenceEqual(actual),
+                $"{string.Join('\n', expected)}\n\nfrom the text ({text.Implementation}):\n{string.Join('\n', actual)}\n\n{Short(json)}");
+            documents = expected.Count;
+        }
+        return documents;
+
+        List<string> Outcomes(SimdJsonParser parser)
+        {
+            var outcomes = new List<string>();
+            SimdJsonDocumentStream<T> stream = parser.DeserializeMany<T>(json);
+            // Past an error too: the documents that do not fit do not end a stream.
+            for (int errors = 0; errors < 3 && outcomes.Count < 1000;)
+            {
+                if (stream.TryMoveNext(out SimdJsonError error))
+                {
+                    outcomes.Add(stream.CurrentOffset + " " + Write(stream.Current));
+                }
+                else
+                {
+                    outcomes.Add(stream.CurrentOffset + " " + error);
+                    errors++;
+                }
+            }
+            string thrown = "";
+            try
+            {
+                foreach (T? value in parser.DeserializeMany<T>(json))
+                {
+                    thrown += Write(value);
+                }
+            }
+            catch (SimdJsonException e)
+            {
+                thrown += e.Message;
+            }
+            outcomes.Add(thrown);
+            return outcomes;
+        }
+    }
+
+    [Fact]
+    public void Mutated_streams_give_the_same_documents_and_the_same_errors()
+    {
+        var parsers = Parsers();
+        var random = new Random(12);
+        string[] documents =
+        [
+            "{\"Id\":1,\"Next\":{\"Id\":2}}", "{\"Id\":3,\"Children\":[{\"Id\":4},{\"a\\\"\":[1,2,{}]}]}", "null", "{}", "{\"Id\":5,\"x\":\"\\u00e9\\\\\"}",
+            "{\"Id\":\"no\"}", "12", "[]", "{\"Id\":6}", "{\"Id\":7}", "{\"Next\":null,\"y\":-1.5}",
+        ];
+        for (int round = 0; round < 6000; round++)
+        {
+            var text = new StringBuilder();
+            for (int k = random.Next(1, 8); k > 0; k--)
+            {
+                text.Append(documents[random.Next(documents.Length)]).Append(random.Next(3) == 0 ? " " : "\n");
+            }
+            byte[] json = Encoding.UTF8.GetBytes(text.ToString());
+            SameStream<Node>(parsers, round % 4 == 0 ? json : Mutate(random, json));
+        }
+        Assert.All(parsers, p => Assert.True(p.Text.ReadsWithoutTape > 5000, $"{p.Text.ReadsWithoutTape} documents without a tape"));
+    }
+
+    // ------------------------------------------------------------------ arrays of numbers
+
+    [Fact]
+    public void Arrays_of_numbers_of_every_length_give_the_same_values()
+    {
+        var parsers = Parsers();
+        var random = new Random(13);
+        int[] lengths = [0, 1, 2, 3, 7, 8, 15, 31, 47, 48, 49, 55, 64, 127, 128, 129, 175, 176, 177, 255, 256, 257, 300, 1000];
+        string[] names = ["Bytes", "SBytes", "Shorts", "UShorts", "Ints", "UInts", "Longs", "ULongs", "Floats", "Doubles", "Decimals", "IntList", "FloatList", "DoubleList"];
+        int read = 0, rounds = 0;
+        foreach (int length in lengths)
+        {
+            foreach (string name in names)
+            {
+                for (int kind = 0; kind < 8; kind++)
+                {
+                    string[] numbers = [.. Enumerable.Range(0, length).Select(_ => Number(name, kind))];
+                    if (kind == 6 && length > 0)
+                    {
+                        // One of them is wrong, or has another form.
+                        string[] others = ["1e1", "-0", "0.0", "1.5", "\"1\"", "null", "[1]", "{}", "01", "-", "1.", "99999999999999999999", "300", "-1", "1e400", "", "true", "1 2"];
+                        numbers[random.Next(length)] = others[random.Next(others.Length)];
+                    }
+                    string separator = kind == 7 ? " , " : ",";
+                    read += Same<NumberArrays>(parsers, Encoding.UTF8.GetBytes($"{{\"{name}\":[{string.Join(separator, numbers)}],\"Ints\":[1]}}")) ? 1 : 0;
+                    rounds++;
+                }
+            }
+        }
+        Assert.True(read > rounds * 3 / 4, $"{read} of {rounds}");
+
+        string Number(string name, int kind) => name switch
+        {
+            "Bytes" => random.Next(256).ToString(CultureInfo.InvariantCulture),
+            "SBytes" => random.Next(-128, 128).ToString(CultureInfo.InvariantCulture),
+            "Shorts" => random.Next(-32768, 32768).ToString(CultureInfo.InvariantCulture),
+            "UShorts" => random.Next(65536).ToString(CultureInfo.InvariantCulture),
+            "Ints" or "IntList" => (random.Next(int.MinValue, int.MaxValue) >> random.Next(32)).ToString(CultureInfo.InvariantCulture),
+            "UInts" => ((uint)random.NextInt64(1L << 32) >> random.Next(32)).ToString(CultureInfo.InvariantCulture),
+            "Longs" => (random.NextInt64(long.MinValue, long.MaxValue) >> random.Next(64)).ToString(CultureInfo.InvariantCulture),
+            "ULongs" => ((ulong)random.NextInt64(long.MinValue, long.MaxValue) >> random.Next(64)).ToString(CultureInfo.InvariantCulture),
+            "Decimals" => ((decimal)random.NextDouble() * random.Next(100000)).ToString(CultureInfo.InvariantCulture),
+            _ => kind switch
+            {
+                0 => random.Next(1000).ToString(CultureInfo.InvariantCulture),
+                1 => (random.NextDouble() - 0.5).ToString("R", CultureInfo.InvariantCulture),
+                2 => ((float)(random.NextDouble() - 0.5)).ToString("R", CultureInfo.InvariantCulture),
+                3 => Math.Round(random.NextDouble() * 100 - 50, 2).ToString("R", CultureInfo.InvariantCulture),
+                4 => (random.NextDouble() * Math.Pow(10, random.Next(-50, 38))).ToString("R", CultureInfo.InvariantCulture),
+                _ => random.Next(4) switch { 0 => "0", 1 => "-0.0", 2 => "0.5", _ => "1E-3" },
+            },
+        };
+    }
+
+    [Fact]
+    public void Floats_are_rounded_once()
+    {
+        // Numbers around the middle of two floats, where a double rounded again would give the other one.
+        var random = new Random(14);
+        var texts = new List<string>();
+        for (int i = 0; i < 4000; i++)
+        {
+            float f = BitConverter.Int32BitsToSingle(random.Next(0x7F80_0000));
+            if (i % 4 == 0)
+            {
+                f = BitConverter.Int32BitsToSingle(random.Next(0x80_0000)); // the subnormal ones
+            }
+            double middle = ((double)f + MathF.BitIncrement(f)) / 2;
+            string exact = middle.ToString("F160", CultureInfo.InvariantCulture).TrimEnd('0').TrimEnd('.');
+            texts.Add(exact);
+            texts.Add(exact + (exact.Contains('.', StringComparison.Ordinal) ? "0000001" : ".0000001"));
+            texts.Add("-" + middle.ToString("R", CultureInfo.InvariantCulture));
+            texts.Add(Math.BitDecrement(middle).ToString("R", CultureInfo.InvariantCulture));
+        }
+        texts.RemoveAll(t => t.Contains('∞', StringComparison.Ordinal));
+        texts.AddRange(["3.4028235e38", "3.4028236e38", "3.5e38", "-1e39", "1e300", "0", "-0", "0.0", "-0.0", "1", "0.5", "16777217", "18446744073709551615", "1e-46", "1e-320"]);
+        float[] expected = [.. texts.Select(t => float.Parse(t, NumberStyles.Float, CultureInfo.InvariantCulture))];
+        byte[] array = Encoding.UTF8.GetBytes($"{{\"Floats\":[{string.Join(',', texts)}],\"FloatList\":[{string.Join(',', texts.Take(20))}]}}");
+        foreach ((SimdJsonParser tape, SimdJsonParser text) in Parsers())
+        {
+            foreach (SimdJsonParser parser in new[] { tape, text })
+            {
+                NumberArrays read = parser.Deserialize<NumberArrays>(array)!;
+                Assert.Equal(expected.Select(BitConverter.SingleToInt32Bits), read.Floats!.Select(BitConverter.SingleToInt32Bits));
+                Assert.Equal(expected.Take(20).Select(BitConverter.SingleToInt32Bits), read.FloatList!.Select(BitConverter.SingleToInt32Bits));
+            }
+        }
+    }
+
+    [Fact]
+    public void Coordinates_are_read_from_a_tape_and_give_the_same_values()
+    {
+        var random = new Random(15);
+        var parsers = Parsers();
+        for (int pairs = 1; pairs < 200; pairs += 7)
+        {
+            string text = string.Join(',', Enumerable.Range(0, pairs).Select(_ =>
+                string.Create(CultureInfo.InvariantCulture, $"[{random.NextDouble() * 100:F17},{random.NextDouble() * -100:F17}]")));
+            Assert.True(Same<NumberArrays>(parsers, Encoding.UTF8.GetBytes($"{{\"Pairs\":[{text}]}}")));
+        }
+    }
+
+    // ------------------------------------------------------------------ sizes
+
+    [Fact]
+    public void Collections_hold_what_they_read()
+    {
+        foreach ((SimdJsonParser tape, SimdJsonParser text) in Parsers())
+        {
+            foreach (int length in new[] { 0, 1, 3, 4, 5, 15, 16, 17, 31, 32, 33, 64, 65, 100, 1000 })
+            {
+                string points = $"[{string.Join(',', Enumerable.Range(0, length).Select(i => $"{{\"X\":{i}}}"))}]";
+                byte[] json = Encoding.UTF8.GetBytes($"{{\"Points\":{points},\"Blobs\":[{string.Join(',', Enumerable.Repeat("\"AQ==\"", length))}]}}");
+                foreach (SimdJsonParser parser in new[] { tape, text })
+                {
+                    Collections read = parser.Deserialize<Collections>(json)!;
+                    Assert.Equal(Enumerable.Range(0, length).Select(i => (double)i), read.Points!.Select(p => p.X));
+                    Assert.Equal(length, read.Blobs!.Length);
+                    Assert.All(read.Blobs, b => Assert.Equal([1], b));
+                    Assert.InRange(((List<Point>)read.Points!).Capacity, length, Math.Max(64, length * 10 / 9 + 1));
+                    Assert.Equal(length, parser.DeserializeList<Point>(Encoding.UTF8.GetBytes(points))!.Capacity);
+                    Assert.Equal(length, parser.DeserializeArray<Point>(Encoding.UTF8.GetBytes(points))!.Length);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void GrowArray_and_TrimArray_keep_the_elements()
+    {
+        string[] array = [];
+        for (int i = 0; i < 1000; i++)
+        {
+            if (i == array.Length)
+            {
+                SimdJsonReader.GrowArray(ref array);
+            }
+            array[i] = i.ToString(CultureInfo.InvariantCulture);
+        }
+        Assert.True(array.Length >= 1000);
+        SimdJsonReader.TrimArray(ref array, 1000);
+        Assert.Equal(Enumerable.Range(0, 1000).Select(i => i.ToString(CultureInfo.InvariantCulture)), array);
+
+        // What the pool gives next holds nothing of it.
+        string[] next = System.Buffers.ArrayPool<string>.Shared.Rent(16);
+        Assert.All(next, Assert.Null);
+    }
+
+    // ------------------------------------------------------------------ types written by hand
+
+    [Fact]
+    public void Types_written_by_hand_are_read_from_a_tape()
+    {
+        foreach ((_, SimdJsonParser parser) in Parsers())
+        {
+            Weather weather = parser.Deserialize<Weather>("{\"History\":[1,2.5],\"Temperature\":3}"u8)!;
+            Assert.Equal(3.0, weather.Temperature.Degrees);
+            Assert.Equal([1.0, 2.5], weather.History!.Select(c => c.Degrees));
+            Assert.Equal(0, parser.ReadsWithoutTape);
+            Assert.Equal(1.0, parser.DeserializeList<Celsius>("[1]"u8)![0].Degrees);
+            Assert.Equal(0, parser.ReadsWithoutTape);
+        }
+    }
+
+    private static readonly bool[] Modes = [false, true];
+
+    private static SimdJsonError ReadProbe(bool withoutTape, string json, Probe.Read code, out bool textRead)
+    {
+        // A failed assertion must not be taken for a reason to read again from a tape.
+        Exception? failure = null;
+        Probe.Code = (ref SimdJsonReader reader) =>
+        {
+            try
+            {
+                return failure is null && code(ref reader);
+            }
+            catch (Exception e)
+            {
+                failure ??= e;
+                throw;
+            }
+        };
+        var parser = new SimdJsonParser { WithoutTape = withoutTape };
+        SimdJsonError error = parser.TryDeserialize(Encoding.UTF8.GetBytes(json), out Probe? _);
+        if (failure is not null)
+        {
+            ExceptionDispatchInfo.Throw(failure);
+        }
+        textRead = parser.ReadsWithoutTape == 1;
+        return error;
+    }
+
+    [Fact]
+    public void A_type_written_by_hand_can_read_both_ways()
+    {
+        foreach (bool mode in Modes)
+        {
+            var seen = new List<string>();
+            SimdJsonError error = ReadProbe(mode, """{"a":1,"b":["x","y"],"c\n":{"d":true,"e":null},"f":[],"g":[1,2,3],"h":[4.5,5],"i":[{},{}]}""", (ref SimdJsonReader reader) =>
+            {
+                seen.Clear();
+                Assert.Equal(SimdJsonTokenType.StartObject, reader.TokenType);
+                Assert.True(reader.ReadProperty(out ReadOnlySpan<byte> name));
+                Assert.Equal("a", Encoding.UTF8.GetString(name));
+                Assert.Equal(1.0, reader.GetDouble());
+                bool expected = reader.TryReadProperty("\"b\":"u8);
+                Assert.Equal(mode, expected); // on a tape it is never taken
+                if (!expected)
+                {
+                    Assert.True(reader.ReadProperty(out name));
+                    Assert.Equal("b", Encoding.UTF8.GetString(name));
+                }
+                Assert.Equal(2, reader.GetCountHint());
+                while (reader.ReadElement())
+                {
+                    Assert.True(reader.TryGetUtf8String(out ReadOnlySpan<byte> text));
+                    seen.Add(Encoding.UTF8.GetString(text));
+                }
+                Assert.Equal(SimdJsonTokenType.EndArray, reader.TokenType);
+                Assert.False(reader.TryReadProperty("\"x\":"u8));
+                Assert.True(reader.ReadProperty(out string? key));
+                Assert.Equal("c\n", key);
+                Assert.Equal(2, reader.GetCountHint());
+                while (reader.ReadProperty(out key))
+                {
+                    seen.Add(key + reader.TokenType);
+                }
+                Assert.Equal(SimdJsonTokenType.EndObject, reader.TokenType);
+                Assert.True(reader.ReadProperty(out key));
+                Assert.Equal(0, reader.GetCountHint());
+                Assert.False(reader.ReadElement());
+                Assert.True(reader.ReadProperty(out key));
+                Assert.True(reader.TryReadNumbers("long[]", "long", out long[]? longs));
+                Assert.Equal([1, 2, 3], longs!);
+                Assert.Equal(SimdJsonTokenType.EndArray, reader.TokenType);
+                Assert.True(reader.ReadProperty(out key));
+                Assert.True(reader.TryReadNumbers("List<decimal>", "decimal", out List<decimal>? decimals));
+                Assert.Equal([4.5m, 5m], decimals);
+                Assert.True(reader.ReadProperty(out key));
+                Assert.Equal(mode ? 0 : 2, reader.GetCountHint()); // not known without a tape
+                reader.Skip();
+                Assert.Equal(SimdJsonTokenType.EndArray, reader.TokenType);
+                Assert.False(reader.ReadProperty(out key));
+                Assert.Null(key);
+                return reader.TokenType == SimdJsonTokenType.EndObject;
+            }, out bool textRead);
+            Assert.Equal(SimdJsonError.None, error);
+            Assert.Equal(mode, textRead);
+            Assert.Equal(["x", "y", "dTrue", "eNull"], seen);
+        }
+    }
+
+    [Fact]
+    public void What_needs_a_tape_throws_without_one()
+    {
+        int thrown = 0;
+        SimdJsonError error = ReadProbe(true, "{\"a\":[1]}", (ref SimdJsonReader reader) =>
+        {
+            reader.ReadProperty(out string? _);
+            try { Assert.Equal(1, reader.GetArrayLength()); } catch (InvalidOperationException) { thrown++; }
+            try { Assert.Equal(1, reader.GetElement().GetArrayLength()); } catch (InvalidOperationException) { thrown++; }
+            try { Assert.True(reader.Read()); } catch (InvalidOperationException) { thrown++; }
+            // Refused without a tape, and read again from one, where the same members work.
+            return reader.TokenType == SimdJsonTokenType.Number;
+        }, out bool textRead);
+        Assert.Equal(SimdJsonError.None, error);
+        Assert.False(textRead);
+        Assert.Equal(3, thrown);
+    }
+
+    [Theory]
+    [InlineData("[]", 0)]
+    [InlineData("[1]", 1)]
+    [InlineData("[1,\"a\",true,null]", 4)]
+    [InlineData("[{}]", 0)]
+    [InlineData("[[]]", 0)]
+    [InlineData("[{},{}]", 0)]
+    [InlineData("[1,[]]", 0)]
+    [InlineData("[1,2,{\"a\":1}]", 0)]
+    [InlineData("{}", 0)]
+    [InlineData("{\"a\":1}", 1)]
+    [InlineData("{\"a\":1,\"b\":2}", 2)]
+    [InlineData("{\"a\":{}}", 0)]
+    [InlineData("{\"a\":1,\"b\":[]}", 0)]
+    [InlineData("{\"a\":[1],\"b\":2}", 0)]
+    public void A_count_is_exact_or_unknown(string json, int withoutTape)
+    {
+        SimdJsonElement root = new SimdJsonParser().Parse(Encoding.UTF8.GetBytes(json));
+        int count = root.ValueKind == SimdJsonValueKind.Array ? root.GetArrayLength() : root.EnumerateObject().Count();
+        Assert.True(withoutTape == 0 || withoutTape == count);
+        foreach (bool mode in Modes)
+        {
+            Assert.Equal(SimdJsonError.None, ReadProbe(mode, json, (ref SimdJsonReader reader) =>
+            {
+                Assert.Equal(mode ? withoutTape : count, reader.GetCountHint());
+                reader.Skip();
+                return true;
+            }, out bool textRead));
+            Assert.Equal(mode, textRead);
+        }
+    }
+
+    [Fact]
+    public void A_type_that_returns_before_its_end_is_refused_both_ways()
+    {
+        foreach (bool mode in Modes)
+        {
+            Assert.Equal(SimdJsonError.None, ReadProbe(mode, "{\"a\":1}", (ref SimdJsonReader reader) => true, out bool textRead));
+            Assert.False(textRead); // at the root, the rest of the value is only skipped, by the tape
+        }
+        foreach ((SimdJsonParser tape, SimdJsonParser text) in Parsers())
+        {
+            Probe.Code = (ref SimdJsonReader reader) => true;
+            SimdJsonError expected = tape.TryDeserializeList("[{\"a\":1},{}]"u8, out List<Probe?>? _, out SimdJsonException? exception);
+            SimdJsonError actual = text.TryDeserializeList("[{\"a\":1},{}]"u8, out List<Probe?>? _, out SimdJsonException? other);
+            Assert.Equal(SimdJsonError.InvalidValue, expected);
+            Assert.Equal(Describe(expected, exception), Describe(actual, other));
+            Assert.Contains("returned before the end of its value", other!.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_parser_used_during_its_own_read_is_detected()
+    {
+        foreach (bool mode in Modes)
+        {
+            var parser = new SimdJsonParser { WithoutTape = mode };
+            Probe.Code = (ref SimdJsonReader reader) =>
+            {
+                parser.Parse("[1,2,3,4,5,6,7,8,9]"u8);
+                reader.Skip();
+                return true;
+            };
+            Assert.Throws<InvalidOperationException>(() => parser.Deserialize<Probe>("{\"a\":1}"u8));
+        }
+    }
+
+    [Fact]
+    public void Exceptions_of_the_type_come_after_the_errors_of_the_document()
+    {
+        foreach ((SimdJsonParser tape, SimdJsonParser text) in Parsers())
+        {
+            foreach (SimdJsonParser parser in new[] { tape, text })
+            {
+                Assert.Equal(1, parser.Deserialize<ThrowingSetter>("{\"Value\":1,\"Name\":\"a\"}"u8)!.Value);
+                Assert.Throws<ArgumentOutOfRangeException>(() => parser.Deserialize<ThrowingSetter>("{\"Value\":-1,\"Name\":\"a\"}"u8));
+                Assert.Throws<SimdJsonException>(() => parser.Deserialize<ThrowingSetter>("{\"Value\":-1,\"Name\":\"a}"u8));
+                Assert.Throws<ArgumentOutOfRangeException>(() =>
+                {
+                    foreach (ThrowingSetter? _ in parser.DeserializeMany<ThrowingSetter>("{\"Value\":1} {\"Value\":-1}"u8))
+                    {
+                    }
+                });
+            }
+            Assert.Equal(2, text.ReadsWithoutTape);
+        }
+    }
+
+    [Fact]
+    public void The_same_parser_goes_from_one_way_to_the_other()
+    {
+        foreach ((_, SimdJsonParser parser) in Parsers())
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.Equal(1, parser.Deserialize<Node>("{\"Id\":1,\"a\":\"\\n\"}"u8)!.Id);
+                Assert.Equal(5, parser.Parse("[1,2,3,4,5]"u8).GetArrayLength());
+                Assert.Equal(SimdJsonError.UnexpectedType, parser.TryDeserialize("{\"Id\":[]}"u8, out Node? _));
+                Assert.Equal(2, parser.Deserialize<Node>("{\"Id\":2}"u8)!.Id);
+            }
+            Assert.Equal(6, parser.ReadsWithoutTape);
+        }
+    }
+}

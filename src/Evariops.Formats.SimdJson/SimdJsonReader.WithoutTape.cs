@@ -1,0 +1,612 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Text;
+using Evariops.Formats.SimdJson.Internal;
+
+namespace Evariops.Formats.SimdJson;
+
+// Reading without a tape. A typed read visits a document once, in order, and knows what it expects: the offsets that
+// stage 1 found are enough, and the tape would only be written to be read once. The members of this file read them; the
+// getters of SimdJsonReader.cs start with the test of the mode.
+//
+// What the tape builder checks for a whole document is checked here as the read advances: the separators and the depth by
+// ReadProperty and ReadElement, the literals when the reader moves to one, numbers and escapes by the getters and Skip.
+// Nothing here says why a document is refused: the read stops (Stop), returns false, and the parser reads the
+// document again from a tape, which gives the error, its message and its path.
+public ref partial struct SimdJsonReader
+{
+    /// <summary>The structurals that <see cref="GetCountHint"/> looks at.</summary>
+    private const int CountWindow = 64;
+
+    /// <summary>A reader without a tape, on the array or object at structural <paramref name="start"/>.</summary>
+    /// <param name="input">The text.</param>
+    /// <param name="index">The structurals of <paramref name="input"/>, ended by <see cref="EndIndex"/>.</param>
+    /// <param name="start">The first structural of the value, an opening bracket.</param>
+    /// <param name="count">The number of structurals.</param>
+    /// <param name="strings">Room to unescape a string: as many bytes as the text, and the slack of <see cref="StringParser"/>.</param>
+    /// <param name="maxDepth">The largest depth accepted.</param>
+    /// <param name="mayEscape">Whether the text may have a backslash: false spares a look at each string.</param>
+    /// <param name="numbers">The buffers to parse arrays of numbers eight at a time; <c>null</c> when the CPU cannot.</param>
+    internal SimdJsonReader(ReadOnlySpan<byte> input, uint[] index, int start, int count, byte[] strings, int maxDepth, bool mayEscape, NumberScratch? numbers)
+    {
+        _doc = null!;
+        _strings = strings;
+        _input = input;
+        _index = index;
+        _count = count;
+        _maxDepth = maxDepth;
+        _mayEscape = mayEscape;
+        _numbers = numbers;
+        _position = start;
+        _at = (int)index[start];
+        _tokenType = input[_at] == (byte)'{' ? SimdJsonTokenType.StartObject : SimdJsonTokenType.StartArray;
+    }
+
+    /// <summary>
+    /// Writes the four entries that a reader without a tape may read past the last structural: they point to the closing
+    /// bracket at structural <paramref name="bracket"/>, which is no separator, no name and no value. Read as the end of a
+    /// container, it is refused by its position.
+    /// </summary>
+    internal static void EndIndex(uint[] index, int count, int bracket) => index.AsSpan(count, 4).Fill(index[bracket]);
+
+    /// <summary>Whether the reader has no tape: its value is read once, in order.</summary>
+    internal readonly bool IsWithoutTape => _index is not null;
+
+    /// <summary>The structural of the current token, for a reader without a tape.</summary>
+    internal readonly int Position => _position;
+
+    /// <summary>Whether the read stopped at a type that reads only from a tape (<see cref="ISimdJsonSerializable{TSelf}.ReadsWithoutTape"/>).</summary>
+    internal readonly bool NeedsTape => _needsTape;
+
+    // ------------------------------------------------------------------ moving
+
+    /// <summary>
+    /// Moves to the value of the next property of an object, from the start of the object or from the end of the value of
+    /// the property before.
+    /// </summary>
+    /// <param name="name">The unescaped UTF-8 bytes of the property's name, valid until the next call on the reader.</param>
+    /// <returns>
+    /// true on the value of a property; false otherwise, and <see cref="TokenType"/> is then
+    /// <see cref="SimdJsonTokenType.EndObject"/> at the end of the object. When it is anything else, the read cannot go on:
+    /// return false.
+    /// </returns>
+    /// <remarks>
+    /// <para>Shorter and faster than <see cref="Read"/> on the name, then on the value:</para>
+    /// <code>
+    /// while (reader.ReadProperty(out ReadOnlySpan&lt;byte&gt; name))
+    /// {
+    ///     // Read the value, or Skip it.
+    /// }
+    /// if (reader.TokenType != SimdJsonTokenType.EndObject) return false;
+    /// </code>
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool ReadProperty(out ReadOnlySpan<byte> name)
+    {
+        uint[]? index = _index;
+        if (index is null)
+        {
+            return ReadPropertyFromTape(out name);
+        }
+        // One range check for the four entries: a comma, a name, a colon and a value.
+        int position = _position + 1;
+        ReadOnlySpan<uint> next = new(index, position, 4);
+        int at = (int)next[0];
+        int colon;
+        int value;
+        if (_tokenType != SimdJsonTokenType.StartObject)
+        {
+            if (_input[at] != (byte)',')
+            {
+                name = default;
+                return End(position, at, SimdJsonTokenType.EndObject);
+            }
+            at = (int)next[1];
+            colon = (int)next[2];
+            value = (int)next[3];
+            position += 3;
+        }
+        else
+        {
+            if (!Enter())
+            {
+                name = default;
+                return false;
+            }
+            colon = (int)next[1];
+            value = (int)next[2];
+            position += 2;
+        }
+        if (_input[at] != (byte)'"' || _input[colon] != (byte)':')
+        {
+            name = default;
+            return EndOfEmptyObject();
+        }
+        name = Text(at, colon);
+        if (_mayEscape && HasBackslash(at + 1, name))
+        {
+            name = Unescape(at + 1);
+            if (name.IsEmpty)
+            {
+                return Stop();
+            }
+        }
+        return MoveTo(position, value);
+    }
+
+    /// <summary>
+    /// <see cref="ReadProperty(out ReadOnlySpan{byte})"/> with the name as a new <see cref="string"/>, for the keys of a dictionary.
+    /// </summary>
+    /// <param name="key">The property's name.</param>
+    /// <returns>true on the value of a property; false otherwise (see <see cref="ReadProperty(out ReadOnlySpan{byte})"/>).</returns>
+    public bool ReadProperty([NotNullWhen(true)] out string? key)
+    {
+        if (ReadProperty(out ReadOnlySpan<byte> name))
+        {
+            key = NewString(name);
+            return true;
+        }
+        key = null;
+        return false;
+    }
+
+    /// <summary>
+    /// After the value of a property, moves to the value of the next one if it is the one expected: a shortcut for documents
+    /// that give the properties in a known order. Use <see cref="ReadProperty(out ReadOnlySpan{byte})"/> when it returns false.
+    /// </summary>
+    /// <param name="nameAndColon">The name as JSON writes it, quotes included, and the colon: <c>"\"id\":"u8</c>.</param>
+    /// <returns>
+    /// true on the value; false otherwise, for <see cref="ReadProperty(out ReadOnlySpan{byte})"/> to go on from there: the next
+    /// property is another one or is written differently, there is none, or the document is parsed.
+    /// </returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryReadProperty(ReadOnlySpan<byte> nameAndColon)
+    {
+        uint[]? index = _index;
+        if (index is null)
+        {
+            return false;
+        }
+        int position = _position + 1;
+        ReadOnlySpan<uint> next = new(index, position, 4);
+        // The name ends with its quote, so that the colon is the next structural.
+        return _input[(int)next[0]] == (byte)',' && _input.Slice((int)next[1]).StartsWith(nameAndColon) && MoveTo(position + 3, (int)next[3]);
+    }
+
+    /// <summary>
+    /// Moves to the next element of an array, from the start of the array or from the end of the element before.
+    /// </summary>
+    /// <returns>
+    /// true on an element; false otherwise, and <see cref="TokenType"/> is then <see cref="SimdJsonTokenType.EndArray"/> at the
+    /// end of the array. When it is anything else, the read cannot go on: return false.
+    /// </returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool ReadElement()
+    {
+        uint[]? index = _index;
+        if (index is null)
+        {
+            return Read() && _tokenType != SimdJsonTokenType.EndArray;
+        }
+        int position = _position + 1;
+        ReadOnlySpan<uint> next = new(index, position, 2);
+        int at = (int)next[0];
+        bool end;
+        if (_tokenType != SimdJsonTokenType.StartArray)
+        {
+            end = _input[at] != (byte)',';
+            if (!end)
+            {
+                at = (int)next[1];
+                position++;
+            }
+        }
+        else
+        {
+            if (!Enter())
+            {
+                return false;
+            }
+            end = _input[at] == (byte)']';
+        }
+        return end ? End(position, at, SimdJsonTokenType.EndArray) : MoveTo(position, at);
+    }
+
+    /// <summary>Reads the current value with the implementation of its type, <typeparamref name="T"/>, and checks that it read all of it.</summary>
+    /// <param name="value">The value; <c>null</c> for a JSON <c>null</c> when <typeparamref name="T"/> is a class.</param>
+    /// <returns>true on success, on the last token of the value; false when it does not fit: return false in turn.</returns>
+    public bool TryReadValue<T>(out T? value)
+        where T : ISimdJsonSerializable<T>
+    {
+        if (_index is not null)
+        {
+            if (!T.ReadsWithoutTape)
+            {
+                value = default;
+                _needsTape = true;
+                return Stop();
+            }
+            int depth = _depth;
+            bool container = _tokenType is SimdJsonTokenType.StartObject or SimdJsonTokenType.StartArray;
+            return T.TryReadJson(ref this, out value)
+                && ((_depth == depth && (_tokenType is SimdJsonTokenType.EndObject or SimdJsonTokenType.EndArray) == container) || Stop());
+        }
+        int last = SimdJsonElement.NextIndex(_word, _current);
+        last -= _tokenType == SimdJsonTokenType.Number ? 2 : 1;
+        if (!T.TryReadJson(ref this, out value))
+        {
+            return false;
+        }
+        // Before the end of its value, the implementation would leave the rest of it to the caller, as other values.
+        return _current == last || Fail(SimdJsonError.InvalidValue, typeof(T).Name + " (its TryReadJson returned before the end of its value)");
+    }
+
+    /// <summary>
+    /// The number of elements of the array, or of properties of the object, that the reader is at the start of, to size what
+    /// will hold them: 0 when it is not known. Exact when the document is parsed; a typed read that goes through the text once
+    /// knows it only for a few strings, numbers and literals.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The token is not the start of an array or of an object.</exception>
+    public readonly int GetCountHint()
+    {
+        if (_tokenType is not (SimdJsonTokenType.StartArray or SimdJsonTokenType.StartObject))
+        {
+            ThrowWrongToken("the start of an array or of an object");
+        }
+        uint[]? index = _index;
+        if (index is null)
+        {
+            CheckGeneration();
+            return SimdJsonElement.ContainerCount(_doc.Tape, _current, _word);
+        }
+        // Without a tape, only values that are one structural each are counted: a separator follows each of them.
+        ReadOnlySpan<uint> window = index.AsSpan(_position + 1, Math.Min(CountWindow, _count - _position - 1));
+        if (window.IsEmpty || _input[(int)window[0]] is (byte)']' or (byte)'}')
+        {
+            return 0;
+        }
+        int step = _tokenType == SimdJsonTokenType.StartArray ? 2 : 4; // a value and a comma; a name, a colon, a value and a comma
+        int count = 0;
+        for (int i = step - 1; i < window.Length; i += step)
+        {
+            byte c = _input[(int)window[i]];
+            if (c != (byte)',')
+            {
+                // The end, unless it is that of an empty container, itself a value.
+                return c is (byte)']' or (byte)'}' && _input[(int)window[i - 1]] is not ((byte)'[' or (byte)'{') ? count + 1 : 0;
+            }
+            count++;
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// Makes room for more elements in an array that is full, for those whose length <see cref="GetCountHint"/> does not know:
+    /// the elements go to an array of the shared pool, twice as large, until <see cref="TrimArray"/>.
+    /// </summary>
+    /// <param name="array">A new array, or the one of the call before.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void GrowArray<T>(ref T[] array)
+    {
+        T[] larger = ArrayPool<T>.Shared.Rent(Math.Max(16, 2 * array.Length));
+        array.CopyTo(larger, 0);
+        ReturnArray(array);
+        array = larger;
+    }
+
+    /// <summary>Replaces an array that <see cref="GrowArray"/> made larger than its elements by one of their number.</summary>
+    /// <param name="array">The array, whose first <paramref name="count"/> elements are kept.</param>
+    /// <param name="count">The number of elements.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void TrimArray<T>(ref T[] array, int count)
+    {
+        T[] exact = array.AsSpan(0, count).ToArray();
+        ReturnArray(array);
+        array = exact;
+    }
+
+    /// <summary>
+    /// Gives an array to the pool if it has a length of the pool. It comes from there, or it is a new one that nothing else
+    /// holds: either way it is the caller's to give.
+    /// </summary>
+    private static void ReturnArray<T>(T[] array)
+    {
+        if (array.Length >= 16 && BitOperations.IsPow2(array.Length))
+        {
+            ArrayPool<T>.Shared.Return(array, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+        }
+    }
+
+    // ------------------------------------------------------------------ without a tape
+
+    private bool ReadPropertyFromTape(out ReadOnlySpan<byte> name)
+    {
+        if (!Read() || _tokenType != SimdJsonTokenType.PropertyName)
+        {
+            name = default;
+            return false;
+        }
+        name = CurrentString();
+        return Read();
+    }
+
+    /// <summary>
+    /// Moves to the value at <paramref name="at"/>, structural <paramref name="position"/>. A literal is checked here, so that
+    /// <see cref="TokenType"/> tells it: the generated code tests <c>null</c> on it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool MoveTo(int position, int at)
+    {
+        SimdJsonTokenType type = (SimdJsonTokenType)ValueTable[_input[at]];
+        _position = position;
+        _at = at;
+        _tokenType = type;
+        // One test for None and the literals.
+        return (uint)type - 1 <= (uint)SimdJsonTokenType.Number - 1 || IsLiteral(type);
+    }
+
+    /// <summary>Whether the literal that starts like <paramref name="type"/> is that one, followed by what may follow a value.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool IsLiteral(SimdJsonTokenType type)
+    {
+        if (type != SimdJsonTokenType.None)
+        {
+            // The four last characters: of "false", "alse".
+            int skip = type == SimdJsonTokenType.False ? 1 : 0;
+            uint word = type == SimdJsonTokenType.True ? 0x65757274u : type == SimdJsonTokenType.Null ? 0x6C6C756Eu : 0x65736C61u;
+            ReadOnlySpan<byte> text = _input.Slice(_at + skip);
+            if (text.Length > 4 && BinaryPrimitives.ReadUInt32LittleEndian(text) == word && CharTables.IsStructuralOrWhitespace(text[4]))
+            {
+                return true;
+            }
+        }
+        return Stop();
+    }
+
+    /// <summary>Counts a container that the read enters.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool Enter()
+    {
+        int depth = _depth;
+        _depth = depth + 1;
+        return depth < _maxDepth || Stop();
+    }
+
+    /// <summary>
+    /// Moves to the closing bracket that <paramref name="end"/> says, if it is at <paramref name="at"/>, structural
+    /// <paramref name="position"/>. Returns false.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool End(int position, int at, SimdJsonTokenType end)
+    {
+        if (_input[at] != (end == SimdJsonTokenType.EndObject ? (byte)'}' : (byte)']') || position >= _count)
+        {
+            return Stop();
+        }
+        _position = position;
+        _at = at;
+        _tokenType = end;
+        _depth--;
+        return false;
+    }
+
+    /// <summary><see cref="End"/> after a name or a colon was not found: right only for an object without properties.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool EndOfEmptyObject()
+        => _tokenType == SimdJsonTokenType.StartObject ? End(_position + 1, (int)_index![_position + 1], SimdJsonTokenType.EndObject) : Stop();
+
+    /// <summary>
+    /// Ends the read: no value here, and no property or element from here, since the entries after the last structural are
+    /// neither separators nor, by their position, the end of a container. Returns false.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool Stop()
+    {
+        _position = _count - 1;
+        _tokenType = SimdJsonTokenType.None;
+        return false;
+    }
+
+    /// <summary>
+    /// <see cref="Skip"/> without a tape: reads the current value to its end, checked as the tape builder checks it, since the
+    /// document has to be valid as a whole.
+    /// </summary>
+    private void SkipText()
+    {
+        ulong arrays = 0;   // the containers open, one bit each: whether it is an array
+        int open = 0;
+        while (true)
+        {
+            switch (_tokenType)
+            {
+                case SimdJsonTokenType.String:
+                    if (!TryGetText(out _))
+                    {
+                        Stop();
+                        return;
+                    }
+                    break;
+                case SimdJsonTokenType.Number:
+                    if (!TryParseNumber(out _, out _))
+                    {
+                        Stop();
+                        return;
+                    }
+                    break;
+                case SimdJsonTokenType.StartObject:
+                case SimdJsonTokenType.StartArray:
+                    if (open == 64)
+                    {
+                        Stop(); // deeper than the bits: from a tape
+                        return;
+                    }
+                    arrays = (arrays << 1) | (_tokenType == SimdJsonTokenType.StartArray ? 1UL : 0);
+                    open++;
+                    break;
+            }
+            while (true)
+            {
+                if (open == 0 || ((arrays & 1) != 0 ? ReadElement() : ReadProperty(out ReadOnlySpan<byte> _)))
+                {
+                    break;
+                }
+                if (_tokenType == SimdJsonTokenType.None)
+                {
+                    return;
+                }
+                arrays >>= 1;
+                open--;
+            }
+            if (open == 0)
+            {
+                return;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ texts
+
+    /// <summary>
+    /// The text between the quotes of the string at <paramref name="at"/>, which only whitespace separates from the structural
+    /// at <paramref name="next"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly ReadOnlySpan<byte> Text(int at, int next)
+    {
+        int end = next - 1;
+        if (_input[end] != (byte)'"')
+        {
+            end = ClosingQuote(end);
+        }
+        return _input.Slice(at + 1, end - at - 1);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly int ClosingQuote(int end)
+    {
+        while (_input[end] != (byte)'"')
+        {
+            end--;
+        }
+        return end;
+    }
+
+    /// <summary>The offset of the structural after the current one; false when there is none, for the last value of a truncated text.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly bool TryGetNext(out int next)
+    {
+        next = (int)_index![_position + 1];
+        return next > _at;
+    }
+
+    /// <summary>Whether <paramref name="text"/>, at <paramref name="start"/> in the input, has a backslash.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly bool HasBackslash(int start, ReadOnlySpan<byte> text)
+    {
+        if (Vector256.IsHardwareAccelerated && text.Length <= 32 && start + 32 <= _input.Length)
+        {
+            uint backslashes = Vector256.Equals(Vector256.Create(_input.Slice(start, 32)), Vector256.Create((byte)'\\')).ExtractMostSignificantBits();
+            return (backslashes & LowBits(text.Length)) != 0;
+        }
+        return ContainsBackslash(text);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ContainsBackslash(ReadOnlySpan<byte> text) => text.Contains((byte)'\\');
+
+    /// <summary>A bit for each of the first <paramref name="count"/> bytes, 32 at most.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint LowBits(int count) => (uint)((1UL << count) - 1);
+
+    /// <summary>
+    /// Unescapes the string whose text starts at <paramref name="start"/> and has a backslash; valid until the next one. Empty
+    /// when an escape is invalid: a valid one gives a byte at least.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly ReadOnlySpan<byte> Unescape(int start)
+        => _strings.AsSpan(0, Math.Max(StringParser.Parse(_input, start, _strings, 0), 0));
+
+    /// <summary>The bytes of the current string, unescaped; false when an escape is invalid.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly bool TryGetText(out ReadOnlySpan<byte> text)
+    {
+        if (!TryGetNext(out int next))
+        {
+            text = default;
+            return false;
+        }
+        text = Text(_at, next);
+        if (_mayEscape && HasBackslash(_at + 1, text))
+        {
+            text = Unescape(_at + 1);
+            return !text.IsEmpty;
+        }
+        return true;
+    }
+
+    /// <summary><see cref="TryGetText"/> for the getters that cannot fail: the read ends on the exception, and starts again from a tape.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly ReadOnlySpan<byte> CurrentText()
+        => TryGetText(out ReadOnlySpan<byte> text) ? text : throw new InvalidOperationException("The string has an invalid escape.");
+
+    /// <summary>The current string as a new <see cref="string"/>; <c>null</c> when an escape is invalid.</summary>
+    private readonly string? NewCurrentString()
+    {
+        if (!TryGetNext(out int next))
+        {
+            return null;
+        }
+        int start = _at + 1;
+        ReadOnlySpan<byte> text = Text(_at, next);
+        if (Vector256.IsHardwareAccelerated && text.Length <= 32 && start + 32 <= _input.Length)
+        {
+            // One look at the bytes tells both a backslash and a character that is not ASCII.
+            Vector256<byte> bytes = Vector256.Create(_input.Slice(start, 32));
+            uint mask = LowBits(text.Length);
+            if (!_mayEscape || (Vector256.Equals(bytes, Vector256.Create((byte)'\\')).ExtractMostSignificantBits() & mask) == 0)
+            {
+                return (bytes.ExtractMostSignificantBits() & mask) == 0 ? Encoding.Latin1.GetString(text) : Encoding.UTF8.GetString(text);
+            }
+        }
+        else if (!_mayEscape || !ContainsBackslash(text))
+        {
+            return NewString(text);
+        }
+        text = Unescape(start);
+        return text.IsEmpty ? null : NewString(text);
+    }
+
+    // ------------------------------------------------------------------ numbers
+
+    /// <summary>Parses the current number into what the tape would hold: its type and its value; false when it is invalid.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly bool TryParseNumber(out byte type, out ulong raw)
+    {
+        if (TryGetNext(out int next)
+            && (NumberParser.TryParseShort(_input, _at, next, out ulong word, out raw) || NumberParser.Parse(_input, _at, out word, out raw) == SimdJsonError.None))
+        {
+            type = SimdJsonElement.TypeOf(word);
+            return true;
+        }
+        type = 0;
+        raw = 0;
+        return false;
+    }
+
+    /// <summary>The first byte of a value to its token, which its other bytes may contradict; <see cref="SimdJsonTokenType.None"/> for the others.</summary>
+    private static ReadOnlySpan<byte> ValueTable =>
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+}

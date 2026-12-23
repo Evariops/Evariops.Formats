@@ -20,7 +20,7 @@ Beyond those, 3,000 random documents cover escapes, Unicode and numbers of every
 
 On simdjson's reference files, the tree SimdJson builds matches `JsonDocument`'s, doubles compared bit for bit, and `SimdJsonReader` returns the same tokens as `Utf8JsonReader`.
 
-Numbers get their own tests: 600,000 random values and the hard cases (subnormals, ties rounded to even, 2⁵³ + 1, more than 19 digits), each compared bit for bit with `double.Parse`. That is the reference rather than System.Text.Json, which rounds a few ties the wrong way ([the differences](../../src/Evariops.Formats.SimdJson/README.md#where-it-differs-from-systemtextjson)). Writing a `double` is checked the other way round: the same bytes as `double.TryFormat` for every power of 2 and of 10 and their neighbours, 2 million random bit patterns, short decimals, integers and subnormals.
+Numbers get their own tests: 600,000 random values and the hard cases (subnormals, ties rounded to even, 2⁵³ + 1, more than 19 digits), each compared bit for bit with `double.Parse`. That is the reference rather than System.Text.Json, which rounds a few ties the wrong way ([the differences](../../src/Evariops.Formats.SimdJson/README.md#where-it-differs-from-systemtextjson)). Writing a `double` is checked the other way round: the same bytes as `double.TryFormat` for every power of 2 and of 10 and their neighbours, 2 million random bit patterns, 1 to 17 digits at every scale, values halfway between two decimals, short decimals, integers and subnormals. A `float` goes through the same cases, and 2.3 million values spread over every exponent; all 2.1 billion positive floats were compared once, when the code was written.
 
 ## The kernels agree
 
@@ -32,7 +32,10 @@ The generated code is tested against System.Text.Json with reflection and the sa
 
 - the reference files (twitter, citm_catalog, canada) read into typed models, on every kernel;
 - more than 8,000 numbers read into the 11 numeric types, compared by bits for floating-point types and by scale for `decimal`, and corpora of dates, times, `Guid`, Base64, `char`, `Uri` and enum names: both libraries accept with the same value, or both refuse;
+- 18,000 mutated documents and streams, and arrays of numbers of every type around the sizes of the batches, read with and without the tape: the same values, or the same error, message and path;
+- lines read on several cores, with blocks of 1 byte to 1 MiB and 1 to 8 tasks, against each line read alone: the same values, and the same first line at fault, on 300 mutated inputs and the cases a cut could get wrong;
 - random instances written to the same bytes (System.Text.Json with relaxed escaping), then read back;
+- the strings, decimals, dates and GUIDs that have a path of their own, against the reference that .NET gives: strings of 0 to 140 characters with each kind of special character in every place, 200,000 decimals, 120,000 dates, every character in every place of a `Guid`, on outputs with room to spare and on outputs that give exactly what they are asked;
 - 3,000 mutated documents, every model shape and attribute, error codes and paths, cycles, and struct reads that allocate nothing.
 
 The generator promises System.Text.Json's behavior or a build error, never a silent difference. One test holds it to that for every attribute of `System.Text.Json.Serialization`: it lists them by reflection, puts each one, with each of its arguments, wherever C# allows it, compiles the result, and requires the same JSON and the same objects as System.Text.Json, or an error. An attribute that a later .NET adds is tested the day the tests run on it. The members that share a name with one of a base type go through the same comparison.

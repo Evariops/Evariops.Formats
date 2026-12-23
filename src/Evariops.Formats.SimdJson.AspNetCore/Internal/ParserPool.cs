@@ -7,7 +7,10 @@ namespace Evariops.Formats.SimdJson.AspNetCore.Internal;
 /// </summary>
 internal sealed class ParserPool(long maxRetainedBytes, int size)
 {
-    private readonly SimdJsonParser?[] _parsers = new SimdJsonParser?[size];
+    private const int Stride = 16;   // 128 bytes: two slots in use never share a cache line, nor its neighbour
+
+    // The first slot comes after a stride of its own: every access reads the array's length, which must not move with it.
+    private readonly SimdJsonParser?[] _parsers = new SimdJsonParser?[(size + 1) * Stride];
     private long _maxRetainedBytes = maxRetainedBytes;
     private long _retainedBytes;
 
@@ -21,9 +24,9 @@ internal sealed class ParserPool(long maxRetainedBytes, int size)
         set
         {
             Volatile.Write(ref _maxRetainedBytes, value);
-            for (int i = 0; i < _parsers.Length && RetainedBytes > value; i++)
+            for (int i = 0; i < size && RetainedBytes > value; i++)
             {
-                Take(i);
+                Take(Slot(i));
             }
         }
     }
@@ -33,15 +36,25 @@ internal sealed class ParserPool(long maxRetainedBytes, int size)
 
     public SimdJsonParser Rent()
     {
-        for (int i = 0; i < _parsers.Length; i++)
+        int home = Home();
+        for (int i = 0; i < size; i++)
         {
-            if (Take(i) is SimdJsonParser parser)
+            if (Take(Slot(home + i)) is SimdJsonParser parser)
             {
                 return parser;
             }
         }
         return new SimdJsonParser();
     }
+
+    /// <summary>
+    /// Where a search starts: the slot of the current processor, so that processors do not all fight for the first one.
+    /// That is a hint and nothing more: a request returns its parser from whatever thread it ends on.
+    /// </summary>
+    private int Home() => (int)((uint)Thread.GetCurrentProcessorId() % (uint)size);
+
+    /// <summary>The index of a slot, for a number below twice the size.</summary>
+    private int Slot(int number) => ((number < size ? number : number - size) + 1) * Stride;
 
     private SimdJsonParser? Take(int i)
     {
@@ -60,9 +73,11 @@ internal sealed class ParserPool(long maxRetainedBytes, int size)
         if (Interlocked.Add(ref _retainedBytes, bytes) <= MaxRetainedBytes)
         {
             SimdJsonParser?[] parsers = _parsers;
-            for (int i = 0; i < parsers.Length; i++)
+            int home = Home();
+            for (int i = 0; i < size; i++)
             {
-                if (parsers[i] is null && Interlocked.CompareExchange(ref parsers[i], parser, null) is null)
+                int slot = Slot(home + i);
+                if (parsers[slot] is null && Interlocked.CompareExchange(ref parsers[slot], parser, null) is null)
                 {
                     return;
                 }

@@ -21,6 +21,12 @@ namespace Evariops.Formats.SimdJson;
 /// <see cref="InvalidOperationException"/>.
 /// </para>
 /// <para>
+/// A typed read that only goes forward does not need the document parsed first: <see cref="ReadProperty(out ReadOnlySpan{byte})"/>
+/// and <see cref="ReadElement"/> then move through the text itself, and a value is parsed when it is read. The types that
+/// say so (<see cref="ISimdJsonSerializable{TSelf}.ReadsWithoutTape"/>), those of the source generator among them, are read
+/// this way when it is faster.
+/// </para>
+/// <para>
 /// The <c>TryGet</c> methods convert the current value as System.Text.Json does, and return false when it does not fit
 /// the type. A reader created by <see cref="SimdJsonParser.Deserialize{T}"/> also has the input text, which
 /// <see cref="TryGetDecimal"/> and <see cref="TryGetSingle"/> read for exact results; a reader from
@@ -31,7 +37,7 @@ namespace Evariops.Formats.SimdJson;
 /// and the position, and returns false for the caller to return in turn.
 /// </para>
 /// </remarks>
-public ref struct SimdJsonReader
+public ref partial struct SimdJsonReader
 {
     private readonly SimdJsonDocument _doc;
     private readonly ReadOnlySpan<ulong> _tape;   // the document tape, up to the end of the value being read
@@ -48,6 +54,17 @@ public ref struct SimdJsonReader
     private int _errorIndex;
     private SimdJsonTokenType _errorToken;
     private string? _errorDetail;
+
+    // Reading without a tape (SimdJsonReader.WithoutTape.cs).
+    private readonly uint[]? _index;   // the offsets of the structurals; null for a reader over a tape
+    private readonly int _count;       // their number; the four entries after them point to a closing bracket (see EndIndex)
+    private readonly int _maxDepth;
+    private readonly bool _mayEscape;  // whether the text has a backslash
+    private readonly NumberScratch? _numbers; // to parse the arrays of numbers eight at a time, where the CPU can
+    private int _position;             // the structural of the current token
+    private int _at;                   // its offset in the input
+    private int _depth;                // the containers entered
+    private bool _needsTape;
 
     internal SimdJsonReader(SimdJsonDocument doc, int start, int end, int generation)
         : this(doc, start, end, generation, default)
@@ -79,6 +96,10 @@ public ref struct SimdJsonReader
         {
             if (doc is null)
             {
+                if (_index is not null)
+                {
+                    ThrowWithoutTape(nameof(Read));
+                }
                 return false; // a default reader reads nothing
             }
             ThrowStale();
@@ -106,6 +127,11 @@ public ref struct SimdJsonReader
     /// </summary>
     public void Skip()
     {
+        if (_index is not null)
+        {
+            SkipText();
+            return;
+        }
         if (_tokenType == SimdJsonTokenType.PropertyName)
         {
             Read();
@@ -132,12 +158,15 @@ public ref struct SimdJsonReader
         return CurrentString();
     }
 
+    /// <summary>The unescaped UTF-8 bytes of the current string (points into the document); false if the token is not a string.</summary>
+    public readonly bool TryGetUtf8String(out ReadOnlySpan<byte> utf8) => TryGetStringBytes(out utf8);
+
     /// <summary>The current string or property name as a new <see cref="string"/> (allocates).</summary>
     /// <exception cref="InvalidOperationException">The token is not a string or a property name.</exception>
     public readonly string GetString()
     {
         ReadOnlySpan<byte> utf8 = GetUtf8String();
-        return utf8.IsEmpty ? string.Empty : Encoding.UTF8.GetString(utf8);
+        return NewString(utf8);
     }
 
     /// <summary>The current string as a new <see cref="string"/> (allocates); false if the token is not a string.</summary>
@@ -148,10 +177,19 @@ public ref struct SimdJsonReader
             value = null;
             return false;
         }
+        if (_index is not null)
+        {
+            value = NewCurrentString();
+            return value is not null;
+        }
         ReadOnlySpan<byte> utf8 = CurrentString();
-        value = utf8.IsEmpty ? string.Empty : Encoding.UTF8.GetString(utf8);
+        value = NewString(utf8);
         return true;
     }
+
+    /// <summary>Most strings are ASCII, which Latin-1 only widens; UTF-8 would be validated again, which the parser has done.</summary>
+    private static string NewString(ReadOnlySpan<byte> utf8) =>
+        Ascii.IsValid(utf8) ? Encoding.Latin1.GetString(utf8) : Encoding.UTF8.GetString(utf8);
 
     /// <summary>Whether the current string or property name equals <paramref name="utf8Text"/>.</summary>
     public readonly bool ValueEquals(ReadOnlySpan<byte> utf8Text)
@@ -178,7 +216,7 @@ public ref struct SimdJsonReader
     public readonly bool TryGetGuid(out Guid value)
     {
         if (TryGetStringBytes(out ReadOnlySpan<byte> utf8) && utf8.Length == 36
-            && Utf8Parser.TryParse(utf8, out value, out int consumed, 'D') && consumed == 36)
+            && (ValueParser.TryGuid(utf8, out value) || (Utf8Parser.TryParse(utf8, out value, out int consumed, 'D') && consumed == 36)))
         {
             return true;
         }
@@ -297,12 +335,11 @@ public ref struct SimdJsonReader
     // ------------------------------------------------------------------ numbers and literals
 
     /// <summary>How the current number is stored, or <see cref="SimdJsonNumberType.None"/> if the token is not a number.</summary>
-    public readonly SimdJsonNumberType NumberType => SimdJsonElement.TypeOf(_word) switch
+    public readonly SimdJsonNumberType NumberType => !TryGetNumber(out byte type, out _) ? SimdJsonNumberType.None : type switch
     {
-        TapeType.Int64 when _tokenType == SimdJsonTokenType.Number => SimdJsonNumberType.Int64,
-        TapeType.UInt64 when _tokenType == SimdJsonTokenType.Number => SimdJsonNumberType.UInt64,
-        TapeType.Double when _tokenType == SimdJsonTokenType.Number => SimdJsonNumberType.Double,
-        _ => SimdJsonNumberType.None,
+        TapeType.Int64 => SimdJsonNumberType.Int64,
+        TapeType.UInt64 => SimdJsonNumberType.UInt64,
+        _ => SimdJsonNumberType.Double,
     };
 
     /// <summary>The current number as a <see cref="double"/>.</summary>
@@ -321,13 +358,12 @@ public ref struct SimdJsonReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool TryGetDouble(out double value)
     {
-        if (_tokenType != SimdJsonTokenType.Number)
+        if (!TryGetNumber(out byte type, out ulong raw))
         {
             value = 0;
             return false;
         }
-        ulong raw = CurrentNumber();
-        value = SimdJsonElement.TypeOf(_word) switch
+        value = type switch
         {
             TapeType.Double => BitConverter.UInt64BitsToDouble(raw),
             // "-0" is the integer 0 on the tape; read as a double it is -0.0 (when the reader has the text).
@@ -353,12 +389,8 @@ public ref struct SimdJsonReader
             value = 0;
             return false;
         }
-        float f = (float)d;
-        if ((double)f != d && (float.IsInfinity(f) || IsFloatMidpoint(d, f)) && TryGetNumberText(out ReadOnlySpan<byte> text))
-        {
-            f = float.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
-        }
-        value = f;
+        // The test first: a conversion before it, whose double lives on, takes 50 cycles more in a loop.
+        value = MayRoundTwice(BitConverter.DoubleToUInt64Bits(d)) ? RoundFromText(d) : (float)d;
         return true;
     }
 
@@ -373,13 +405,17 @@ public ref struct SimdJsonReader
     /// </remarks>
     public readonly bool TryGetDecimal(out decimal value)
     {
-        if (_tokenType != SimdJsonTokenType.Number)
+        if (_index is not null && _tokenType == SimdJsonTokenType.Number && TryGetNumberText(out ReadOnlySpan<byte> number)
+            && ValueParser.IsPlainDecimal(number, _input, _at) && ValueParser.TryDecimal(number, out value))
+        {
+            return true; // without the double that a tape would hold
+        }
+        if (!TryGetNumber(out byte type, out ulong raw))
         {
             value = 0;
             return false;
         }
-        ulong raw = CurrentNumber();
-        switch (SimdJsonElement.TypeOf(_word))
+        switch (type)
         {
             case TapeType.Int64:
                 value = (long)raw;
@@ -391,7 +427,7 @@ public ref struct SimdJsonReader
         if (TryGetNumberText(out ReadOnlySpan<byte> text))
         {
             // As System.Text.Json reads it: Utf8Parser rounds a 29th digit half up, where decimal.TryParse rounds it half to even.
-            return Utf8Parser.TryParse(text, out value, out int consumed) && consumed == text.Length;
+            return ValueParser.TryDecimal(text, out value) || (Utf8Parser.TryParse(text, out value, out int consumed) && consumed == text.Length);
         }
         Span<byte> shortest = stackalloc byte[DoubleFormatter.BufferLength];
         int length = DoubleFormatter.Format(BitConverter.UInt64BitsToDouble(raw), shortest);
@@ -402,9 +438,9 @@ public ref struct SimdJsonReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool TryGetInt64(out long value)
     {
-        if (_tokenType == SimdJsonTokenType.Number && SimdJsonElement.TypeOf(_word) == TapeType.Int64)
+        if (TryGetNumber(out byte type, out ulong raw) && type == TapeType.Int64)
         {
-            value = (long)CurrentNumber();
+            value = (long)raw;
             return true;
         }
         value = 0;
@@ -429,15 +465,11 @@ public ref struct SimdJsonReader
     /// </remarks>
     public readonly bool TryGetUInt64(out ulong value)
     {
-        if (_tokenType == SimdJsonTokenType.Number)
+        if (TryGetNumber(out byte type, out ulong raw)
+            && (type == TapeType.UInt64 || (type == TapeType.Int64 && ((long)raw > 0 || (raw == 0 && !IsNegativeZero())))))
         {
-            byte type = SimdJsonElement.TypeOf(_word);
-            ulong raw = CurrentNumber();
-            if (type == TapeType.UInt64 || (type == TapeType.Int64 && (long)raw > 0) || (raw == 0 && type == TapeType.Int64 && !IsNegativeZero()))
-            {
-                value = raw;
-                return true;
-            }
+            value = raw;
+            return true;
         }
         value = 0;
         return false;
@@ -556,6 +588,10 @@ public ref struct SimdJsonReader
         {
             ThrowWrongToken("the start of an array");
         }
+        if (_index is not null)
+        {
+            ThrowWithoutTape(nameof(GetArrayLength));
+        }
         CheckGeneration();
         return SimdJsonElement.ContainerCount(_doc.Tape, _current, _word);
     }
@@ -568,6 +604,10 @@ public ref struct SimdJsonReader
         {
             ThrowWrongToken("the start of an object");
         }
+        if (_index is not null)
+        {
+            ThrowWithoutTape(nameof(GetPropertyCount));
+        }
         CheckGeneration();
         return SimdJsonElement.ContainerCount(_doc.Tape, _current, _word);
     }
@@ -579,6 +619,10 @@ public ref struct SimdJsonReader
         if (_tokenType is SimdJsonTokenType.None or SimdJsonTokenType.EndObject or SimdJsonTokenType.EndArray or SimdJsonTokenType.PropertyName)
         {
             ThrowWrongToken("the start of a value");
+        }
+        if (_index is not null)
+        {
+            ThrowWithoutTape(nameof(GetElement));
         }
         return new SimdJsonElement(_doc, _current, _generation);
     }
@@ -664,16 +708,35 @@ public ref struct SimdJsonReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private readonly ReadOnlySpan<byte> CurrentString()
     {
+        if (_index is not null)
+        {
+            return CurrentText();
+        }
         CheckGeneration();
         return SimdJsonElement.StringAt(_strings, _word);
     }
 
-    /// <summary>The value word of the current number, from the tape (checked: see <see cref="CheckGeneration"/>).</summary>
+    /// <summary>
+    /// The type and the value of the current number, from the tape (checked: see <see cref="CheckGeneration"/>) or parsed
+    /// here without one; false if the token is not a number, or, without a tape, if it is an invalid one.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private readonly ulong CurrentNumber()
+    private readonly bool TryGetNumber(out byte type, out ulong raw)
     {
+        if (_tokenType != SimdJsonTokenType.Number)
+        {
+            type = 0;
+            raw = 0;
+            return false;
+        }
+        if (_index is not null)
+        {
+            return TryParseNumber(out type, out raw);
+        }
         CheckGeneration();
-        return _tape[_current + 1];
+        type = SimdJsonElement.TypeOf(_word);
+        raw = _tape[_current + 1];
+        return true;
     }
 
     /// <summary>The bytes of the current string; false if the token is not a string.</summary>
@@ -684,6 +747,10 @@ public ref struct SimdJsonReader
         {
             utf8 = default;
             return false;
+        }
+        if (_index is not null)
+        {
+            return TryGetText(out utf8);
         }
         utf8 = CurrentString();
         return true;
@@ -697,7 +764,7 @@ public ref struct SimdJsonReader
             text = default;
             return false;
         }
-        int start = (int)(_word & TapeType.NumberOffsetMask);
+        int start = _index is null ? (int)(_word & TapeType.NumberOffsetMask) : _at;
         int end = start;
         while (end < _input.Length && IsNumberByte(_input[end]))
         {
@@ -712,6 +779,29 @@ public ref struct SimdJsonReader
     /// <summary>Whether the current number, an integer 0 on the tape, was written <c>-0</c> (false without the text).</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private readonly bool IsNegativeZero() => TryGetNumberText(out ReadOnlySpan<byte> text) && text.Length > 0 && text[0] == (byte)'-';
+
+    /// <summary>
+    /// Whether the float of a double may not be the one nearest to the number that the double comes from: the double is
+    /// halfway between two floats (the 29 bits that a float does not have are a one and zeros), or it is not in the range
+    /// of normal floats, where the bits say nothing or the float is an infinity. Zero is not such a double.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool MayRoundTwice(ulong bits)
+    {
+        const uint Smallest = 1023 - 126, Largest = 1023 + 126; // the exponents of a float, but for the last one
+        uint exponent = (uint)(bits >> 52) & 0x7FF;
+        return (bits & 0x1FFFFFFF) == 0x10000000 | exponent - 1 < Smallest - 1 | exponent > Largest;
+    }
+
+    /// <summary>The float nearest to the current number, <paramref name="d"/> once parsed, from its text if it takes it.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly float RoundFromText(double d)
+    {
+        float f = (float)d;
+        return (double)f != d && (float.IsInfinity(f) || IsFloatMidpoint(d, f)) && TryGetNumberText(out ReadOnlySpan<byte> text)
+            ? float.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture)
+            : f;
+    }
 
     /// <summary>Whether <paramref name="d"/>, which rounds to <paramref name="f"/>, lies exactly halfway between two floats.</summary>
     private static bool IsFloatMidpoint(double d, float f)
@@ -773,7 +863,11 @@ public ref struct SimdJsonReader
     ];
 
     [DoesNotReturn]
-    private static void ThrowStale() => throw new InvalidOperationException("The reader belongs to a document that has been replaced by a newer parse.");
+    internal static void ThrowStale() => throw new InvalidOperationException("The reader belongs to a document that has been replaced by a newer parse.");
+
+    [DoesNotReturn]
+    private static void ThrowWithoutTape(string member) => throw new InvalidOperationException(
+        $"{member} needs a parsed document, and this reader reads the text once, in order: the type's {nameof(ISimdJsonSerializable<>.ReadsWithoutTape)} must be false.");
 
     [DoesNotReturn]
     private readonly void ThrowWrongToken(string expected) => throw new InvalidOperationException($"The token is {_tokenType}, expected {expected}.");
