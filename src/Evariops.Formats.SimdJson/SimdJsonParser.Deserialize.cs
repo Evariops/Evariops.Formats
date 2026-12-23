@@ -260,7 +260,7 @@ public sealed partial class SimdJsonParser
         where TRoot : struct, IRoot<TResult>
     {
         int version = _inputVersion;
-        var reader = new SimdJsonReader(utf8Json, _structurals, start, count, _document.Strings, _deserializeMaxDepth, _mayEscape, _numbers);
+        var reader = new SimdJsonReader(utf8Json, _structurals, start, count, _document.Strings, _deserializeMaxDepth, _mayEscape, _document.Text, _numbers);
         bool read;
         try
         {

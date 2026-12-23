@@ -23,6 +23,9 @@ public ref partial struct SimdJsonReader
     /// <summary>The structurals that <see cref="GetCountHint"/> looks at.</summary>
     private const int CountWindow = 64;
 
+    /// <summary>Where <see cref="Unescape"/> writes: <see cref="Utf8Text"/> looks at the 3 bytes before a text.</summary>
+    private const int UnescapeStart = 3;
+
     /// <summary>A reader without a tape, on the array or object at structural <paramref name="start"/>.</summary>
     /// <param name="input">The text.</param>
     /// <param name="index">The structurals of <paramref name="input"/>, ended by <see cref="EndIndex"/>.</param>
@@ -31,8 +34,9 @@ public ref partial struct SimdJsonReader
     /// <param name="strings">Room to unescape a string: as many bytes as the text, and the slack of <see cref="StringParser"/>.</param>
     /// <param name="maxDepth">The largest depth accepted.</param>
     /// <param name="mayEscape">Whether the text may have a backslash: false spares a look at each string.</param>
+    /// <param name="text">What makes the strings; this reader alone uses it.</param>
     /// <param name="numbers">The buffers to parse arrays of numbers eight at a time; <c>null</c> when the CPU cannot.</param>
-    internal SimdJsonReader(ReadOnlySpan<byte> input, uint[] index, int start, int count, byte[] strings, int maxDepth, bool mayEscape, NumberScratch? numbers)
+    internal SimdJsonReader(ReadOnlySpan<byte> input, uint[] index, int start, int count, byte[] strings, int maxDepth, bool mayEscape, Utf8Text text, NumberScratch? numbers)
     {
         _doc = null!;
         _strings = strings;
@@ -41,6 +45,7 @@ public ref partial struct SimdJsonReader
         _count = count;
         _maxDepth = maxDepth;
         _mayEscape = mayEscape;
+        _text = text;
         _numbers = numbers;
         _position = start;
         _at = (int)index[start];
@@ -534,7 +539,11 @@ public ref partial struct SimdJsonReader
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private readonly ReadOnlySpan<byte> Unescape(int start)
-        => _strings.AsSpan(0, Math.Max(StringParser.Parse(_input, start, _strings, 0), 0));
+    {
+        _strings.AsSpan(0, UnescapeStart).Clear();
+        int end = StringParser.Parse(_input, start, _strings, UnescapeStart);
+        return end < 0 ? default : _strings.AsSpan(UnescapeStart, end - UnescapeStart);
+    }
 
     /// <summary>The bytes of the current string, unescaped; false when an escape is invalid.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -575,7 +584,7 @@ public ref partial struct SimdJsonReader
             uint mask = LowBits(text.Length);
             if (!_mayEscape || (Vector256.Equals(bytes, Vector256.Create((byte)'\\')).ExtractMostSignificantBits() & mask) == 0)
             {
-                return (bytes.ExtractMostSignificantBits() & mask) == 0 ? Encoding.Latin1.GetString(text) : Encoding.UTF8.GetString(text);
+                return (bytes.ExtractMostSignificantBits() & mask) == 0 ? Encoding.Latin1.GetString(text) : _text!.NewString(_input, start, text.Length);
             }
         }
         else if (AdvSimd.IsSupported && (uint)(text.Length - 1) < 16 && start + 16 <= _input.Length)
@@ -586,7 +595,7 @@ public ref partial struct SimdJsonReader
             {
                 return (ByteMask.Of(Vector128.GreaterThanOrEqual(bytes, Vector128.Create((byte)0x80))) & mask) == 0
                     ? Encoding.Latin1.GetString(text)
-                    : Encoding.UTF8.GetString(text);
+                    : _text!.NewString(_input, start, text.Length);
             }
         }
         else if (!_mayEscape || !ContainsBackslash(text))
@@ -596,6 +605,16 @@ public ref partial struct SimdJsonReader
         text = Unescape(start);
         return text.IsEmpty ? null : NewString(text);
     }
+
+    /// <summary>
+    /// A new string of the current string or property name: a string of the document, or, without a tape, a text of the input
+    /// or one that <see cref="Unescape"/> made. ASCII, as most are, is only widened.
+    /// </summary>
+    private readonly string NewString(ReadOnlySpan<byte> text)
+        => Ascii.IsValid(text) ? Encoding.Latin1.GetString(text)
+            : _index is null ? _doc.Text.NewStringShared(_strings, text)
+            : _input.Overlaps(text, out int start) ? _text!.NewString(_input, start, text.Length)
+            : _text!.NewString(_strings, UnescapeStart, text.Length);
 
     // ------------------------------------------------------------------ numbers
 

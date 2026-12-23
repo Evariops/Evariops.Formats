@@ -36,11 +36,7 @@ public readonly struct SimdJsonProperty
     /// <summary>The name as a new <see cref="string"/> (allocates).</summary>
     public string Name
     {
-        get
-        {
-            ReadOnlySpan<byte> name = Utf8Name;
-            return name.IsEmpty ? string.Empty : Encoding.UTF8.GetString(name);
-        }
+        get => _doc.NewString(Utf8Name);
     }
 
     /// <summary>The value of the property.</summary>

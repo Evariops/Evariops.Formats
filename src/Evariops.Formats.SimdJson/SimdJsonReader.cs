@@ -60,6 +60,7 @@ public ref partial struct SimdJsonReader
     private readonly int _count;       // their number; the four entries after them point to a closing bracket (see EndIndex)
     private readonly int _maxDepth;
     private readonly bool _mayEscape;  // whether the text has a backslash
+    private readonly Utf8Text? _text;  // what makes the strings, which this reader alone uses
     private readonly NumberScratch? _numbers; // to parse the arrays of numbers eight at a time, where the CPU can
     private int _position;             // the structural of the current token
     private int _at;                   // its offset in the input
@@ -182,14 +183,9 @@ public ref partial struct SimdJsonReader
             value = NewCurrentString();
             return value is not null;
         }
-        ReadOnlySpan<byte> utf8 = CurrentString();
-        value = NewString(utf8);
+        value = GetString();
         return true;
     }
-
-    /// <summary>Most strings are ASCII, which Latin-1 only widens; UTF-8 would be validated again, which the parser has done.</summary>
-    private static string NewString(ReadOnlySpan<byte> utf8) =>
-        Ascii.IsValid(utf8) ? Encoding.Latin1.GetString(utf8) : Encoding.UTF8.GetString(utf8);
 
     /// <summary>Whether the current string or property name equals <paramref name="utf8Text"/>.</summary>
     public readonly bool ValueEquals(ReadOnlySpan<byte> utf8Text)

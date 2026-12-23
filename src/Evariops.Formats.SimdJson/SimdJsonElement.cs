@@ -247,7 +247,7 @@ public readonly struct SimdJsonElement
     public string GetString()
     {
         ReadOnlySpan<byte> utf8 = GetUtf8String();
-        return utf8.IsEmpty ? string.Empty : Encoding.UTF8.GetString(utf8);
+        return CheckedDocument().NewString(utf8);
     }
 
     /// <summary>Transcodes a string into <paramref name="destination"/> (UTF-16) without allocating.</summary>

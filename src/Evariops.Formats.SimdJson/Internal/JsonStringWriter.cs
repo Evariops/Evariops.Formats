@@ -1,30 +1,17 @@
 using System.Buffers.Binary;
-using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 
 namespace Evariops.Formats.SimdJson.Internal;
 
 /// <summary>
-/// Writes strings with their quotes, checked for escapes and narrowed to bytes in the same pass, where a search and then a
-/// transcoding read them twice. Only for the minimal escaping (<see cref="Escaping.Utf16"/>).
+/// Writes ASCII strings with their quotes, checked for escapes and narrowed to bytes in the same pass, where a search and
+/// then a transcoding read them twice. Only for the minimal escaping (<see cref="Escaping.Utf16"/>). The other strings are
+/// for <see cref="Utf16Text"/>.
 /// </summary>
 internal static class JsonStringWriter
 {
-    /// <summary>What <see cref="WritePrefix"/> may write in one step: a vector of 16 bytes, then an escape of 6.</summary>
-    private const int PrefixRoom = 16 + 6;
-
-    /// <summary>
-    /// The library's one use of MemoryMarshal: vectors do not load from a span of char. The span keeps its length and its
-    /// bounds checks, and any 2 bytes make a valid ushort.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-#pragma warning disable RS0030
-    private static ReadOnlySpan<ushort> CodeUnits(ReadOnlySpan<char> text) => MemoryMarshal.Cast<char, ushort>(text);
-#pragma warning restore RS0030
-
     /// <summary>Writes an ASCII string that has nothing to escape.</summary>
     /// <returns>
     /// The bytes written, or 0 when the string must be written another way: it has other characters, or
@@ -38,7 +25,7 @@ internal static class JsonStringWriter
         {
             return 0;
         }
-        ReadOnlySpan<ushort> source = CodeUnits(value);
+        ReadOnlySpan<ushort> source = CodeUnits.Of(value);
         destination[0] = (byte)'"';
         destination[length + 1] = (byte)'"';
         Span<byte> body = destination.Slice(1, length);
@@ -49,76 +36,6 @@ internal static class JsonStringWriter
             : length >= 4 ? TryNarrow4To7(source, body)
             : TryNarrowUpTo3(source, body);
         return written ? length + 2 : 0;
-    }
-
-    /// <summary>
-    /// Writes the opening quote, then the text and its escapes up to the first character beyond ASCII, or for as long as
-    /// <paramref name="destination"/> surely has room.
-    /// </summary>
-    /// <param name="value">The string.</param>
-    /// <param name="destination">Where to write it.</param>
-    /// <param name="written">The bytes written, 0 when not even the quote is.</param>
-    /// <returns>The characters written: the caller writes the others, and the closing quote.</returns>
-    public static int WritePrefix(ReadOnlySpan<char> value, Span<byte> destination, out int written)
-    {
-        written = 0;
-        // Not on ARM64: a version with NEON was 8% to 28% slower than .NET's search and transcoding, which take over (M4 Pro).
-        if (!Vector256.IsHardwareAccelerated || destination.Length < 1 + PrefixRoom)
-        {
-            return 0;
-        }
-        ReadOnlySpan<ushort> source = CodeUnits(value);
-        destination[0] = (byte)'"';
-        int read = 0, position = 1;
-        while (read < source.Length && position <= destination.Length - PrefixRoom)
-        {
-            uint c = source[read];
-            if (c >= 0x80)
-            {
-                break;   // Utf8.FromUtf16 is faster on such text
-            }
-            if (read <= source.Length - Vector256<ushort>.Count)
-            {
-                // All 16 are written, those before the first special character count.
-                Vector256<ushort> units = Vector256.Create(source.Slice(read));
-                uint special = Special(units).ExtractMostSignificantBits();
-                Vector256.Narrow(units, units).GetLower().CopyTo(destination.Slice(position));
-                int plain = special == 0 ? Vector256<ushort>.Count : BitOperations.TrailingZeroCount(special);
-                read += plain;
-                position += plain;
-                if (special == 0)
-                {
-                    continue;
-                }
-                c = source[read];
-                if (c >= 0x80)
-                {
-                    break;
-                }
-            }
-            read++;
-            if (c >= 0x20 && c != '"' && c != '\\')
-            {
-                destination[position++] = (byte)c;
-                continue;
-            }
-            byte letter = Escaping.ShortForm((char)c);
-            destination[position] = (byte)'\\';
-            if (letter != 0)
-            {
-                destination[position + 1] = letter;
-                position += 2;
-            }
-            else
-            {
-                BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(position + 1), 0x00303075);   // u00, and a byte overwritten below
-                destination[position + 4] = (byte)('0' + (c >> 4));
-                destination[position + 5] = "0123456789ABCDEF"u8[(int)(c & 0xF)];
-                position += 6;
-            }
-        }
-        written = position;
-        return read;
     }
 
     // ------------------------------------------------------------------ what must not be copied as it is

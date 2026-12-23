@@ -157,7 +157,7 @@ public sealed partial class SimdJsonParser
     /// 64 MiB of parsers for documents above 16 KB.
     /// </para>
     /// </remarks>
-    public long RetainedBytes => (_numbers?.Bytes ?? 0) + _structurals.Length * 4L + _chars.Length + _scratch.Length + _inPlace.Escapes.Length * 8L + _document.Tape.Length * 8L + _document.Strings.Length;
+    public long RetainedBytes => (_numbers?.Bytes ?? 0) + _document.Text.Bytes + _structurals.Length * 4L + _chars.Length + _scratch.Length + _inPlace.Escapes.Length * 8L + _document.Tape.Length * 8L + _document.Strings.Length;
 
     /// <summary>The tape and string buffers of the last parse (tests).</summary>
     internal SimdJsonDocument Document => _document;

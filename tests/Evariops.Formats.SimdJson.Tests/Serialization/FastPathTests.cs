@@ -172,6 +172,105 @@ public class FastPathTests
         }
     }
 
+    /// <summary>Characters of one to four bytes, those at the limits of each length among them.</summary>
+    private static readonly string[] s_characters =
+        ["a", "Z", " ", "~", "\u007f", "\u0080", "\u00e9", "\u00ff", "\u0416", "\u07ff", "\u0800", "\u2019", "\u2028", "\u65e5", "\u8a9e", "\ud7ff", "\ue000", "\uffff",
+            "\ud800\udc00", "\ud83d\ude00", "\ud83c\udf89", "\udbff\udfff"];
+
+    /// <summary>Texts of <paramref name="characters"/>, from one script to all of them mixed, in runs of the same one or not.</summary>
+    private static IEnumerable<string> Texts(string[] characters, int count, int longest)
+    {
+        var random = new Random(42);
+        var text = new StringBuilder();
+        for (int i = 0; i < count; i++)
+        {
+            text.Clear();
+            string[] some = random.GetItems(characters, random.Next(1, 5));
+            int length = random.Next(longest), run = random.Next(1, 20);
+            while (text.Length < length)
+            {
+                string character = random.Next(4) == 0 ? "x" : random.GetItems(some, 1)[0];
+                for (int n = random.Next(run); n >= 0; n--)
+                {
+                    text.Append(character);
+                }
+            }
+            yield return text.ToString();
+        }
+    }
+
+    [Fact]
+    public void Text_of_every_script_is_written_as_dotnet_transcodes_it()
+    {
+        var serializer = new SimdJsonSerializer();
+        // Surrogates alone, and what is to be escaped, beside every other character.
+        string[] characters = [.. s_characters, "\ud83d", "\ude00", "\udbff", "\udc00", "\"", "\\", "\n", "\u0001", "\u001c", "\0"];
+        foreach (string text in Texts(characters, 60_000, 100).Concat(Texts(characters, 200, 10_000)))
+        {
+            Check(serializer, text);
+        }
+        foreach (string first in characters)
+        {
+            foreach (string second in characters)
+            {
+                for (int before = 0; before < 40; before++)
+                {
+                    Check(serializer, new string('x', before) + first + second);
+                    Check(serializer, new string('\u3042', before) + first + second + "yz");
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Text_of_every_script_is_read_as_dotnet_transcodes_it()
+    {
+        var parser = new SimdJsonParser();
+        foreach (string text in Texts(s_characters, 60_000, 100).Concat(Texts(s_characters, 200, 5_000)))
+        {
+            CheckRead(text, text);
+            CheckRead("\\n" + text, "\n" + text);   // unescaped first: its bytes are elsewhere
+        }
+        foreach (string first in s_characters)
+        {
+            foreach (string second in s_characters)
+            {
+                for (int before = 0; before < 40; before++)
+                {
+                    CheckRead(new string('x', before) + first + second, new string('x', before) + first + second);
+                }
+            }
+        }
+
+        void CheckRead(string escaped, string expected)
+        {
+            byte[] utf8 = Encoding.UTF8.GetBytes("{\"Value\":\"" + escaped + "\"}");
+            Assert.Equal(expected, parser.Deserialize<StringHolder>(utf8)!.Value);
+            Assert.Equal(expected, parser.Parse(utf8).GetProperty("Value"u8).GetString());
+            // As the whole document and as a name: nothing before it, or after it, but its quotes.
+            Assert.Equal(expected, parser.Parse(Encoding.UTF8.GetBytes("\"" + escaped + "\"")).GetString());
+            foreach (SimdJsonProperty property in parser.Parse(Encoding.UTF8.GetBytes("{\"" + escaped + "\":0}")).EnumerateObject())
+            {
+                Assert.Equal(expected, property.Name);
+            }
+        }
+    }
+
+    [Fact]
+    public void Several_threads_may_read_the_strings_of_a_document()
+    {
+        string[] texts = [.. Texts(s_characters, 500, 1500)];
+        SimdJsonElement root = new SimdJsonParser().Parse(JsonSerializer.SerializeToUtf8Bytes(texts, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+        Parallel.For(0, 64, _ =>
+        {
+            int i = 0;
+            foreach (string text in texts)
+            {
+                Assert.Equal(text, root[i++].GetString());
+            }
+        });
+    }
+
     private delegate void Write<T>(ref SimdJsonWriter writer, T value);
 
     /// <summary>The same bytes on an output with room to spare and on one that gives exactly what it is asked.</summary>

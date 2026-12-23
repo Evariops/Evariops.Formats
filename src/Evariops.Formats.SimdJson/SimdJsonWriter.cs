@@ -344,21 +344,24 @@ public ref struct SimdJsonWriter
     /// <summary>A string with escapes or text beyond ASCII, or one so large that the output gets it in parts.</summary>
     private void WriteMixedString(scoped ReadOnlySpan<char> value)
     {
-        if (!_escapeHtml && value.Length >= 8)
-        {
-            value = value.Slice(JsonStringWriter.WritePrefix(value, _buffer.Slice(_position), out int written));
-            _position += written;
-            if (written == 0)
-            {
-                WriteByte((byte)'"');
-            }
-        }
-        else
-        {
-            WriteByte((byte)'"');
-        }
+        WriteByte((byte)'"');
+        bool inOnePass = !_escapeHtml && Utf16Text.IsSupported;
         while (!value.IsEmpty)
         {
+            if (inOnePass)
+            {
+                value = value.Slice(Utf16Text.Write(value, _buffer.Slice(_position), out int written));
+                _position += written;
+                if (value.IsEmpty)
+                {
+                    break;
+                }
+                if (value.Length >= 64 && _buffer.Length - _position < 64)
+                {
+                    Grow((int)Math.Min(value.Length, 1 << 20)); // it stopped for lack of room
+                    continue;
+                }
+            }
             int special = _escapeHtml ? value.IndexOfAny(Escaping.Utf16Html) : value.IndexOfAny(Escaping.Utf16);
             if (special < 0)
             {
@@ -368,6 +371,7 @@ public ref struct SimdJsonWriter
             if (special != 0)
             {
                 WriteUtf16(value.Slice(0, special));
+                inOnePass = false; // it stopped at a character that is not its own, and more of them are likely
             }
             WriteEscape(value[special]);
             value = value.Slice(special + 1);
