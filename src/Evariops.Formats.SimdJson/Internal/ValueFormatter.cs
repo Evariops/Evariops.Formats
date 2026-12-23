@@ -77,7 +77,7 @@ internal static class ValueFormatter
 
     /// <summary>Writes an integer, and up to 7 bytes past the end it returns.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int WriteInteger(ulong value, Span<byte> destination)
+    internal static int WriteInteger(ulong value, Span<byte> destination)
     {
         if (value >= 100_000_000)
         {

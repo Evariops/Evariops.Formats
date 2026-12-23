@@ -277,12 +277,11 @@ public ref struct SimdJsonWriter
         {
             ThrowNotFinite(nameof(value));
         }
-        if (_buffer.Length - _position < 32)
+        if (_buffer.Length - _position < DoubleFormatter.BufferLength)
         {
-            Grow(32);
+            Grow(DoubleFormatter.BufferLength);
         }
-        value.TryFormat(_buffer.Slice(_position), out int written, default, CultureInfo.InvariantCulture);
-        _position += written;
+        _position += DoubleFormatter.Format(value, _buffer.Slice(_position));
     }
 
     /// <summary>Writes a decimal with its scale (<c>12.50</c> stays <c>12.50</c>).</summary>

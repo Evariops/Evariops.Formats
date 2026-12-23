@@ -4,7 +4,7 @@ using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson.Tests.Serialization;
 
-/// <summary>The double formatter (Ryu) against <c>double.TryFormat</c>: the same bytes for every double tried.</summary>
+/// <summary>The double and float formatter against <c>TryFormat</c>: the same bytes for every number tried.</summary>
 public class DoubleFormatterTests
 {
     private static void AssertSame(double value)
@@ -16,6 +16,18 @@ public class DoubleFormatterTests
         if (!actual.Slice(0, actualLength).SequenceEqual(expected.Slice(0, expectedLength)))
         {
             Assert.Fail($"{BitConverter.DoubleToInt64Bits(value):X16}: expected {Encoding.UTF8.GetString(expected.Slice(0, expectedLength))}, got {Encoding.UTF8.GetString(actual.Slice(0, actualLength))}");
+        }
+    }
+
+    private static void AssertSame(float value)
+    {
+        Span<byte> expected = stackalloc byte[64];
+        Span<byte> actual = stackalloc byte[DoubleFormatter.BufferLength];
+        value.TryFormat(expected, out int expectedLength, default, CultureInfo.InvariantCulture);
+        int actualLength = DoubleFormatter.Format(value, actual);
+        if (!actual.Slice(0, actualLength).SequenceEqual(expected.Slice(0, expectedLength)))
+        {
+            Assert.Fail($"{BitConverter.SingleToInt32Bits(value):X8}: expected {Encoding.UTF8.GetString(expected.Slice(0, expectedLength))}, got {Encoding.UTF8.GetString(actual.Slice(0, actualLength))}");
         }
     }
 
@@ -34,6 +46,58 @@ public class DoubleFormatterTests
         foreach (double value in values)
         {
             AssertSame(value);
+            AssertSame((float)value is float f && float.IsFinite(f) ? f : 0);
+        }
+    }
+
+    [Fact]
+    public void Floats_of_every_exponent()
+    {
+        // All the floats take minutes: the first and last ones of each exponent, and one in 1,009 of the others.
+        for (uint exponent = 0; exponent < 255; exponent++)
+        {
+            for (uint mantissa = 0; mantissa < 1 << 23; mantissa += mantissa is < 300 or >= (1 << 23) - 300 ? 1u : 1009u)
+            {
+                AssertSame(BitConverter.UInt32BitsToSingle((exponent << 23) | mantissa));
+            }
+            AssertSame(BitConverter.UInt32BitsToSingle((1u << 31) | (exponent << 23) | exponent));
+        }
+    }
+
+    [Fact]
+    public void Every_length_at_every_scale()
+    {
+        // 1 to 17 digits with the point anywhere: each layout, and each edge between two of them.
+        var random = new Random(2028);
+        for (int digits = 1; digits <= 17; digits++)
+        {
+            for (int scale = -8; scale <= 24; scale++)
+            {
+                for (int i = 0; i < 100; i++)
+                {
+                    long mantissa = random.NextInt64((long)Math.Pow(10, digits - 1), (long)Math.Pow(10, digits));
+                    string text = $"{(i % 2 == 0 ? "-" : "")}{mantissa}e{scale - digits}";
+                    AssertSame(double.Parse(text, CultureInfo.InvariantCulture));
+                    AssertSame(float.Parse(text, CultureInfo.InvariantCulture));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Values_halfway_between_two_decimals()
+    {
+        // Few bits after the point: the fraction is exactly a half, or the edge of the interval a multiple of ten.
+        var random = new Random(2029);
+        for (int bits = 1; bits <= 12; bits++)
+        {
+            for (int i = 0; i < 20_000; i++)
+            {
+                AssertSame(Math.ScaleB(random.NextInt64(1L << 52, 1L << 53), -bits));
+                AssertSame(Math.ScaleB(random.NextInt64(1L << 52, 1L << 53), bits));
+                AssertSame(MathF.ScaleB(random.Next(1 << 23, 1 << 24), -bits));
+                AssertSame(MathF.ScaleB(random.Next(1 << 23, 1 << 24), bits));
+            }
         }
     }
 

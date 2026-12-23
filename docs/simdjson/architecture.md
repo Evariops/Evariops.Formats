@@ -103,7 +103,9 @@ An array of numbers has a loop of its own. Its length is known in advance, since
 
 A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text. The tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument. A `decimal` of up to 18 digits and a `Guid`, read with two vectors, have a path of their own; .NET's `Utf8Parser` reads the other forms, or refuses them. A string that is all ASCII, as most are, is widened without being validated again, and stage 1 tells whether the document has any backslash to look for.
 
-**Writing** copies each property name as a UTF-8 literal that already holds its quotes, colon and comma. Doubles are formatted with Ryu, which finds the shortest digits that parse back to the same value. The output is byte for byte that of `double.TryFormat`, 2 to 2.7 times as fast. Dates follow System.Text.Json's ISO 8601 format.
+**Writing** copies each property name as a UTF-8 literal that already holds its quotes, colon and comma. Dates follow System.Text.Json's ISO 8601 format.
+
+A `double` or a `float` is written with the shortest digits that parse back to the same value, byte for byte as `TryFormat` writes it. One product, value × 10^-k, gives an integer of 16 or 17 digits and a fraction, and tells whether the multiple of ten next to it still reads as the same number: that is the shortest form if so, the nearest integer otherwise. The digits are made 16 at a time in a register, a mask counts the zeros at their end, and a shuffle makes room for the point, so that nothing depends on a branch the CPU cannot predict. When a comparison is too close to call, which takes a value exactly halfway or a bad draw in 2⁵⁰, Ryu does the work again from the start, and .NET for a `float`. Integers skip all this. Against Ryu and a layout byte by byte, numbers are written 1.4 to 2.2 times as fast, integers 2.6 times, and an embedding of 1,536 `float`, which .NET formatted before, 3 times.
 
 A string is checked for escapes and narrowed to bytes in the same pass, up to 32 characters at a time. An escape met on the way is written in place. The first character beyond ASCII hands the rest over to .NET's transcoder, which is faster on such text. A `decimal` of at most 64 bits of digits and 8 decimals, and a `DateTime` that is not local, are written eight digits at a time in a register. .NET writes the others, and the tests check that both give the same bytes.
 
@@ -139,7 +141,7 @@ The code the generator writes into your assemblies follows the same rules, and i
 | `Internal/TapeBuilder.cs` | stage 2, and its variant that leaves the numbers to the batches |
 | `Internal/StringParser.cs` | unescaping |
 | `Internal/NumberParser.cs`, `NumberBatch.cs`, `NumberBatchAvx2.cs` | numbers, one at a time and eight at a time |
-| `Internal/DoubleFormatter.cs`, `ValueFormatter.cs`, `Iso8601.cs` | writing doubles (Ryu), decimals and dates |
+| `Internal/DoubleFormatter.cs`, `ValueFormatter.cs`, `Iso8601.cs` | writing doubles and floats, decimals and dates |
 | `Internal/JsonStringWriter.cs` | writing strings |
 | `Internal/ValueParser.cs` | reading decimals and GUIDs |
 | `Internal/SharedSlots.cs`, `LargeParsers.cs` | what the static methods keep between calls, for any thread |
