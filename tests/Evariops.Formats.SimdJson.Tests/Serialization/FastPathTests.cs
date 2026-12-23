@@ -172,6 +172,89 @@ public class FastPathTests
         }
     }
 
+    [Fact]
+    public void Dates_are_read_as_System_Text_Json_reads_them()
+    {
+        var parser = new SimdJsonParser();
+        var random = new Random(42);
+        string[] suffixes = ["", "Z", "+00:00", "-00:00", "+02:00", "-05:30", "+14:00", "-14:00", "+14:01", "+15:00", "+05", "+0530", "z", "+1:00"];
+        for (int i = 0; i < 60_000; i++)
+        {
+            // Every field in its range or just past it, and a fraction of 0 to 9 digits, or a period alone.
+            string text = $"{random.Next(random.Next(20) == 0 ? 3 : 10_000):D4}-{random.Next(random.Next(8) == 0 ? 14 : 13):D2}-{random.Next(1, 32):D2}T{random.Next(random.Next(8) == 0 ? 26 : 24):D2}:{random.Next(random.Next(8) == 0 ? 62 : 60):D2}:{random.Next(random.Next(8) == 0 ? 62 : 60):D2}";
+            text += random.Next(3) == 0 ? "" : "." + random.Next(1_000_000_000).ToString("D9", CultureInfo.InvariantCulture)[..random.Next(10)];
+            CheckDate(text + suffixes[random.Next(suffixes.Length)]);
+        }
+        foreach (string date in (ReadOnlySpan<string>)["2024-02-29T00:00:00", "2023-02-29T00:00:00", "1900-02-29T00:00:00Z", "2000-02-29T23:59:59Z", "0001-01-01T00:00:00+14:00",
+            "9999-12-31T23:59:59.9999999Z", "9999-12-31T23:59:59.9999999-14:00", "0000-01-01T00:00:00", "2026-01-00T00:00:00", "2026-04-31T00:00:00", "2026-07-14T24:00:00", "2026-07-14T24:00:00Z"])
+        {
+            CheckDate(date);
+        }
+
+        // Every other byte in every place.
+        foreach (string date in (ReadOnlySpan<string>)["2026-07-14T01:02:03", "2026-07-14T01:02:03Z", "2026-07-14T01:02:03.4567Z", "2026-07-14T01:02:03.4567891+02:00", "2026-07-14T01:02:03-02:00"])
+        {
+            for (int position = 0; position < date.Length; position++)
+            {
+                for (char c = ' '; c < 0x7F; c++)
+                {
+                    if (c is not ('"' or '\\'))
+                    {
+                        CheckDate(date[..position] + c + date[(position + 1)..]);
+                    }
+                }
+                CheckDate(date[..position] + "\u00e9" + date[(position + 1)..]);
+                CheckDate(date.Remove(position, 1));
+            }
+        }
+
+        void CheckDate(string text)
+        {
+            using JsonDocument reference = JsonDocument.Parse("\"" + text + "\"");
+            byte[] json = Encoding.UTF8.GetBytes("{\"DateTime\":\"" + text + "\"}"), json2 = Encoding.UTF8.GetBytes("{\"DateTimeOffset\":\"" + text + "\"}");
+            DateTime? expected = reference.RootElement.TryGetDateTime(out DateTime date) ? date : null;
+            DateTime? actual = parser.TryDeserialize(json, out Primitives? value) == SimdJsonError.None ? value!.DateTime : null;
+            Assert.True(expected == actual && expected?.Kind == actual?.Kind, $"{text}: {expected:O} expected, {actual:O} read");
+            DateTimeOffset? expected2 = reference.RootElement.TryGetDateTimeOffset(out DateTimeOffset offset) ? offset : null;
+            DateTimeOffset? actual2 = parser.TryDeserialize(json2, out value) == SimdJsonError.None ? value!.DateTimeOffset : null;
+            Assert.True(expected2 == actual2 && expected2?.Offset == actual2?.Offset, $"{text}: {expected2:O} expected, {actual2:O} read");
+        }
+    }
+
+    [Fact]
+    public void Decimals_are_read_as_System_Text_Json_reads_them()
+    {
+        var parser = new SimdJsonParser();
+        var random = new Random(42);
+        for (int i = 0; i < 200_000; i++)
+        {
+            int length = random.Next(1, 20), point = random.Next(4) == 0 ? -1 : random.Next(length + 1);
+            string digits = string.Concat(Enumerable.Range(0, length).Select(n => n == point ? "." : random.Next(6) == 0 ? "0" : random.Next(10).ToString(CultureInfo.InvariantCulture)));
+            CheckDecimal((random.Next(3) == 0 ? "-" : "") + digits, random.Next(4) == 0 ? " " : "");
+        }
+        foreach (string text in (ReadOnlySpan<string>)["0", "-0", "0.0", "-0.0", "0.00", "1.", ".5", "-", "-.5", "00.5", "01", "-01.5", "1.5e3", "1e2", "1.5E-3", "1..5", "1.2.3", "1-2", "+1", "1.50", "9999999999999999", "0.000000000000001"])
+        {
+            CheckDecimal(text, "");
+            CheckDecimal(text, " ");
+        }
+
+        void CheckDecimal(string text, string after)
+        {
+            decimal? expected = null;
+            try
+            {
+                using JsonDocument reference = JsonDocument.Parse(text);
+                expected = text == "-0" ? 0m   // an integer here, as in simdjson, and integers have no negative zero
+                    : reference.RootElement.TryGetDecimal(out decimal number) ? number : null;
+            }
+            catch (JsonException)
+            {
+            }
+            decimal? actual = parser.TryDeserialize(Encoding.ASCII.GetBytes("{\"Decimal\":" + text + after + ",\"Int32\":1234567890}"), out Primitives? value) == SimdJsonError.None ? value!.Decimal : null;
+            Assert.True(expected.HasValue == actual.HasValue && (expected is null || decimal.GetBits(expected.Value).AsSpan().SequenceEqual(decimal.GetBits(actual!.Value))), $"{text}: {expected} expected, {actual} read");
+        }
+    }
+
     /// <summary>Characters of one to four bytes, those at the limits of each length among them.</summary>
     private static readonly string[] s_characters =
         ["a", "Z", " ", "~", "\u007f", "\u0080", "\u00e9", "\u00ff", "\u0416", "\u07ff", "\u0800", "\u2019", "\u2028", "\u65e5", "\u8a9e", "\ud7ff", "\ue000", "\uffff",

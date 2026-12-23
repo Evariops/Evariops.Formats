@@ -140,6 +140,45 @@ internal static partial class NumberParser
     }
 
     /// <summary>
+    /// <see cref="TryParseShort"/> for a <see cref="decimal"/>, with the scale of the text, whether it has a fraction or not: no
+    /// branch tells. x64 only.
+    /// </summary>
+    /// <returns>false for zero too, which may have a sign and a scale.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryParseShortDecimal(ReadOnlySpan<byte> buf, int src, int end, out decimal value)
+    {
+        value = 0;
+        int length = end - src;
+        if (!Sse41.IsSupported || (uint)(length - 1) >= 16 || (ulong)(uint)src + 16 > (ulong)(uint)buf.Length)
+        {
+            return false;
+        }
+        ReadOnlySpan<byte> bytes = buf.Slice(src, 16);
+        Vector128<byte> text = Vector128.Create(bytes);
+        Vector128<byte> digits = text - Vector128.Create((byte)'0');
+        Vector128<byte> isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10));
+        int sign = bytes[0] == (byte)'-' ? 1 : 0;
+        // The bytes of the number that are not digits, the minus aside: one period, or none.
+        uint other = LowBits(~(isDigit.ExtractMostSignificantBits() | (uint)sign), length);
+        uint periods = LowBits(Vector128.Equals(text, Vector128.Create((byte)'.')).ExtractMostSignificantBits(), length);
+        // An integer reads as if a period followed it.
+        int whole = other == 0 ? 1 : 0;
+        int integerEnd = BitOperations.TrailingZeroCount(other | (1u << length));
+        if (other != periods || (other & (other - 1)) != 0 || (other >> (length - 1)) != 0
+            || integerEnd == sign || (bytes[sign] == (byte)'0' && integerEnd - sign > 1))
+        {
+            return false;
+        }
+        // One shuffle lines the digits up on the right and drops the period: the lanes that would read the period or a byte
+        // before it read the byte before that one (the comparison is -1 there). The minus reads as a leading zero.
+        Vector128<byte> index = RightAlign(length + whole);
+        index += Vector128.LessThanOrEqual(index.AsSByte(), Vector128.Create((sbyte)integerEnd)).AsByte();
+        ulong mantissa = EightDigitPairs(Ssse3.Shuffle(digits & isDigit, index));
+        value = new decimal((int)(uint)mantissa, (int)(uint)(mantissa >> 32), 0, sign != 0, (byte)(length + whole - 1 - integerEnd));
+        return mantissa != 0;
+    }
+
+    /// <summary>
     /// <see cref="TryParseShort"/> with NEON: the same steps, on masks of four bits per byte (<see cref="ByteMask"/>).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -655,7 +694,7 @@ internal static partial class NumberParser
         => ((val & 0xF0F0F0F0F0F0F0F0UL) | (((val + 0x0606060606060606UL) & 0xF0F0F0F0F0F0F0F0UL) >> 4)) == 0x3333333333333333UL;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ParseEightDigits(ulong val)
+    internal static uint ParseEightDigits(ulong val)
     {
         val = (val & 0x0F0F0F0F0F0F0F0FUL) * 2561 >> 8;
         val = (val & 0x00FF00FF00FF00FFUL) * 6553601 >> 16;

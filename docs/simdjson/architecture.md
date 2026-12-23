@@ -105,7 +105,7 @@ The tape is still the first choice in two cases:
 
 An array of numbers has a loop of its own. Its length is known in advance, since its numbers and commas alternate, and from 48 numbers on they go through the same batches, 128 at a time, without a tape. The length of the other arrays is not known: they grow in arrays from the shared pool, and are copied once, at their exact size. Lists grow as `List<T>` does.
 
-A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text. The tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument. A `decimal` of up to 18 digits and a `Guid`, read with two vectors, have a path of their own; .NET's `Utf8Parser` reads the other forms, or refuses them. Stage 1 tells whether the document has any backslash to look for.
+A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text. The tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument. A `decimal` of up to 18 digits and a `Guid`, read with two vectors, have a path of their own; .NET's `Utf8Parser` reads the other forms, or refuses them. On x64, a `decimal` of up to 16 characters and the usual forms of a date, `YYYY-MM-DDThh:mm:ss` with a fraction and an offset or without them, are read with one or two vectors and no loop. Stage 1 tells whether the document has any backslash to look for.
 
 A string that is all ASCII, as most are, is widened. The others have a transcoder of their own (`Utf8Text`), since .NET's validates the bytes again and then goes character by character. Each character is made where its last byte is, from that byte and the two before it, whatever its length: a block of 32 bytes is loaded four times, one byte apart, and each lane has all it needs. The lanes of the other bytes are then squeezed out, with `vpcompressw`, or 8 lanes at a time with a shuffle from a table. Nothing depends on where characters start, so nothing branches on the text, but for characters beyond U+FFFF. With AVX-512, strings beyond ASCII are made 1.2 to 2.4 times as fast as by .NET. Without it, the longer ones are 1.2 to 1.6 times as fast, those of a word gain nothing, and short ones full of emoji are slower.
 
@@ -147,11 +147,13 @@ The code the generator writes into your assemblies follows the same rules, and i
 | `Internal/TapeBuilder.cs`, `TapeBuilder.InPlace.cs` | stage 2, its variant that leaves the numbers to the batches, and the one that leaves the strings in place |
 | `Internal/StringParser.cs` | unescaping |
 | `Internal/NumberParser.cs`, `NumberBatch.cs`, `NumberBatchAvx2.cs` | numbers, one at a time and eight at a time |
-| `Internal/DoubleFormatter.cs`, `ValueFormatter.cs`, `Iso8601.cs` | writing doubles and floats, decimals and dates |
+| `Internal/DoubleFormatter.cs`, `ValueFormatter.cs` | writing doubles and floats, decimals and dates |
+| `Internal/Iso8601.cs` | reading dates, and dropping the zeros that .NET writes at the end of their fraction |
 | `Internal/JsonStringWriter.cs`, `Utf16Text.cs` | writing strings: plain ASCII, and the others |
 | `Internal/Utf8Text.cs` | making strings from the text |
-| `Internal/CodeUnits.cs` | the one use of `MemoryMarshal` |
+| `Internal/CodeUnits.cs` | the one use of `MemoryMarshal`, and ASCII in UTF-16 to bytes |
 | `Internal/ValueParser.cs` | reading decimals and GUIDs |
+| `Internal/InlineBuffers.cs` | small buffers that are not a `stackalloc` |
 | `Internal/SharedSlots.cs`, `LargeParsers.cs` | what the static methods keep between calls, for any thread |
 | `Internal/TapeType.cs` | the layout of a tape word |
 | `Internal/TapePath.cs` | the JSON path of a tape position, for the errors of typed reads |

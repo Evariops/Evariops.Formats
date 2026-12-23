@@ -73,6 +73,9 @@ internal static class JsonStringWriter
     private static Vector128<byte> Narrow(ReadOnlySpan<ushort> source)
         => AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(Vector128.Create(source)), Vector128.Create(source.Slice(8)));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ToBytes(Vector128<ushort> ascii) => CodeUnits.ToBytes(ascii, ascii).AsUInt64().ToScalar();
+
     // ------------------------------------------------------------------ one length of vector each
 
     // body has the length of source. The last vector ends with the text: it overlaps the one before, rather than leave a
@@ -96,12 +99,13 @@ internal static class JsonStringWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryNarrow4To7(ReadOnlySpan<ushort> source, Span<byte> body)
     {
-        Vector128<ushort> units = Vector128.Create(Vector64.Create(source), Vector64.Create(source.Slice(source.Length - 4)));
+        // From two registers: the JIT makes a vector of two Vector64 in memory, and the CPU waits for it there.
+        Vector128<ushort> units = Vector128.Create(Vector64.Create(source).AsUInt64().ToScalar(), Vector64.Create(source.Slice(source.Length - 4)).AsUInt64().ToScalar()).AsUInt16();
         if (Special(units) != Vector128<ushort>.Zero)
         {
             return false;
         }
-        ulong bytes = Vector128.Narrow(units, units).AsUInt64().ToScalar();
+        ulong bytes = ToBytes(units);
         BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)bytes);
         BinaryPrimitives.WriteUInt32LittleEndian(body.Slice(body.Length - 4), (uint)(bytes >> 32));
         return true;
@@ -118,7 +122,7 @@ internal static class JsonStringWriter
             {
                 return false;
             }
-            Vector128.Narrow(units, units).GetLower().CopyTo(body.Slice(i));
+            BinaryPrimitives.WriteUInt64LittleEndian(body.Slice(i), ToBytes(units));
             if (i == last)
             {
                 return true;
@@ -155,7 +159,7 @@ internal static class JsonStringWriter
             {
                 return false;
             }
-            Vector256.Narrow(units, units).GetLower().CopyTo(body.Slice(i));
+            CodeUnits.ToBytes(units).CopyTo(body.Slice(i));
             if (i == last)
             {
                 return true;
@@ -173,7 +177,7 @@ internal static class JsonStringWriter
             {
                 return false;
             }
-            Vector512.Narrow(units, units).GetLower().CopyTo(body.Slice(i));
+            CodeUnits.ToBytes(units).CopyTo(body.Slice(i));
             if (i == last)
             {
                 return true;

@@ -82,7 +82,7 @@ internal static partial class Utf16Text
                     {
                         break;
                     }
-                    Avx512BW.ConvertToVector256Byte(many).CopyTo(destination.Slice(position));
+                    CodeUnits.ToBytes(many).CopyTo(destination.Slice(position));
                     read += 32;
                     position += 32;
                 }
@@ -273,7 +273,7 @@ internal static partial class Utf16Text
                     {
                         break;
                     }
-                    Vector256.Narrow(units, units).GetLower().CopyTo(destination.Slice(position));
+                    CodeUnits.ToBytes(units).CopyTo(destination.Slice(position));
                     read += 16;
                     position += 16;
                 }

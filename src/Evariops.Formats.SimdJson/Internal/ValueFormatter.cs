@@ -17,7 +17,7 @@ internal static class ValueFormatter
     /// <returns>The bytes written, 0 for a value to write another way: zero, more than 64 bits of digits, or more than 8 decimals.</returns>
     public static int TryWrite(decimal value, Span<byte> destination)
     {
-        Span<int> bits = stackalloc int[4];
+        var bits = default(FourInts);
         decimal.GetBits(value, bits);
         ulong digits = (uint)bits[0] | ((ulong)(uint)bits[1] << 32);
         int scale = (bits[3] >> 16) & 0xFF;

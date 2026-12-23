@@ -400,6 +400,11 @@ public ref partial struct SimdJsonReader
     /// tape, which keeps 15 to 17 significant digits and not the scale.
     /// </remarks>
     public readonly bool TryGetDecimal(out decimal value)
+        => (_index is not null && _tokenType == SimdJsonTokenType.Number && TryGetNext(out int next)
+            && NumberParser.TryParseShortDecimal(_input, _at, next, out value)) || TryGetOtherDecimal(out value);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly bool TryGetOtherDecimal(out decimal value)
     {
         if (_index is not null && _tokenType == SimdJsonTokenType.Number && TryGetNumberText(out ReadOnlySpan<byte> number)
             && ValueParser.IsPlainDecimal(number, _input, _at) && ValueParser.TryDecimal(number, out value))

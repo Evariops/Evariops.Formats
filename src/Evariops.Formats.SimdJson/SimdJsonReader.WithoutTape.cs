@@ -622,9 +622,19 @@ public ref partial struct SimdJsonReader
     [MethodImpl(MethodImplOptions.NoInlining)]
     private readonly bool TryParseNumber(out byte type, out ulong raw)
     {
+        if (TryGetNext(out int next) && NumberParser.TryParseShort(_input, _at, next, out ulong word, out raw))
+        {
+            type = SimdJsonElement.TypeOf(word);
+            return true;
+        }
+        return TryParseOtherNumber(out type, out raw);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly bool TryParseOtherNumber(out byte type, out ulong raw)
+    {
         if (TryGetNext(out int next)
-            && (NumberParser.TryParseShort(_input, _at, next, out ulong word, out raw)
-                || NumberParser.TryParseLong(_input, _at, next, out word, out raw)
+            && (NumberParser.TryParseLong(_input, _at, next, out ulong word, out raw)
                 || NumberParser.Parse(_input, _at, out word, out raw) == SimdJsonError.None))
         {
             type = SimdJsonElement.TypeOf(word);
