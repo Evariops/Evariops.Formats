@@ -96,6 +96,8 @@ Typed reads and writes come from a Roslyn source generator that ships in the pac
 
 For each object, the generated code loops over the properties, switches on the length of each name, then on its bytes read as a single integer, reads the value with the right type and assigns it. After a member, it first compares the text with the name of the next one: most documents have their members in the order of the type, and the switch is then never reached. Nested types call each other's generated code directly.
 
+A type of more than 12 members is read, and written, by several methods of 12 members at most. The JIT follows 1024 locals in a method, those of the methods it inlines included, and stops inlining when it reaches them: in a single method for 40 members, every access to the reader and every assignment after the 14th was a call. Split, such a type is read 1.15 times as fast and written 1.25 times as fast.
+
 Nothing is accepted that a parse would refuse. The reader checks the commas, the colons, the closing brackets and the depth as it goes, literals when it reaches them, and what `Skip` passes over as thoroughly as the rest. When anything is wrong, whatever it is, the read does not say why. It is thrown away, stage 2 builds the tape from the same positions, and the generated code runs again on it. So a read that fails takes both ways, and errors, messages and paths come from the tape alone. The generated code is the same for both: `SimdJsonReader` tests which one it is on.
 
 The tape is still the first choice in two cases:

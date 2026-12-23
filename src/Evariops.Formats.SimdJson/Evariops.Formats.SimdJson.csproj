@@ -36,7 +36,7 @@
 
   <ItemGroup>
     <!-- The library is verifiable code: no unsafe blocks (AllowUnsafeBlocks is off) and none of these APIs,
-         but for the one cast of JsonStringWriter. No state per thread either. -->
+         but for the one cast of CodeUnits. No state per thread either. -->
     <AdditionalFiles Include="BannedSymbols.txt" />
   </ItemGroup>
 

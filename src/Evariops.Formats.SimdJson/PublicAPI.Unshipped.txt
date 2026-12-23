@@ -15,3 +15,5 @@ Evariops.Formats.SimdJson.SimdJsonLines
 static Evariops.Formats.SimdJson.SimdJsonLines.DeserializeAsync<T>(System.ReadOnlyMemory<byte> utf8Lines, int maxDegreeOfParallelism = -1, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T?>!
 static Evariops.Formats.SimdJson.SimdJsonLines.ForEachElementAsync(System.ReadOnlyMemory<byte> utf8Lines, System.Action<Evariops.Formats.SimdJson.SimdJsonElement>! body, int maxDegreeOfParallelism = -1, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Evariops.Formats.SimdJson.SimdJsonLines.ForEachAsync<T>(System.ReadOnlyMemory<byte> utf8Lines, System.Action<T?>! body, int maxDegreeOfParallelism = -1, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteEmptyArray() -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteStartObjectRaw(scoped System.ReadOnlySpan<byte> utf8Json) -> void

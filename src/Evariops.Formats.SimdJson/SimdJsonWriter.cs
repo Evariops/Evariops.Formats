@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -110,12 +111,15 @@ public ref struct SimdJsonWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteRaw(scoped ReadOnlySpan<byte> utf8Json)
     {
-        if (utf8Json.Length > _buffer.Length - _position)
+        // The position is read once, here and in the other methods that generated code inlines: it then goes from one to the
+        // next in a register, where a second read after the bytes are written would come from memory.
+        int position = _position;
+        if (utf8Json.Length > _buffer.Length - position)
         {
-            Grow(utf8Json.Length);
+            position = Grow(utf8Json.Length);
         }
-        utf8Json.CopyTo(_buffer.Slice(_position));
-        _position += utf8Json.Length;
+        utf8Json.CopyTo(_buffer.Slice(position));
+        _position = position + utf8Json.Length;
     }
 
     /// <summary>Writes <c>{</c>.</summary>
@@ -128,6 +132,30 @@ public ref struct SimdJsonWriter
             CheckDepth();
         }
         WriteByte((byte)'{');
+    }
+
+    /// <summary>
+    /// Writes <c>{</c> and raw bytes in one step: those of <see cref="WriteRaw"/>, such as the <c>"name":</c> literal of a first property
+    /// in generated code.
+    /// </summary>
+    /// <param name="utf8Json">What follows the <c>{</c>, without validation or escaping.</param>
+    /// <exception cref="SimdJsonException">The depth exceeds the maximum (<see cref="SimdJsonError.DepthExceeded"/>): often a cycle.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteStartObjectRaw(scoped ReadOnlySpan<byte> utf8Json)
+    {
+        if (++_depth > _checkDepth)
+        {
+            CheckDepth();
+        }
+        int position = _position;
+        if (utf8Json.Length >= _buffer.Length - position)
+        {
+            position = Grow(utf8Json.Length + 1);
+        }
+        Span<byte> span = _buffer.Slice(position);
+        utf8Json.CopyTo(span.Slice(1));
+        span[0] = (byte)'{';
+        _position = position + utf8Json.Length + 1;
     }
 
     /// <summary>Writes <c>}</c>.</summary>
@@ -148,6 +176,20 @@ public ref struct SimdJsonWriter
             CheckDepth();
         }
         WriteByte((byte)'[');
+    }
+
+    /// <summary>Writes <c>[]</c>.</summary>
+    /// <exception cref="SimdJsonException">The depth of the array exceeds the maximum (<see cref="SimdJsonError.DepthExceeded"/>).</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteEmptyArray()
+    {
+        if (_depth >= _checkDepth)
+        {
+            _depth++;
+            CheckDepth();
+            _depth--;
+        }
+        WriteRaw("[]"u8);
     }
 
     /// <summary>Writes <c>]</c>.</summary>
@@ -181,54 +223,69 @@ public ref struct SimdJsonWriter
 
     /// <summary>Writes <c>true</c> or <c>false</c>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void WriteBoolean(bool value) => WriteRaw(value ? "true"u8 : "false"u8);
+    public void WriteBoolean(bool value)
+    {
+        int position = _position;
+        if (_buffer.Length - position < sizeof(ulong))
+        {
+            WriteRaw(value ? "true"u8 : "false"u8);
+            return;
+        }
+        // Without a branch, which random values would mispredict: 8 bytes, of which 4 or 5 count.
+        BinaryPrimitives.WriteUInt64LittleEndian(_buffer.Slice(position), value ? 0x65757274UL : 0x65736C6166UL);
+        _position = position + (value ? 4 : 5);
+    }
 
     /// <summary>Writes an integer.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteNumber(int value)
     {
-        if (_buffer.Length - _position < 11)
+        int position = _position;
+        if (_buffer.Length - position < 11)
         {
-            Grow(11);
+            position = Grow(11);
         }
-        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
-        _position += written;
+        Utf8Formatter.TryFormat(value, _buffer.Slice(position), out int written);
+        _position = position + written;
     }
 
     /// <summary>Writes an integer.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteNumber(uint value)
     {
-        if (_buffer.Length - _position < 10)
+        int position = _position;
+        if (_buffer.Length - position < 10)
         {
-            Grow(10);
+            position = Grow(10);
         }
-        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
-        _position += written;
+        Utf8Formatter.TryFormat(value, _buffer.Slice(position), out int written);
+        _position = position + written;
     }
 
     /// <summary>Writes an integer.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteNumber(long value)
     {
-        if (_buffer.Length - _position < 20)
+        int position = _position;
+        if (_buffer.Length - position < 20)
         {
-            Grow(20);
+            position = Grow(20);
         }
-        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
-        _position += written;
+        Utf8Formatter.TryFormat(value, _buffer.Slice(position), out int written);
+        _position = position + written;
     }
 
     /// <summary>Writes an integer.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteNumber(ulong value)
     {
-        if (_buffer.Length - _position < 20)
+        int position = _position;
+        if (_buffer.Length - position < 20)
         {
-            Grow(20);
+            position = Grow(20);
         }
-        Utf8Formatter.TryFormat(value, _buffer.Slice(_position), out int written);
-        _position += written;
+        Utf8Formatter.TryFormat(value, _buffer.Slice(position), out int written);
+        _position = position + written;
     }
 
     /// <summary>Writes a number in its shortest form that parses back to the same <see cref="double"/>.</summary>
@@ -239,11 +296,12 @@ public ref struct SimdJsonWriter
         {
             ThrowNotFinite(nameof(value));
         }
-        if (_buffer.Length - _position < DoubleFormatter.BufferLength)
+        int position = _position;
+        if (_buffer.Length - position < DoubleFormatter.BufferLength)
         {
-            Grow(DoubleFormatter.BufferLength);
+            position = Grow(DoubleFormatter.BufferLength);
         }
-        _position += DoubleFormatter.Format(value, _buffer.Slice(_position));
+        _position = position + DoubleFormatter.Format(value, _buffer.Slice(position));
     }
 
     /// <summary>
@@ -277,11 +335,12 @@ public ref struct SimdJsonWriter
         {
             ThrowNotFinite(nameof(value));
         }
-        if (_buffer.Length - _position < DoubleFormatter.BufferLength)
+        int position = _position;
+        if (_buffer.Length - position < DoubleFormatter.BufferLength)
         {
-            Grow(DoubleFormatter.BufferLength);
+            position = Grow(DoubleFormatter.BufferLength);
         }
-        _position += DoubleFormatter.Format(value, _buffer.Slice(_position));
+        _position = position + DoubleFormatter.Format(value, _buffer.Slice(position));
     }
 
     /// <summary>Writes a decimal with its scale (<c>12.50</c> stays <c>12.50</c>).</summary>
@@ -315,12 +374,17 @@ public ref struct SimdJsonWriter
             WriteNull();
             return;
         }
-        WriteString(value.AsSpan());
+        WriteText(value.AsSpan());
     }
 
     /// <summary>Writes a string, escaped.</summary>
     /// <remarks>A lone surrogate, which UTF-8 cannot encode, is written as U+FFFD, as System.Text.Json writes it.</remarks>
-    public void WriteString(scoped ReadOnlySpan<char> value)
+    // Never inlined, where the one that takes a string may be: the generated code of a type with many strings calls this one.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void WriteString(scoped ReadOnlySpan<char> value) => WriteText(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteText(scoped ReadOnlySpan<char> value)
     {
         // The exact size of an ASCII string without escapes, with its quotes; other text grows the buffer as it is
         // transcoded (WriteUtf16). Reserving the worst case (3 bytes per UTF-16 unit) would ask a bounded output for
@@ -517,11 +581,13 @@ public ref struct SimdJsonWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteByte(byte value)
     {
-        if (_position >= _buffer.Length)
+        int position = _position;
+        if (position >= _buffer.Length)
         {
-            Grow(1);
+            position = Grow(1);
         }
-        _buffer[_position++] = value;
+        _buffer[position] = value;
+        _position = position + 1;
     }
 
     /// <summary>At least <paramref name="count"/> free bytes at the current position.</summary>
@@ -574,14 +640,15 @@ public ref struct SimdJsonWriter
         _position += 6;
     }
 
-    /// <summary>Makes room for at least <paramref name="count"/> bytes after the current position.</summary>
+    /// <summary>Makes room for at least <paramref name="count"/> bytes after the current position, which may change.</summary>
+    /// <returns>The position.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void Grow(int count)
+    private int Grow(int count)
     {
         if (_owner is not null)
         {
             _buffer = _owner.Grow(_buffer.Slice(0, _position), count);
-            return;
+            return _position;
         }
         if (_output is null)
         {
@@ -597,6 +664,7 @@ public ref struct SimdJsonWriter
         {
             ThrowBufferWriterTooSmall();
         }
+        return _position;
     }
 
     /// <summary>
