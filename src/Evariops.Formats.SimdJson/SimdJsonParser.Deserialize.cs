@@ -350,21 +350,21 @@ public sealed partial class SimdJsonParser
             value = null;
             return reader.TokenType == SimdJsonTokenType.Null || reader.Fail(SimdJsonValueKind.Array, typeof(T).Name + "[]");
         }
-        int length = reader.GetCountHint();
+        int start = reader.Position, length = reader.GetCountHint();
         T?[] array = length == 0 ? [] : new T?[length];
         int count = 0;
         while (reader.ReadElement())
         {
-            if (count == array.Length)
-            {
-                SimdJsonReader.GrowArray(ref array);
-            }
-            if (!reader.TryReadValue(out array[count]))
+            if (!reader.TryReadValue(out T? item))
             {
                 value = null;
                 return false;
             }
-            count++;
+            if (count == array.Length)
+            {
+                reader.GrowArray(ref array, start);
+            }
+            array[count++] = item;
         }
         if (reader.TokenType != SimdJsonTokenType.EndArray)
         {
@@ -388,6 +388,7 @@ public sealed partial class SimdJsonParser
             value = null;
             return reader.TokenType == SimdJsonTokenType.Null || reader.Fail(SimdJsonValueKind.Array, "List<" + typeof(T).Name + ">");
         }
+        int start = reader.Position;
         var list = new List<T?>(reader.GetCountHint());
         while (reader.ReadElement())
         {
@@ -395,6 +396,10 @@ public sealed partial class SimdJsonParser
             {
                 value = null;
                 return false;
+            }
+            if (list.Count == list.Capacity)
+            {
+                reader.GrowList(list, start);
             }
             list.Add(item);
         }

@@ -62,8 +62,11 @@ public ref partial struct SimdJsonReader
     /// <summary>Whether the reader has no tape: its value is read once, in order.</summary>
     internal readonly bool IsWithoutTape => _index is not null;
 
-    /// <summary>The structural of the current token, for a reader without a tape.</summary>
-    internal readonly int Position => _position;
+    /// <summary>
+    /// Where the reader is in a typed read that goes through the text once: its value at the start of an array is what
+    /// <see cref="GrowList"/> and <see cref="GrowArray"/> ask for.
+    /// </summary>
+    public readonly int Position => _position;
 
     /// <summary>Whether the read stopped at a type that reads only from a tape (<see cref="ISimdJsonSerializable{TSelf}.ReadsWithoutTape"/>).</summary>
     internal readonly bool NeedsTape => _needsTape;
@@ -291,17 +294,75 @@ public ref partial struct SimdJsonReader
     }
 
     /// <summary>
-    /// Makes room for more elements in an array that is full, for those whose length <see cref="GetCountHint"/> does not know:
-    /// the elements go to an array of the shared pool, twice as large, until <see cref="TrimArray"/>.
+    /// Makes room in a list that is full, whose length <see cref="GetCountHint"/> did not know: for all the elements of the
+    /// array when they are made like those read, for as many as the text is likely to hold otherwise.
     /// </summary>
-    /// <param name="array">A new array, or the one of the call before.</param>
+    /// <param name="list">The elements read before the current one, which the reader is at the end of.</param>
+    /// <param name="start">The <see cref="Position"/> of the start of the array.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public static void GrowArray<T>(ref T[] array)
+    public readonly void GrowList<T>(List<T> list, int start) => list.Capacity = GetCapacity(list.Count, start, out _);
+
+    /// <summary>
+    /// Makes room in an array that is full, as <see cref="GrowList"/> does, until <see cref="TrimArray"/>. Unless the number of
+    /// elements is found, they go to an array of the shared pool.
+    /// </summary>
+    /// <param name="array">A new array, or the one of the call before, full of the elements read before the current one.</param>
+    /// <param name="start">The <see cref="Position"/> of the start of the array.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public readonly void GrowArray<T>(ref T[] array, int start)
     {
-        T[] larger = ArrayPool<T>.Shared.Rent(Math.Max(16, 2 * array.Length));
+        int capacity = GetCapacity(array.Length, start, out bool exact);
+        T[] larger = exact ? new T[capacity] : ArrayPool<T>.Shared.Rent(Math.Max(16, capacity));
         array.CopyTo(larger, 0);
         ReturnArray(array);
         array = larger;
+    }
+
+    /// <summary>The room for an array of which <paramref name="count"/> elements are read, and the current one.</summary>
+    /// <param name="count">The number of elements before the current one, which the reader is at the end of.</param>
+    /// <param name="start">The structural of the start of the array.</param>
+    /// <param name="exact">Whether it is the number of elements: only a hint too, since what follows is not checked yet.</param>
+    /// <returns>More than <paramref name="count"/>.</returns>
+    private readonly int GetCapacity(int count, int start, out bool exact)
+    {
+        exact = false;
+        int doubled = Math.Max(4, 2 * count), known = count + 1;
+        uint[]? index = _index;
+        int stride = (_position + 1 - start) / known;   // the structurals of an element and of the comma after it
+        if (index is null || stride <= 0 || _position >= _count - 1)
+        {
+            return doubled;
+        }
+        // From the end of an element to that of the next, as long as it ends with the same bracket and a separator follows.
+        ReadOnlySpan<uint> left = index.AsSpan(_position, _count - _position);
+        byte last = _input[(int)left[0]];
+        bool brackets = last is (byte)'}' or (byte)']';
+        int more = (left.Length - 2) / stride, end = 1 + (more * stride);
+        if (more <= CountWindow && _input[(int)left[end]] == (byte)']' && (!brackets || _input[(int)left[end - 1]] == last))
+        {
+            exact = true;   // the array goes to the end of the text, but for less than an element
+            return known + more;
+        }
+        for (int i = 1, steps = 0; i < left.Length && steps < CountWindow; i += stride, steps++, known++)
+        {
+            byte c = _input[(int)left[i]];
+            if (brackets && _input[(int)left[i - 1]] != last)
+            {
+                break;
+            }
+            if (c != (byte)',')
+            {
+                exact = c == (byte)']';
+                if (exact)
+                {
+                    return known;
+                }
+                break;
+            }
+        }
+        // They are not all alike, or they are many: as many as the rest of the text has room for, if that is likely.
+        int most = count + 1 + more;
+        return most <= 16 * known ? most + (most / 8) : Math.Max(doubled, known);
     }
 
     /// <summary>Replaces an array that <see cref="GrowArray"/> made larger than its elements by one of their number.</summary>

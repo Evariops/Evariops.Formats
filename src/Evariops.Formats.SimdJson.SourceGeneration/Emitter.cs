@@ -773,13 +773,13 @@ internal sealed class Emitter
 
             case ShapeKind.Array:
                 Line($"if (reader.TokenType != {Token}.StartArray) return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Array, {display});");
-                Line("int length = reader.GetCountHint();");
+                Line("int start = reader.Position, length = reader.GetCountHint();");
                 Line($"{shape.TypeName} array = length == 0 ? global::System.Array.Empty<{shape.Element!.TypeName}>() : {NewArray(shape.Element!, "length")};");
                 Line("int i = 0;");
                 Line("while (reader.ReadElement())");
                 Open();
-                Line($"if (i == array.Length) {Reader}.GrowArray(ref array);");
                 EmitReadValue(shape.Element!, "v");
+                Line("if (i == array.Length) reader.GrowArray(ref array, start);");
                 Line("array[i++] = v;");
                 Close();
                 Line(NotAtEnd("EndArray"));
@@ -790,15 +790,17 @@ internal sealed class Emitter
 
             case ShapeKind.List:
                 Line($"if (reader.TokenType != {Token}.StartArray) return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Array, {display});");
+                Line("int start = reader.Position;");
                 Line($"var list = new {shape.ConstructName}(reader.GetCountHint());");
                 Line("while (reader.ReadElement())");
                 Open();
                 EmitReadValue(shape.Element!, "v");
+                Line("if (list.Count == list.Capacity) reader.GrowList(list, start);");
                 Line("list.Add(v);");
                 Close();
                 Line(NotAtEnd("EndArray"));
-                // Of its exact size from a tape, and grown otherwise: a short one is not worth the copy.
-                Line("if (list.Count > 64) list.TrimExcess();");
+                // Of its exact size most often: a short one is not worth the copy, unless GrowList was far too large.
+                Line("if (list.Count > 64 || list.Capacity > 4 * list.Count) list.TrimExcess();");
                 Line("value = list;");
                 Line("return true;");
                 break;
