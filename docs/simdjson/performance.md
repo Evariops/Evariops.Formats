@@ -308,24 +308,26 @@ macOS does not pin a thread to a core, so on one core the scheduler chooses whic
 
 | File | simdjson 5.0.1 | SimdJson | Difference |
 |:--|--:|--:|--:|
-| numbers | 2.04 | **2.71** | +33 % |
-| mesh | 1.69 | **2.20** | +30 % |
-| marine_ik | 1.80 | **2.02** | +12 % |
-| twitterescaped | 3.50 | **3.53** | +1 % |
-| citm_catalog | **5.63** | 5.52 | −2 % |
-| canada | **1.83** | 1.70 | −7 % |
-| gsoc-2018 | **6.36** | 5.88 | −8 % |
-| github_events | **5.60** | 5.02 | −10 % |
-| twitter | **5.04** | 4.34 | −14 % |
-| update-center | **4.92** | 4.14 | −16 % |
+| numbers | 1.96 | **2.95** | +50 % |
+| mesh | 1.61 | **2.11** | +31 % |
+| twitterescaped | 3.38 | **3.88** | +15 % |
+| marine_ik | 1.69 | **1.91** | +13 % |
+| github_events | 5.40 | **6.00** | +11 % |
+| update-center | 4.82 | **5.35** | +11 % |
+| gsoc-2018 | 6.01 | **6.37** | +6 % |
+| twitter | 4.86 | **5.04** | +4 % |
+| citm_catalog | 5.38 | **5.45** | +1 % |
+| canada | **1.78** | 1.76 | −1 % |
 
 Reading the values after parsing, both sides with the same checksum:
 
 | | Number files | Text files |
 |:--|--:|--:|
-| Parse only | −7 to +33 % | +1 to −16 % |
-| Parse, then visit every value with elements (simdjson: its DOM elements) | −14 to +22 % | +2 to −18 % |
-| Parse, then visit every value with `SimdJsonReader` | −8 to +45 % | +1 to −20 % |
+| Parse only | −1 to +50 % | +1 to +15 % |
+| Parse, then visit every value with elements (simdjson: its DOM elements) | −10 to +34 % | −8 to +14 % |
+| Parse, then visit every value with `SimdJsonReader` | −3 to +60 % | −7 to +13 % |
+
+Most of the lead on text comes from strings that [stay in place](architecture.md#strings), which the parser does on ARM64 only. `SIMDJSON_BENCH_STRINGS_IN_PLACE=0` measures `walk` without it: twitter, for instance, then parses 15 % slower.
 
 **Typed reads and writes**, against System.Text.Json's source generator, the best of three runs:
 
@@ -372,7 +374,7 @@ $B --filter "*ParseAndReadBenchmarks*"                                   # Bench
 $B --filter "*DeserializeBenchmarks*" "*SerializeBenchmarks*"
 ```
 
-The quick modes take a list of files (`$B walk twitter canada`). Measure one file per process, as above. They pin themselves to logical processor 4, or the one `SIMDJSON_BENCH_CORE` names: pick one whose SMT sibling is idle. On macOS, which has no such pinning, they say so and go on. They also raise their priority where the system allows it, which on Linux takes privileges; without them, they say so and go on.
+The quick modes take a list of files (`$B walk twitter canada`). Measure one file per process, as above. They pin themselves to logical processor 4, or the one `SIMDJSON_BENCH_CORE` names: pick one whose SMT sibling is idle. On macOS, which has no such pinning, they say so and go on. `SIMDJSON_BENCH_STRINGS_IN_PLACE=1` makes `walk` leave the [strings in place](architecture.md#strings) on x64 too, where nobody has measured it yet; `0` turns it off on ARM64. They also raise their priority where the system allows it, which on Linux takes privileges; without them, they say so and go on.
 
 Behind Kestrel, which needs [wrk](https://github.com/wg/wrk) and `taskset`:
 
