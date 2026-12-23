@@ -132,7 +132,7 @@ public class LinesTests
                 var ordered = new List<string>();
                 string? actual = await ErrorOf(async () =>
                 {
-                    await foreach (T? value in SimdJsonLines.DeserializeAsync<T>(input, blockSize, tasks, Token))
+                    await foreach (T? value in SimdJsonLines.DeserializeBlocksAsync<T>(input, blockSize, tasks, Token))
                     {
                         ordered.Add(Write(value));
                     }
@@ -141,12 +141,12 @@ public class LinesTests
                 Assert.True(values.SequenceEqual(ordered), how);
 
                 var any = new ConcurrentQueue<string>();
-                actual = await ErrorOf(() => SimdJsonLines.ForEachAsync(input, new LineValues<T>(v => any.Enqueue(Write(v))), blockSize, tasks, Token));
+                actual = await ErrorOf(() => SimdJsonLines.ReadBlocksAsync(input, new LineValues<T>(v => any.Enqueue(Write(v))), blockSize, tasks, Token));
                 Assert.True(error == actual, $"'{error}', '{actual}' with {how}");
                 AssertHolds(any, values, error, how);
 
                 any.Clear();
-                actual = await ErrorOf(() => SimdJsonLines.ForEachAsync(input, new LineElements(e => any.Enqueue(e.ToJsonString())), blockSize, tasks, Token));
+                actual = await ErrorOf(() => SimdJsonLines.ReadBlocksAsync(input, new LineElements(e => any.Enqueue(e.ToJsonString())), blockSize, tasks, Token));
                 Assert.True(elementError == actual, $"'{elementError}', '{actual}' with {how}");
                 AssertHolds(any, elements, elementError, how);
             }
@@ -255,7 +255,7 @@ public class LinesTests
         {
             int running = 0, most = 0;
             var gate = new Lock();
-            await SimdJsonLines.ForEachAsync(input, new LineValues<Node>(_ =>
+            await SimdJsonLines.ReadBlocksAsync(input, new LineValues<Node>(_ =>
             {
                 lock (gate)
                 {
@@ -270,7 +270,7 @@ public class LinesTests
             Assert.InRange(most, 1, tasks);
 
             Counted.TakeMost();
-            await foreach (Counted? _ in SimdJsonLines.DeserializeAsync<Counted>(input, 100, tasks, Token))
+            await foreach (Counted? _ in SimdJsonLines.DeserializeBlocksAsync<Counted>(input, 100, tasks, Token))
             {
             }
             Assert.InRange(Counted.TakeMost(), 1, tasks);
@@ -282,7 +282,7 @@ public class LinesTests
     {
         byte[] input = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("[1,2]\n", 10_000)));
         int before = Counted.Read;
-        await using IAsyncEnumerator<Counted?> values = SimdJsonLines.DeserializeAsync<Counted>(input, 60, 2, Token).GetAsyncEnumerator(Token);
+        await using IAsyncEnumerator<Counted?> values = SimdJsonLines.DeserializeBlocksAsync<Counted>(input, 60, 2, Token).GetAsyncEnumerator(Token);
         Assert.Equal(before, Counted.Read); // nothing before the first call
         Assert.True(await values.MoveNextAsync());
         await Task.Delay(50, Token);
@@ -296,7 +296,7 @@ public class LinesTests
         for (int round = 0; round < 50; round++)
         {
             // Two values refused by the body, far apart: the task of the second one often fails first.
-            var e = await Assert.ThrowsAsync<InvalidOperationException>(() => SimdJsonLines.ForEachAsync(input, new LineValues<Node>(n =>
+            var e = await Assert.ThrowsAsync<InvalidOperationException>(() => SimdJsonLines.ReadBlocksAsync(input, new LineValues<Node>(n =>
             {
                 if (n!.Id is 40 or 45 or 70)
                 {
@@ -357,7 +357,7 @@ public class LinesTests
     public async Task An_enumeration_that_stops_leaves_no_task_behind()
     {
         byte[] input = Encoding.UTF8.GetBytes(string.Concat([.. Enumerable.Repeat("[1,2]\n", 100), .. Enumerable.Repeat("{   }\n", 10_000)]));
-        IAsyncEnumerator<Counted?> values = SimdJsonLines.DeserializeAsync<Counted>(input, 600, 2, Token).GetAsyncEnumerator(Token);
+        IAsyncEnumerator<Counted?> values = SimdJsonLines.DeserializeBlocksAsync<Counted>(input, 600, 2, Token).GetAsyncEnumerator(Token);
         int before = Counted.Read;
         Counted.Objects.Reset();
         Task end;

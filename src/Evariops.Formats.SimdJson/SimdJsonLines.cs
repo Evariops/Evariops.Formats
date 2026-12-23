@@ -42,7 +42,7 @@ public static class SimdJsonLines
     public static IAsyncEnumerable<T?> DeserializeAsync<T>(ReadOnlyMemory<byte> utf8Lines, int maxDegreeOfParallelism = -1,
         CancellationToken cancellationToken = default)
         where T : ISimdJsonSerializable<T>
-        => DeserializeAsync<T>(utf8Lines, BlockSize, TasksOf(maxDegreeOfParallelism), cancellationToken);
+        => DeserializeBlocksAsync<T>(utf8Lines, BlockSize, TasksOf(maxDegreeOfParallelism), cancellationToken);
 
     /// <summary>
     /// Reads the lines as values of type <typeparamref name="T"/>, and gives each of them to <paramref name="body"/> on the
@@ -62,7 +62,7 @@ public static class SimdJsonLines
         where T : ISimdJsonSerializable<T>
     {
         ArgumentNullException.ThrowIfNull(body);
-        return ForEachAsync(utf8Lines, new LineValues<T>(body), BlockSize, TasksOf(maxDegreeOfParallelism), cancellationToken);
+        return ReadBlocksAsync(utf8Lines, new LineValues<T>(body), BlockSize, TasksOf(maxDegreeOfParallelism), cancellationToken);
     }
 
     /// <summary>
@@ -82,7 +82,7 @@ public static class SimdJsonLines
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(body);
-        return ForEachAsync(utf8Lines, new LineElements(body), BlockSize, TasksOf(maxDegreeOfParallelism), cancellationToken);
+        return ReadBlocksAsync(utf8Lines, new LineElements(body), BlockSize, TasksOf(maxDegreeOfParallelism), cancellationToken);
     }
 
     // ------------------------------------------------------------------ internals
@@ -94,8 +94,8 @@ public static class SimdJsonLines
         return maxDegreeOfParallelism < 0 ? Environment.ProcessorCount : maxDegreeOfParallelism;
     }
 
-    /// <summary>With the size of the blocks (tests).</summary>
-    internal static async Task ForEachAsync(ReadOnlyMemory<byte> utf8Lines, ILineDocuments documents, int blockSize, int tasks,
+    /// <summary>The public method of the same purpose, with the size of the blocks (tests).</summary>
+    internal static async Task ReadBlocksAsync(ReadOnlyMemory<byte> utf8Lines, ILineDocuments documents, int blockSize, int tasks,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -103,7 +103,7 @@ public static class SimdJsonLines
         var running = new Task[Math.Min(tasks, blocks.CountAtMost)];
         for (int i = 0; i < running.Length; i++)
         {
-            running[i] = Task.Run(ReadBlocksAsync, CancellationToken.None);
+            running[i] = Task.Run(ReadNextBlocksAsync, CancellationToken.None);
         }
         await Task.WhenAll(running).ConfigureAwait(false);
         blocks.ReleaseParsers();
@@ -113,7 +113,7 @@ public static class SimdJsonLines
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        async Task ReadBlocksAsync()
+        async Task ReadNextBlocksAsync()
         {
             SimdJsonParser parser = blocks.RentParser();
             while (!cancellationToken.IsCancellationRequested && blocks.TryTake(out LineBlock block))
@@ -126,8 +126,8 @@ public static class SimdJsonLines
         }
     }
 
-    /// <summary>With the size of the blocks (tests).</summary>
-    internal static async IAsyncEnumerable<T?> DeserializeAsync<T>(ReadOnlyMemory<byte> utf8Lines, int blockSize, int tasks,
+    /// <summary>The public method of the same purpose, with the size of the blocks (tests).</summary>
+    internal static async IAsyncEnumerable<T?> DeserializeBlocksAsync<T>(ReadOnlyMemory<byte> utf8Lines, int blockSize, int tasks,
         [EnumeratorCancellation] CancellationToken cancellationToken)
         where T : ISimdJsonSerializable<T>
     {
