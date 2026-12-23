@@ -98,6 +98,74 @@ public class FastPathTests
     }
 
     [Fact]
+    public void Every_day_is_written_as_dotnet_writes_it()
+    {
+        var output = new ArrayBufferWriter<byte>(256);
+        Span<byte> expected = stackalloc byte[32];
+        expected[0] = (byte)'"';
+        for (DateTime day = default; ; day = day.AddDays(1))
+        {
+            // Another time each day: every second is met, on days of every kind.
+            DateTime date = day.AddSeconds(day.Ticks / TimeSpan.TicksPerDay * 7919 % 86_400);
+            output.ResetWrittenCount();
+            ReadOnlySpan<byte> written = Written(output, date, static (ref SimdJsonWriter writer, DateTime v) => writer.WriteString(v));
+            Assert.True(date.TryFormat(expected.Slice(1), out int length, "s", CultureInfo.InvariantCulture));
+            expected[length + 1] = (byte)'"';
+            if (!written.SequenceEqual(expected.Slice(0, length + 2)))
+            {
+                Same(expected.Slice(0, length + 2), written);
+            }
+            if (day == DateTime.MaxValue.Date)
+            {
+                break;
+            }
+        }
+    }
+
+    [Fact]
+    public void Dates_with_an_offset_are_written_as_System_Text_Json_writes_them()
+    {
+        var random = new Random(42);
+        for (int minutes = -14 * 60; minutes <= 14 * 60; minutes++)
+        {
+            var offset = TimeSpan.FromMinutes(minutes);
+            for (int i = 0; i < 20; i++)
+            {
+                long unit = (long)Math.Pow(10, random.Next(9));
+                var date = new DateTimeOffset(random.NextInt64(TimeSpan.TicksPerDay, DateTime.MaxValue.Ticks - TimeSpan.TicksPerDay) / unit * unit, offset);
+                Check(JsonSerializer.SerializeToUtf8Bytes(date), date, static (ref SimdJsonWriter writer, DateTimeOffset v) => writer.WriteString(v));
+            }
+        }
+        foreach (DateTimeOffset date in (ReadOnlySpan<DateTimeOffset>)[DateTimeOffset.MinValue, DateTimeOffset.MaxValue])
+        {
+            Check(JsonSerializer.SerializeToUtf8Bytes(date), date, static (ref SimdJsonWriter writer, DateTimeOffset v) => writer.WriteString(v));
+        }
+    }
+
+    [Fact]
+    public void Short_decimals_of_every_scale_are_written_as_dotnet_writes_them()
+    {
+        var random = new Random(42);
+        byte[] expected = new byte[64];
+        for (int scale = 0; scale <= 10; scale++)
+        {
+            for (int count = 1; count <= 10; count++)
+            {
+                long lowest = (long)Math.Pow(10, count - 1);
+                foreach (long digits in (long[])[lowest, (lowest * 10) - 1, .. Enumerable.Range(0, 500).Select(_ => random.NextInt64(lowest, lowest * 10))])
+                {
+                    foreach (bool negative in (ReadOnlySpan<bool>)[false, true])
+                    {
+                        var value = new decimal((int)digits, (int)(digits >> 32), 0, negative, (byte)scale);
+                        Assert.True(Utf8Formatter.TryFormat(value, expected, out int length));
+                        Check(expected.AsSpan(0, length), value, static (ref SimdJsonWriter writer, decimal v) => writer.WriteNumber(v));
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void Decimals_are_read_with_their_scale()
     {
         var parser = new SimdJsonParser();

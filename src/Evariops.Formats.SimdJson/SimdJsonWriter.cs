@@ -490,6 +490,13 @@ public ref struct SimdJsonWriter
     {
         Span<byte> span = Reserve(35);
         span[0] = (byte)'"';
+        if (span.Length > ValueFormatter.Room)
+        {
+            int length = ValueFormatter.Write(value, span.Slice(1));
+            span[1 + length] = (byte)'"';
+            _position += length + 2;
+            return;
+        }
         value.TryFormat(span.Slice(1), out int written, "O", CultureInfo.InvariantCulture);
         written = Iso8601.TrimFraction(span.Slice(1, written));
         span[1 + written] = (byte)'"';
