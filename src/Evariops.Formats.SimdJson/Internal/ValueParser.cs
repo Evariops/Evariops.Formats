@@ -9,6 +9,21 @@ namespace Evariops.Formats.SimdJson.Internal;
 /// </summary>
 internal static class ValueParser
 {
+    /// <summary>
+    /// Whether <paramref name="text"/>, digits with a point for <see cref="TryDecimal"/>, is a valid JSON number: a digit on both
+    /// sides of the point, no zero before another digit, and after the number a byte that may follow it.
+    /// </summary>
+    /// <param name="text">The bytes at <paramref name="start"/> that a number may have.</param>
+    /// <param name="input">The JSON text.</param>
+    /// <param name="start">The offset of the number in <paramref name="input"/>.</param>
+    public static bool IsPlainDecimal(ReadOnlySpan<byte> text, ReadOnlySpan<byte> input, int start)
+    {
+        int first = text[0] == (byte)'-' ? 1 : 0;
+        int end = start + text.Length;
+        return text.Length >= first + 3 && (uint)(text[first] - '0') <= 9 && (text[first] != (byte)'0' || text[first + 1] == (byte)'.')
+            && (uint)(text[^1] - '0') <= 9 && (uint)end < (uint)input.Length && CharTables.IsStructuralOrWhitespace(input[end]);
+    }
+
     /// <summary>Reads digits around a point, 18 at most, which are not all zeros.</summary>
     /// <param name="text">A number that is valid JSON.</param>
     /// <param name="value">The value, with the scale of the text.</param>

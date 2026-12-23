@@ -1,1 +1,13 @@
 #nullable enable
+Evariops.Formats.SimdJson.ISimdJsonSerializable<TSelf>.ReadsWithoutTape.get -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.GetCountHint() -> int
+Evariops.Formats.SimdJson.SimdJsonReader.ReadElement() -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.ReadProperty(out string? key) -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.ReadProperty(out System.ReadOnlySpan<byte> name) -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.TryGetUtf8String(out System.ReadOnlySpan<byte> utf8) -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.TryReadProperty(System.ReadOnlySpan<byte> nameAndColon) -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.TryReadValue<T>(out T? value) -> bool
+static Evariops.Formats.SimdJson.SimdJsonReader.GrowArray<T>(ref T[]! array) -> void
+static Evariops.Formats.SimdJson.SimdJsonReader.TrimArray<T>(ref T[]! array, int count) -> void
+Evariops.Formats.SimdJson.SimdJsonReader.TryReadNumbers<T>(string! arrayType, string! numberType, out System.Collections.Generic.List<T>? value) -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.TryReadNumbers<T>(string! arrayType, string! numberType, out T[]? value) -> bool

@@ -49,7 +49,10 @@ public ref struct SimdJsonDocumentStream<T>
     /// <exception cref="InvalidOperationException">The parser has parsed another input since this stream was created.</exception>
     public bool MoveNext()
     {
-        _current = default;
+        if (_documents.TryReadNext(out _current))
+        {
+            return true;
+        }
         if (!_documents.TryMoveNext(out SimdJsonError error))
         {
             if (error != SimdJsonError.None)
@@ -78,7 +81,11 @@ public ref struct SimdJsonDocumentStream<T>
     /// <exception cref="InvalidOperationException">The parser has parsed another input since this stream was created.</exception>
     public bool TryMoveNext(out SimdJsonError error)
     {
-        _current = default;
+        if (_documents.TryReadNext(out _current))
+        {
+            error = SimdJsonError.None;
+            return true;
+        }
         if (!_documents.TryMoveNext(out error))
         {
             return false;

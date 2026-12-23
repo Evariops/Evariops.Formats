@@ -47,6 +47,7 @@ public sealed partial class SimdJsonParser
     private readonly SimdJsonImplementation _implementation;
     private readonly bool _numberBatches; // numbers parsed eight at a time after the tape builder
     private readonly bool _avx512Batches; // with NumberBatch (AVX-512 VBMI) rather than NumberBatchAvx2
+    private readonly NumberScratch? _numbers; // when there are batches, for the typed reads without a tape
     private readonly int _maxDepth;
     private readonly int _deserializeMaxDepth;
     private readonly SimdJsonDocument _document;
@@ -55,6 +56,7 @@ public sealed partial class SimdJsonParser
     private byte[] _chars = []; // the structural characters, for streams only (allocated by the first ParseMany): _chars[k] is the input byte at _structurals[k]
     private byte[] _scratch = [];
     private int _capacity;
+    private bool _mayEscape;   // whether the current input may have a backslash
     private int _inputVersion; // changes with every input given to the parser: a stream checks that the structurals are still its own
 
     // The stage 1 of ParseMany with AVX-512 (see StreamStage1): the branches per block that the last measured input
@@ -94,6 +96,7 @@ public sealed partial class SimdJsonParser
         _implementation = implementation;
         _numberBatches = (implementation is SimdJsonImplementation.Avx512 or SimdJsonImplementation.Avx2) && NumberBatchAvx2.IsSupported;
         _avx512Batches = implementation == SimdJsonImplementation.Avx512 && NumberBatch.IsSupported;
+        _numbers = _numberBatches ? new NumberScratch(_avx512Batches) : null;
         _maxDepth = maxDepth;
         _deserializeMaxDepth = deserializeMaxDepth;
         _document = new SimdJsonDocument();
@@ -143,7 +146,7 @@ public sealed partial class SimdJsonParser
     /// 64 MiB of parsers for documents above 16 KB.
     /// </para>
     /// </remarks>
-    public long RetainedBytes => _structurals.Length * 4L + _chars.Length + _scratch.Length + _document.Tape.Length * 8L + _document.Strings.Length;
+    public long RetainedBytes => (_numbers?.Bytes ?? 0) + _structurals.Length * 4L + _chars.Length + _scratch.Length + _document.Tape.Length * 8L + _document.Strings.Length;
 
     /// <summary>The tape and string buffers of the last parse (tests).</summary>
     internal SimdJsonDocument Document => _document;
@@ -226,11 +229,23 @@ public sealed partial class SimdJsonParser
     private SimdJsonError TryParseCore<TOffsets>(ReadOnlySpan<byte> utf8Json, out SimdJsonElement root)
         where TOffsets : struct, INumberOffsets
     {
-        root = default;
+        utf8Json = SkipByteOrderMark(utf8Json);
+        SimdJsonError error = FindStructurals(utf8Json, out int n);
+        if (error == SimdJsonError.None)
+        {
+            error = BuildTape<TOffsets>(utf8Json, n);
+        }
+        root = error == SimdJsonError.None ? _document.Root : default;
+        return error;
+    }
+
+    /// <summary>Stage 1 of a document without its byte order mark: its <paramref name="n"/> structurals, one at least on success.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SimdJsonError FindStructurals(ReadOnlySpan<byte> utf8Json, out int n)
+    {
+        n = 0;
         _document.Invalidate();
         _inputVersion++;
-
-        utf8Json = SkipByteOrderMark(utf8Json);
 
         int len = utf8Json.Length;
         if (len == 0)
@@ -246,30 +261,39 @@ public sealed partial class SimdJsonParser
             Grow(len, exact: false);
         }
 
-        int n;
+        BlockCounts counts;
         SimdJsonError error = _implementation switch
         {
-            SimdJsonImplementation.Avx512 => Stage1.Run<Avx512Classifier>(utf8Json, _structurals, out n),
-            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n),
-            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier>(utf8Json, _structurals, out n),
-            _ => Stage1.Run<ScalarClassifier>(utf8Json, _structurals, out n),
+            SimdJsonImplementation.Avx512 => Stage1.Run<Avx512Classifier, Branching, Branching>(utf8Json, _structurals, out n, out counts),
+            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier, Branching, Branching>(utf8Json, _structurals, out n, out counts),
+            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier, Branching, Branching>(utf8Json, _structurals, out n, out counts),
+            _ => Stage1.Run<ScalarClassifier, Branching, Branching>(utf8Json, _structurals, out n, out counts),
         };
-        if (error != SimdJsonError.None)
-        {
-            return error;
-        }
+        _mayEscape = counts.Escapes != 0;
+        return error;
+    }
 
+    /// <summary>
+    /// Stage 2 of the document whose structurals <see cref="FindStructurals"/> has found. <paramref name="manyNumbers"/> says
+    /// that it is known to have many numbers (<see cref="ManyNumbers"/>).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SimdJsonError BuildTape<TOffsets>(ReadOnlySpan<byte> utf8Json, int n, bool manyNumbers = false)
+        where TOffsets : struct, INumberOffsets
+    {
         // Tape: each structural produces at most 2 words (numbers), plus the 2 root words; a document never
         // needs more than len + 3 words either (see Grow). Sizing it after stage 1 keeps it small for documents
         // made mostly of strings.
+        int len = utf8Json.Length;
         _document.EnsureTape((int)Math.Min((long)len + 3, 2L * n + 2) + TapeSlack, exact: false);
 
         uint[] idx = _structurals;
+        SimdJsonError error;
         int tapeLength;
         byte first = utf8Json[(int)idx[0]];
         if (first == (byte)'{' || first == (byte)'[')
         {
-            if (_numberBatches && n >= MinBatchStructurals && ManyNumbers(utf8Json, idx, n))
+            if (_numberBatches && (manyNumbers || (n >= MinBatchStructurals && ManyNumbers(utf8Json, idx, n))))
             {
                 error = TapeBuilder.BuildDeferred(utf8Json, idx, n, _document.Tape, _document.Strings, MaxDepthOf<TOffsets>(), out TapeCounts counts);
                 tapeLength = counts.TapeLength;
@@ -314,7 +338,6 @@ public sealed partial class SimdJsonParser
         }
 
         _document.SetParsed(tapeLength);
-        root = _document.Root;
         return SimdJsonError.None;
     }
 
@@ -370,13 +393,15 @@ public sealed partial class SimdJsonParser
         }
 
         int n;
+        BlockCounts counts;
         SimdJsonError error = _implementation switch
         {
-            SimdJsonImplementation.Avx512 => StreamStage1(utf8Json, out n),
-            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier>(utf8Json, _structurals, _chars, out n),
-            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier>(utf8Json, _structurals, _chars, out n),
-            _ => Stage1.Run<ScalarClassifier>(utf8Json, _structurals, _chars, out n),
+            SimdJsonImplementation.Avx512 => StreamStage1(utf8Json, out n, out counts),
+            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
+            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
+            _ => Stage1.Run<ScalarClassifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
         };
+        _mayEscape = counts.Escapes != 0;
         if (error != SimdJsonError.None)
         {
             // Whitespace only: no documents.
@@ -409,19 +434,24 @@ public sealed partial class SimdJsonParser
     /// in a third of them, both in no order the CPU can learn: branch-free, they parse 4% faster. Where most blocks take
     /// the same way, the branches cost nothing and the branch-free code is extra work (Bluesky posts: 3% slower).
     /// </remarks>
-    private SimdJsonError StreamStage1(ReadOnlySpan<byte> utf8Json, out int n)
+    private SimdJsonError StreamStage1(ReadOnlySpan<byte> utf8Json, out int n, out BlockCounts counts)
     {
         if (_branchFreeInputsLeft > 0)
         {
             _branchFreeInputsLeft--;
-            return _branchFreeEscapes
+            SimdJsonError branchFree = _branchFreeEscapes
                 ? _branchFreeDense
-                    ? Stage1.Run<Avx512Classifier, BranchFree, BranchFree>(utf8Json, _structurals, _chars, out n, out _)
-                    : Stage1.Run<Avx512Classifier, BranchFree, Branching>(utf8Json, _structurals, _chars, out n, out _)
-                : Stage1.Run<Avx512Classifier, Branching, BranchFree>(utf8Json, _structurals, _chars, out n, out _);
+                    ? Stage1.Run<Avx512Classifier, BranchFree, BranchFree>(utf8Json, _structurals, _chars, out n, out counts)
+                    : Stage1.Run<Avx512Classifier, BranchFree, Branching>(utf8Json, _structurals, _chars, out n, out counts)
+                : Stage1.Run<Avx512Classifier, Branching, BranchFree>(utf8Json, _structurals, _chars, out n, out counts);
+            if (_branchFreeEscapes)
+            {
+                counts.Escapes = counts.Blocks; // not counted: any of them may have one
+            }
+            return branchFree;
         }
 
-        SimdJsonError error = Stage1.Run<Avx512Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out BlockCounts counts);
+        SimdJsonError error = Stage1.Run<Avx512Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts);
         _branchFreeEscapes = Mixed(counts.Escapes, counts.Blocks);
         _branchFreeDense = Mixed(counts.Dense, counts.Blocks);
         _branchFreeInputsLeft = _branchFreeEscapes || _branchFreeDense ? BranchFreeInputs : 0;
@@ -507,24 +537,36 @@ public sealed partial class SimdJsonParser
     /// after the whole document (twitter and github_events lose 2% to 5% with it, mesh and canada gain 60% to 80%).
     /// </summary>
     private static bool ManyNumbers(ReadOnlySpan<byte> utf8Json, uint[] idx, int n)
+        => CountNumbers(utf8Json, idx, n, 32, 0, out int sampled) is int numbers and not 0 && numbers * 6 >= sampled;
+
+    /// <summary>
+    /// Whether numbers of <see cref="LongNumber"/> bytes at least are one structural in four, as in arrays of coordinates.
+    /// </summary>
+    private static bool ManyLongNumbers(ReadOnlySpan<byte> utf8Json, uint[] idx, int n)
+        => CountNumbers(utf8Json, idx, n, 16, LongNumber, out int sampled) * 4 >= sampled;
+
+    /// <summary>
+    /// Counts the numbers of <paramref name="minLength"/> bytes at least, up to the next structural, in three samples of
+    /// <paramref name="size"/> structurals. Without a branch on the text: signs and lengths are random.
+    /// </summary>
+    private static int CountNumbers(ReadOnlySpan<byte> utf8Json, uint[] idx, int n, int size, uint minLength, out int sampled)
     {
-        const int Sample = 32;
-        int sampled = 0, numbers = 0;
+        sampled = 0;
+        int numbers = 0;
         for (int part = 1; part <= 3; part++)
         {
-            int start = (int)((long)n * part / 4);
-            int end = Math.Min(n, start + Sample);
-            for (int i = start; i < end; i++)
+            // One more entry than the sample, for the length of its last value: stage 1 leaves room for it after the last one.
+            ReadOnlySpan<uint> sample = idx.AsSpan((int)((long)n * part / 4), size + 1);
+            int count = Math.Min(size, n - 1 - (int)((long)n * part / 4));
+            for (int i = 0; i < count; i++)
             {
-                byte c = utf8Json[(int)idx[i]];
-                if ((uint)(c - '0') <= 9 || c == (byte)'-')
-                {
-                    numbers++;
-                }
+                uint at = sample[i];
+                byte c = utf8Json[(int)at];
+                numbers += ((uint)(c - '0') <= 9 | c == (byte)'-') & sample[i + 1] - at >= minLength ? 1 : 0;
             }
-            sampled += end - start;
+            sampled += count;
         }
-        return numbers * 6 >= sampled && numbers != 0;
+        return numbers;
     }
 
     private void Grow(int len, bool exact)

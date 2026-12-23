@@ -32,7 +32,7 @@ SimdJson parses the way [simdjson](https://github.com/simdjson/simdjson) does, i
 13  r  → 0
 ```
 
-Strings are unescaped into a second buffer, and the tape points to them. Once both are written, parsing is over, and everything else reads them: elements, the forward reader, and the code generated for typed reads.
+Strings are unescaped into a second buffer, and the tape points to them. Once both are written, parsing is over, and everything else reads them: elements and the forward reader. Typed reads mostly do without stage 2 ([below](#typed-reads-and-writes)).
 
 Two passes cost less than one would. Stage 1 does the same work on every block, with few branches that depend on the data, so the processor seldom guesses wrong; stage 2 then jumps from structural to structural instead of looking at every byte.
 
@@ -74,7 +74,7 @@ Documents with scattered numbers keep parsing them in place, while their bytes a
 
 A `SimdJsonElement` is 16 bytes: the parser's buffers, a position on the tape, and the *generation* of the parse it came from. Each parse, successful or not, bumps the generation, so an element kept from an earlier parse throws instead of reading another document's values. Whatever else writes over the tape or replaces it does the same: the next document of a stream, `EnsureCapacity`. Its methods read the tape directly: an object's members are the words between its start and its end, and the number of items is in its first word.
 
-`SimdJsonReader` walks the tape forward, token by token. Since every word says what it is, it keeps no stack and `Skip` jumps over a container in one step, using the end position its first word holds. It is the fastest way to visit every value, and the code generated for typed reads uses it.
+`SimdJsonReader` walks the tape forward, token by token. Since every word says what it is, it keeps no stack and `Skip` jumps over a container in one step, using the end position its first word holds. It is the fastest way to visit every value of a parsed document.
 
 `ParseMany` reads newline-delimited JSON and concatenated documents. It runs stage 1 once over the whole input, then stage 2 as the documents are read. For it, stage 1 also writes the character of each structural next to its position, in a fourth buffer, so that stage 2 reads the commas, colons and brackets in order rather than from the input at each position.
 
@@ -86,7 +86,20 @@ A stream is a struct, and `foreach` enumerates a copy of it. The structural posi
 
 Typed reads and writes come from a Roslyn source generator that ships in the package. For each type marked `[SimdJsonSerializable]`, it applies System.Text.Json's rules at build time (members, names, constructors, attributes) and writes the implementation of `ISimdJsonSerializable<T>`: two static methods, one to read the type and one to write it.
 
-**Reading** parses the whole document to the tape first, with the same SIMD passes as `Parse`. The generated code then walks it with `SimdJsonReader`. For each object, it loops over the properties, switches on the length of each name, then on its bytes read as a single integer, reads the value with the right type and assigns it. Nested types call each other's generated code directly. Numbers arrive already converted, from the tape. A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text instead: the tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument. A `decimal` of up to 18 digits and a `Guid`, read with two vectors, have a path of their own; .NET's `Utf8Parser` reads the other forms, or refuses them. A string that is all ASCII, as most are, is widened without being validated again.
+**Reading** does without the tape. A typed read visits the document once, in order, and knows what it expects, so a tape would only be written to be read once. Stage 1 runs as for `Parse`, then the generated code goes from structural to structural with `SimdJsonReader`, which reads each value from the text when it is asked for it. This makes typed reads 1.1 to 1.5 times as fast as going through a tape, and twice as fast on arrays of floats.
+
+For each object, the generated code loops over the properties, switches on the length of each name, then on its bytes read as a single integer, reads the value with the right type and assigns it. After a member, it first compares the text with the name of the next one: most documents have their members in the order of the type, and the switch is then never reached. Nested types call each other's generated code directly.
+
+Nothing is accepted that a parse would refuse. The reader checks the commas, the colons, the closing brackets and the depth as it goes, literals when it reaches them, and what `Skip` passes over as thoroughly as the rest. When anything is wrong, whatever it is, the read does not say why. It is thrown away, stage 2 builds the tape from the same positions, and the generated code runs again on it. So a read that fails takes both ways, and errors, messages and paths come from the tape alone. The generated code is the same for both: `SimdJsonReader` tests which one it is on.
+
+The tape is still the first choice in two cases:
+
+- **A type written by hand** may need it, to look at a whole object with `GetElement` for instance. It says that it does not with `ReadsWithoutTape`. The first read that meets a type that needs the tape starts again on it, and the parser remembers it for the root type.
+- **Coordinates**: when three samples of 16 structurals show that one in four starts a number of 17 characters or more, as in GeoJSON, the batches of the previous section gain more than the tape costs.
+
+An array of numbers has a loop of its own. Its length is known in advance, since its numbers and commas alternate, and from 48 numbers on they go through the same batches, 128 at a time, without a tape. The length of the other arrays is not known: they grow in arrays from the shared pool, and are copied once, at their exact size. Lists grow as `List<T>` does.
+
+A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text. The tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument. A `decimal` of up to 18 digits and a `Guid`, read with two vectors, have a path of their own; .NET's `Utf8Parser` reads the other forms, or refuses them. A string that is all ASCII, as most are, is widened without being validated again, and stage 1 tells whether the document has any backslash to look for.
 
 **Writing** copies each property name as a UTF-8 literal that already holds its quotes, colon and comma. Doubles are formatted with Ryu, which finds the shortest digits that parse back to the same value. The output is byte for byte that of `double.TryFormat`, 2 to 2.7 times as fast. Dates follow System.Text.Json's ISO 8601 format.
 
@@ -114,6 +127,8 @@ The code the generator writes into your assemblies follows the same rules, and i
 | `SimdJsonParser.Deserialize.cs` | typed reads: `Deserialize`, `TryDeserialize`, root arrays, `DeserializeMany` |
 | `SimdJsonElement.cs`, `SimdJsonEnumerators.cs` | random access to the tape, and the struct enumerators |
 | `SimdJsonReader.cs` | the forward reader, and the typed reads the generated code calls |
+| `SimdJsonReader.WithoutTape.cs` | the reader on the text and its structurals, without a tape |
+| `SimdJsonReader.Numbers.cs`, `Internal/NumberScratch.cs` | arrays of numbers |
 | `SimdJsonSerializer.cs`, `SimdJsonWriter.cs` | typed writes and the buffer they reuse; the minified UTF-8 writer |
 | `ISimdJsonSerializable.cs`, `SimdJsonSerializableAttribute.cs` | what the source generator implements |
 | `Internal/Stage1.cs` | the block loop of stage 1, the bit arithmetic, the extraction of positions |

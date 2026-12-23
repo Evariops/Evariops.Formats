@@ -240,7 +240,7 @@ The generated code stops at the first error. A failed read inside `TryDeserializ
 
 ### Allocations
 
-Typed reads allocate the objects they return, and nothing else. Typed writes into a reused buffer allocate nothing, including collections declared as interfaces and root sequences, as long as they hold a `List<T>`, an array or a `Dictionary`; another implementation, such as a `HashSet<T>` or a LINQ query, allocates the enumerator it hands out. Elsewhere, only the methods that return a `string` allocate: `GetString`, `Name`, `ToJsonString` and `ToString`.
+Typed reads allocate the objects they return, and nothing else, except for a `List<T>` or a dictionary of objects: its length is not known before it is read, so it grows as one that you fill yourself. Typed writes into a reused buffer allocate nothing, including collections declared as interfaces and root sequences, as long as they hold a `List<T>`, an array or a `Dictionary`; another implementation, such as a `HashSet<T>` or a LINQ query, allocates the enumerator it hands out. Elsewhere, only the methods that return a `string` allocate: `GetString`, `Name`, `ToJsonString` and `ToString`.
 
 ## Performance
 
@@ -261,10 +261,10 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 | `SimdJsonProperty` | A property: `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |
 | `SimdJsonDocumentStream`, `SimdJsonDocumentStream<T>` | The documents of `ParseMany` and `DeserializeMany<T>`: `MoveNext`, `TryMoveNext`, `Current`, `CurrentOffset`. |
-| `SimdJsonReader` | The forward-only reader: `Read`, `TokenType`, `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, the number and Boolean getters, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for hand-written typed reads, a `TryGet` for every supported type and `Fail`. |
+| `SimdJsonReader` | The forward-only reader: `Read`, `TokenType`, `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, the number and Boolean getters, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for hand-written typed reads, `ReadProperty`, `ReadElement`, `TryReadValue<T>`, `TryReadNumbers<T>`, `GetCountHint`, a `TryGet` for every supported type and `Fail`. |
 | `SimdJsonSerializer` | Writes typed values into a buffer it owns and reuses: `Serialize<T>`, into its buffer or an `IBufferWriter<byte>`, root arrays and sequences, `EnsureCapacity`, `MaxDepth` (64), `EscapeHtml`. Its static methods share a pool of instances with the default settings: `Deserialize<T>`, `TryDeserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
 | `SimdJsonWriter` | A writer of minified UTF-8: `WriteStartObject`, `WritePropertyName`, `WriteString`, `WriteNumber`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`, `EscapeHtml`. |
-| `SimdJsonSerializableAttribute`, `ISimdJsonSerializable<TSelf>` | The attribute asks the generator to implement the interface, whose two static methods, `TryReadJson` and `WriteJson`, can also be written by hand. The generated implementation is explicit and adds nothing to the public surface of your type. |
+| `SimdJsonSerializableAttribute`, `ISimdJsonSerializable<TSelf>` | The attribute asks the generator to implement the interface, whose two static methods, `TryReadJson` and `WriteJson`, can also be written by hand. A hand-written read that goes through its value once, in order, may say so with `ReadsWithoutTape`, and the types that hold it are then read faster. The generated implementation is explicit and adds nothing to the public surface of your type. |
 | `SimdJsonError`, `SimdJsonException` | The error codes, and the exception that carries one in `Error`, with the JSON path of the value at fault in `Path` for typed reads. |
 
 Everything else is internal. The public API is listed in `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt`, and the build fails when it changes without them.
@@ -275,7 +275,7 @@ There is no `Stream` or `async` API: the SIMD passes need the whole document, so
 
 - **ARM64 runs on CI only.** The NEON paths are tested on CI's ARM64 runner and nowhere else so far. On x64, the 128-bit kernel is tested through SSSE3. Short numbers are converted with SIMD on x86 only; ARM64 converts their digits eight at a time in a 64-bit register.
 - **Some speedups need recent x64 processors.** Extracting structural positions with `vpcompressb`, and decoding a block's short escapes at once, need AVX-512 VBMI2: Zen 4 and later, Ice Lake and later. Number batches need AVX2 and FMA, and AVX-512 VBMI, DQ and CD for the 512-bit version. Without them, the same work is done one item at a time.
-- **No On-Demand API.** simdjson's `ondemand::parser` reads only the values you ask for. SimdJson always parses the whole document to the tape, then reads it through elements, the forward reader or the generated code.
+- **No On-Demand API.** simdjson's `ondemand::parser` reads only the values you ask for. SimdJson always checks the whole document: `Parse` writes all of it to the tape, and typed reads, which mostly do without the tape, still check the values they skip.
 - **Documents up to about 1 GiB** (`int.MaxValue / 2` bytes).
 - **One parser, and one serializer, for each operation in progress**, as with `simdjson::dom::parser`, or the static methods of `SimdJsonSerializer`, which any thread can call.
 - **Typed reads and writes cover a subset** of System.Text.Json, described in [What it supports](#what-it-supports). Root collections need an element type with generated code: `DeserializeArray<Tweet>`, not `Deserialize<List<int>>`.
