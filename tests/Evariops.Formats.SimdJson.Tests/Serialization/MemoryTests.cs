@@ -5,6 +5,20 @@ using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson.Tests.Serialization;
 
+[SimdJsonSerializable]
+public sealed partial class LargeOutput
+{
+    public List<LargeOutputItem>? Items { get; set; }
+}
+
+[SimdJsonSerializable]
+public sealed partial class LargeOutputItem
+{
+    public string? Text { get; set; }
+
+    public double Number { get; set; }
+}
+
 /// <summary>What typed writes ask of their output, and what the static methods keep between calls.</summary>
 public class MemoryTests
 {
@@ -40,6 +54,36 @@ public class MemoryTests
         var serializer = new SimdJsonSerializer();
         _ = serializer.Serialize(new StringHolder { Value = new string('a', 1_000_000) });
         Assert.InRange(serializer.BufferCapacity, 1_000_011, 2_100_000);
+    }
+
+    [Fact]
+    public void Large_outputs_of_the_static_methods_do_not_allocate_their_buffers_again()
+    {
+        // Sizes on both sides of what a serializer keeps (1 MiB) and of each doubling, large and small ones in turn, with a
+        // failure in between: what was written to a rented buffer must never show in a later output.
+        var warm = new LargeOutput { Items = [.. Enumerable.Repeat(new LargeOutputItem { Text = new string('w', 1000) }, 5000)] };
+        _ = SimdJsonSerializer.SerializeToUtf8Bytes(warm);
+        foreach (int count in (int[])[1, 1040, 10, 1050, 2100, 1, 5000, 100, 4200])
+        {
+            var value = new LargeOutput { Items = [.. Enumerable.Range(0, count).Select(i => new LargeOutputItem { Text = new string((char)('a' + (i % 26)), 1000) })] };
+            byte[] expected = JsonSerializer.SerializeToUtf8Bytes(value);
+            Assert.True(expected.AsSpan().SequenceEqual(SimdJsonSerializer.SerializeToUtf8Bytes(value)));
+            Assert.Equal(Encoding.UTF8.GetString(expected), SimdJsonSerializer.SerializeToString(value));
+
+            var failing = new LargeOutput { Items = [.. value.Items!, new LargeOutputItem { Text = "x", Number = double.NaN }] };
+            Assert.Throws<ArgumentException>(() => SimdJsonSerializer.SerializeToUtf8Bytes(failing));
+        }
+
+        // The result, and nothing else. The best of a few calls: the array pool gives memory up when the other tests make
+        // the GC run.
+        long least = long.MaxValue, length = 0;
+        for (int i = 0; i < 10; i++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            length = SimdJsonSerializer.SerializeToUtf8Bytes(warm).Length;
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        Assert.InRange(least, length, length + 10_000);
     }
 
     [Fact]

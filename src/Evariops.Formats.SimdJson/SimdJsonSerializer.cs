@@ -26,7 +26,7 @@ namespace Evariops.Formats.SimdJson;
 public sealed class SimdJsonSerializer
 {
     private const int InitialBuffer = 4096;
-    private const int KeptBuffer = 1 << 20;             // the largest buffer that a serializer of the static methods keeps
+    private const int KeptBuffer = 1 << 20;             // the largest buffer that a serializer of the static methods keeps, see Grow
     private const int SmallDocument = 16 << 10;         // its parser holds at most 20 times that: no need to count it
     private const long KeptLargeParserBytes = 64 << 20; // what the parsers of the larger documents may hold together
 
@@ -36,7 +36,9 @@ public sealed class SimdJsonSerializer
     private static readonly LargeParsers s_largeParsers = new(KeptLargeParserBytes);
 
     private readonly int _maxDepth;
+    private readonly bool _isShared;  // one of the static methods'
     private byte[] _buffer = [];
+    private byte[]? _kept;            // while _buffer is a large one of the array pool: the one to go back to
 
     /// <summary>
     /// Default maximum nesting depth of typed writes and reads (<see cref="MaxDepth"/>, <see cref="SimdJsonWriter"/>,
@@ -56,6 +58,12 @@ public sealed class SimdJsonSerializer
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
         _maxDepth = maxDepth;
+    }
+
+    private SimdJsonSerializer(bool isShared)
+        : this()
+    {
+        _isShared = isShared;
     }
 
     /// <summary>Maximum nesting depth of the output.</summary>
@@ -310,6 +318,10 @@ public sealed class SimdJsonSerializer
     /// Called by a writer on this serializer's buffer when <paramref name="count"/> more bytes do not fit after
     /// <paramref name="written"/>: a larger buffer, holding the bytes written.
     /// </summary>
+    /// <remarks>
+    /// The static methods copy their output before they return: past <see cref="KeptBuffer"/>, their buffers come from the
+    /// array pool, and go back to it. Otherwise each large output would allocate several times its size.
+    /// </remarks>
     internal byte[] Grow(ReadOnlySpan<byte> written, int count)
     {
         long needed = (long)written.Length + count;
@@ -322,19 +334,35 @@ public sealed class SimdJsonSerializer
             }
             size = Array.MaxLength;
         }
-        byte[] bigger = GC.AllocateUninitializedArray<byte>((int)size);
+        bool isRented = _isShared && size > KeptBuffer;
+        byte[] bigger = isRented ? ArrayPool<byte>.Shared.Rent((int)size) : GC.AllocateUninitializedArray<byte>((int)size);
         written.CopyTo(bigger);
+        if (isRented)
+        {
+            byte[] former = _buffer;
+            if (_kept is null)
+            {
+                _kept = former;
+            }
+            else
+            {
+                ArrayPool<byte>.Shared.Return(former);
+            }
+        }
         _buffer = bigger;
         return bigger;
     }
 
-    private static SimdJsonSerializer RentSerializer(out int home) => s_serializers.Take(out home) ?? new SimdJsonSerializer();
+    private static SimdJsonSerializer RentSerializer(out int home) => s_serializers.Take(out home) ?? new SimdJsonSerializer(isShared: true);
 
     private static void ReturnSerializer(SimdJsonSerializer serializer, int home)
     {
-        if (serializer._buffer.Length > KeptBuffer)
+        if (serializer._kept is { } kept)
         {
-            serializer._buffer = [];
+            byte[] large = serializer._buffer;
+            serializer._buffer = kept;
+            serializer._kept = null;
+            ArrayPool<byte>.Shared.Return(large);
         }
         s_serializers.Put(serializer, home);
     }
