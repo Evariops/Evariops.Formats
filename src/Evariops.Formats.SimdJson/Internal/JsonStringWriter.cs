@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 
 namespace Evariops.Formats.SimdJson.Internal;
 
@@ -43,6 +44,7 @@ internal static class JsonStringWriter
         Span<byte> body = destination.Slice(1, length);
         bool written = Vector512.IsHardwareAccelerated && length >= 32 ? TryNarrow512(source, body)
             : Vector256.IsHardwareAccelerated && length >= 16 ? TryNarrow256(source, body)
+            : AdvSimd.Arm64.IsSupported && length >= 16 ? TryNarrowPairs(source, body)
             : length >= 8 ? TryNarrow128(source, body)
             : length >= 4 ? TryNarrow4To7(source, body)
             : TryNarrowUpTo3(source, body);
@@ -60,6 +62,7 @@ internal static class JsonStringWriter
     public static int WritePrefix(ReadOnlySpan<char> value, Span<byte> destination, out int written)
     {
         written = 0;
+        // Not on ARM64: a version with NEON was 8% to 28% slower than .NET's search and transcoding, which take over (M4 Pro).
         if (!Vector256.IsHardwareAccelerated || destination.Length < 1 + PrefixRoom)
         {
             return 0;
@@ -140,6 +143,19 @@ internal static class JsonStringWriter
         Vector512.GreaterThanOrEqual(c - Vector512.Create((ushort)0x20), Vector512.Create((ushort)0x60))
         | Vector512.Equals(c, Vector512.Create((ushort)'"')) | Vector512.Equals(c, Vector512.Create((ushort)'\\'));
 
+    /// <summary>
+    /// The same of 16 characters narrowed by <see cref="Narrow"/>: a character beyond 0xFF is 0xFF there, and so special too.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> Special(Vector128<byte> c) =>
+        Vector128.GreaterThanOrEqual(c - Vector128.Create((byte)0x20), Vector128.Create((byte)0x60))
+        | Vector128.Equals(c, Vector128.Create((byte)'"')) | Vector128.Equals(c, Vector128.Create((byte)'\\'));
+
+    /// <summary>16 characters as bytes, those that do not fit as 0xFF (NEON).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> Narrow(ReadOnlySpan<ushort> source)
+        => AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(Vector128.Create(source)), Vector128.Create(source.Slice(8)));
+
     // ------------------------------------------------------------------ one length of vector each
 
     // body has the length of source. The last vector ends with the text: it overlaps the one before, rather than leave a
@@ -186,6 +202,25 @@ internal static class JsonStringWriter
                 return false;
             }
             Vector128.Narrow(units, units).GetLower().CopyTo(body.Slice(i));
+            if (i == last)
+            {
+                return true;
+            }
+        }
+    }
+
+    /// <summary>16 characters at a time in two registers: narrowed first, so that one vector is checked rather than two.</summary>
+    private static bool TryNarrowPairs(ReadOnlySpan<ushort> source, Span<byte> body)
+    {
+        int last = source.Length - 16;
+        for (int i = 0; ; i = Math.Min(i + 16, last))
+        {
+            Vector128<byte> bytes = Narrow(source.Slice(i, 16));
+            if (Special(bytes) != Vector128<byte>.Zero)
+            {
+                return false;
+            }
+            bytes.CopyTo(body.Slice(i));
             if (i == last)
             {
                 return true;
