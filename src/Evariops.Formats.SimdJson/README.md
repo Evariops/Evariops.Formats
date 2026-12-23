@@ -265,6 +265,8 @@ On one core of an AMD Ryzen 9 7950X, under Linux:
 - **Typed reads** run 2.3 to 4.9 times as fast as System.Text.Json's source generator, and allocate less.
 - **Typed writes** run 1.9 to 2.4 times as fast.
 
+On an Apple M4 Pro, whose vectors have 128 bits, parsing runs at 1.7 to 5.9 GB/s, from 33 % faster than simdjson to 16 % slower depending on the file. Typed reads run 3.1 to 5.8 times as fast as System.Text.Json's source generator, typed writes 1.9 to 4.9 times.
+
 Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson/performance.md](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md).
 
 ## API at a glance
@@ -289,7 +291,7 @@ No method reads from a `Stream`: the SIMD passes need the whole document, so rea
 
 ## Limitations
 
-- **ARM64 runs on CI only.** The NEON paths are tested on CI's ARM64 runner and nowhere else so far. On x64, the 128-bit kernel is tested through SSSE3. Short numbers are converted with SIMD on x86 only; ARM64 converts their digits eight at a time in a 64-bit register.
+- **ARM64 has 128-bit vectors.** Stage 1, strings and numbers have NEON code of their own, measured on an Apple M4 Pro and tested there and on CI's ARM64 runner. Numbers are converted one at a time: there are no batches. SVE is not used: Apple's processors do not offer it to .NET.
 - **Some speedups need recent x64 processors.** Extracting structural positions with `vpcompressb`, and decoding a block's short escapes at once, need AVX-512 VBMI2: Zen 4 and later, Ice Lake and later. Number batches need AVX2 and FMA, and AVX-512 VBMI, DQ and CD for the 512-bit version. Without them, the same work is done one item at a time.
 - **No On-Demand API.** simdjson's `ondemand::parser` reads only the values you ask for. SimdJson always checks the whole document: `Parse` writes all of it to the tape, and typed reads, which mostly do without the tape, still check the values they skip.
 - **Documents up to about 1 GiB** (`int.MaxValue / 2` bytes).
