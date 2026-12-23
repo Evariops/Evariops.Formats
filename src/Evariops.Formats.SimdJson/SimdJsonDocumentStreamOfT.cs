@@ -118,6 +118,6 @@ public ref struct SimdJsonDocumentStream<T>
     private readonly SimdJsonReader DocumentReader()
     {
         SimdJsonDocument document = _documents.CurrentDocument!;
-        return new SimdJsonReader(document, 1, SimdJsonElement.NextIndex(document.Tape, 1), document.Generation, _documents.Input);
+        return new SimdJsonReader(document, 1, SimdJsonElement.NextIndex(document.Tape, 1), document.Generation, _documents.Input, _documents.CurrentOffset);
     }
 }

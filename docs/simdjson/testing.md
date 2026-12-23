@@ -33,6 +33,8 @@ The generated code is tested against System.Text.Json with reflection and the sa
 - the reference files (twitter, citm_catalog, canada) read into typed models, on every kernel;
 - more than 8,000 numbers read into the 11 numeric types, compared by bits for floating-point types and by scale for `decimal`, and corpora of dates, times, `Guid`, Base64, `char`, `Uri` and enum names: both libraries accept with the same value, or both refuse;
 - 18,000 mutated documents and streams, and arrays of numbers of every type around the sizes of the batches, read with and without the tape: the same values, or the same error, message and path;
+- the text of values, taken at random places of 3,000 random documents and of the reference files, with and without the tape, alone and in a stream: the bytes that `JsonElement.GetRawText` gives;
+- the strings of members marked `[SimdJsonRepeated]`, from a small alphabet so that they come again and take each other's places, against the strings that System.Text.Json reads, and from eight threads at once;
 - lines read on several cores, with blocks of 1 byte to 1 MiB and 1 to 8 tasks, against each line read alone: the same values, and the same first line at fault, on 300 mutated inputs and the cases a cut could get wrong;
 - random instances written to the same bytes (System.Text.Json with relaxed escaping), then read back;
 - the strings, decimals, dates and GUIDs that have a path of their own, against the reference that .NET gives: strings of 0 to 140 characters with each kind of special character in every place, 200,000 decimals, 120,000 dates, every character in every place of a `Guid`, on outputs with room to spare and on outputs that give exactly what they are asked;

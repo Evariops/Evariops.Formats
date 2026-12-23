@@ -415,6 +415,12 @@ internal static class ModelBuilder
         /// <summary><c>[JsonConverter(typeof(JsonStringEnumConverter))]</c>.</summary>
         public bool StringEnum { get; set; }
 
+        /// <summary><c>[SimdJsonRepeated]</c>.</summary>
+        public bool Repeated { get; set; }
+
+        /// <summary><c>[SimdJsonSkippable]</c>.</summary>
+        public bool Skippable { get; set; }
+
         /// <summary>The attribute that the generator does not support, if any.</summary>
         public string? UnsupportedAttribute { get; set; }
 
@@ -521,6 +527,9 @@ internal static class ModelBuilder
             switch (StjAttribute(attribute))
             {
                 case null:
+                    member.Repeated |= IsType(attribute.AttributeClass, SimdJson, "SimdJsonRepeatedAttribute");
+                    member.Skippable |= IsType(attribute.AttributeClass, SimdJson, "SimdJsonSkippableAttribute");
+                    break;
                 case "JsonStringEnumMemberNameAttribute": // allowed on any field, read on those of enums
                     break;
                 case "JsonIncludeAttribute":
@@ -689,6 +698,19 @@ internal static class ModelBuilder
             return null;
         }
 
+        if (contract.Repeated && !shape.HoldsStrings)
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location,
+                "[SimdJsonRepeated] on a member that is not a string, a collection of strings or a dictionary", display + "." + member.Name));
+            return null;
+        }
+        if (contract.Skippable && required)
+        {
+            diagnostics.Add(Diagnostics.Create(Diagnostics.UnsupportedAttribute, location,
+                "[SimdJsonSkippable] on a required member", display + "." + member.Name));
+            return null;
+        }
+
         WriteCondition condition = WriteCondition.Always;
         if (ignore == IgnoreWhenWritingNull)
         {
@@ -730,7 +752,8 @@ internal static class ModelBuilder
         bool declaringIsValueType = declaring.IsValueType;
         return new MemberBuilder(kind => new MemberModel(
             name, metadataName, resolvedName, shape, canGet, kind == SetterKind.None ? setter : kind,
-            declaringName, declaringIsValueType, hidden, genericInit, required, condition));
+            declaringName, declaringIsValueType, hidden, genericInit, required, condition,
+            contract.Repeated, contract.Skippable));
     }
 
     private static bool IsGeneric(INamedTypeSymbol type)

@@ -105,6 +105,10 @@ The tape is still the first choice in two cases:
 
 An array of numbers has a loop of its own. Its length is known in advance, since its numbers and commas alternate, and from 48 numbers on they go through the same batches, 128 at a time, without a tape. The length of the other arrays is not known: they grow in arrays from the shared pool, and are copied once, at their exact size. Lists grow as `List<T>` does.
 
+A value whose text is asked for (`TryReadRawValue`) is a slice of the input: the reader skips the value, which validates it, and knows where it started and ended. On the tape, only numbers keep the place of their text, and the structural positions may be gone, used up by the batches. So the reader follows the tokens in both, the tape and the text, from the last one it found: whatever the number of values, the text is gone through once.
+
+The strings of the members marked `[SimdJsonRepeated]` go through a table of 4,096 places that the whole process shares. The hash of a string's bytes gives its one place, and the string there is either the same, and returned, or replaced. Nothing is chained, so strings chosen to collide only make each other miss, and what the table holds never passes 1.2 MB. There is no lock: a string never changes, and .NET publishes a reference after the object it points to, so a thread sees a whole string or the one before.
+
 A `decimal`, and a `float` in the rare case where rounding the `double` again would be off, is read from the number's text. The tape builder used for typed reads keeps that text's offset in the tape word, and the one behind `Parse` does not pay for it, since the choice is a type argument. A `decimal` of up to 18 digits and a `Guid`, read with two vectors, have a path of their own; .NET's `Utf8Parser` reads the other forms, or refuses them. A string that is all ASCII, as most are, is widened without being validated again, and stage 1 tells whether the document has any backslash to look for.
 
 **Writing** copies each property name as a UTF-8 literal that already holds its quotes, colon and comma. Dates follow System.Text.Json's ISO 8601 format.
@@ -140,6 +144,7 @@ The code the generator writes into your assemblies follows the same rules, and i
 | `SimdJsonReader.Numbers.cs`, `Internal/NumberScratch.cs` | arrays of numbers |
 | `SimdJsonSerializer.cs`, `SimdJsonWriter.cs` | typed writes and the buffer they reuse; the minified UTF-8 writer |
 | `ISimdJsonSerializable.cs`, `SimdJsonSerializableAttribute.cs` | what the source generator implements |
+| `SimdJsonRepeatedAttribute.cs`, `SimdJsonSkippableAttribute.cs` | the attributes that System.Text.Json does not have |
 | `Internal/Stage1.cs`, `Stage1.Neon.cs` | the block loop of stage 1 and the one of ARM64, the bit arithmetic, the extraction of positions |
 | `Internal/Avx512Classifier.cs`, `Avx2Classifier.cs`, `Vector128Classifier.cs`, `ScalarClassifier.cs` | the four kernels |
 | `Internal/TapeBuilder.cs`, `TapeBuilder.InPlace.cs` | stage 2, its variant that leaves the numbers to the batches, and the one that leaves the strings in place |
@@ -148,6 +153,7 @@ The code the generator writes into your assemblies follows the same rules, and i
 | `Internal/DoubleFormatter.cs`, `ValueFormatter.cs`, `Iso8601.cs` | writing doubles and floats, decimals and dates |
 | `Internal/JsonStringWriter.cs` | writing strings |
 | `Internal/ValueParser.cs` | reading decimals and GUIDs |
+| `Internal/RepeatedStrings.cs` | the strings of the members marked `[SimdJsonRepeated]` |
 | `Internal/SharedSlots.cs`, `LargeParsers.cs` | what the static methods keep between calls, for any thread |
 | `Internal/TapeType.cs` | the layout of a tape word |
 | `Internal/TapePath.cs` | the JSON path of a tape position, for the errors of typed reads |

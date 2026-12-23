@@ -32,7 +32,8 @@ public ref partial struct SimdJsonReader
     /// <param name="maxDepth">The largest depth accepted.</param>
     /// <param name="mayEscape">Whether the text may have a backslash: false spares a look at each string.</param>
     /// <param name="numbers">The buffers to parse arrays of numbers eight at a time; <c>null</c> when the CPU cannot.</param>
-    internal SimdJsonReader(ReadOnlySpan<byte> input, uint[] index, int start, int count, byte[] strings, int maxDepth, bool mayEscape, NumberScratch? numbers)
+    /// <param name="skipSkippable">What <see cref="SkipSkippableMembers"/> is.</param>
+    internal SimdJsonReader(ReadOnlySpan<byte> input, uint[] index, int start, int count, byte[] strings, int maxDepth, bool mayEscape, NumberScratch? numbers, bool skipSkippable)
     {
         _doc = null!;
         _strings = strings;
@@ -42,6 +43,7 @@ public ref partial struct SimdJsonReader
         _maxDepth = maxDepth;
         _mayEscape = mayEscape;
         _numbers = numbers;
+        _skipSkippable = skipSkippable;
         _position = start;
         _at = (int)index[start];
         _tokenType = input[_at] == (byte)'{' ? SimdJsonTokenType.StartObject : SimdJsonTokenType.StartArray;
@@ -156,6 +158,23 @@ public ref partial struct SimdJsonReader
     }
 
     /// <summary>
+    /// <see cref="ReadProperty(out string)"/> for names that come again and again, those of labels for instance: the
+    /// <see cref="string"/> of the last time if it is still known, otherwise a new one (see <see cref="SimdJsonRepeatedAttribute"/>).
+    /// </summary>
+    /// <param name="key">The property's name.</param>
+    /// <returns>true on the value of a property; false otherwise (see <see cref="ReadProperty(out ReadOnlySpan{byte})"/>).</returns>
+    public bool ReadRepeatedProperty([NotNullWhen(true)] out string? key)
+    {
+        if (ReadProperty(out ReadOnlySpan<byte> name))
+        {
+            key = RepeatedStrings.Get(name);
+            return true;
+        }
+        key = null;
+        return false;
+    }
+
+    /// <summary>
     /// After the value of a property, moves to the value of the next one if it is the one expected: a shortcut for documents
     /// that give the properties in a known order. Use <see cref="ReadProperty(out ReadOnlySpan{byte})"/> when it returns false.
     /// </summary>
@@ -247,6 +266,51 @@ public ref partial struct SimdJsonReader
     }
 
     /// <summary>
+    /// Reads the current value as JSON, whatever it is: to keep a value whose shape is not known, pass it on
+    /// (<see cref="SimdJsonWriter.WriteRaw"/>) or read it later.
+    /// </summary>
+    /// <param name="utf8Json">
+    /// The value as the document has it, with its whitespace, its escapes and every digit of its numbers. It points into the text
+    /// given to the parser: copy it to keep it longer.
+    /// </param>
+    /// <returns>true on success, on the last token of the value; false when it is not valid JSON: return false in turn.</returns>
+    /// <remarks>
+    /// A reader from <see cref="SimdJsonElement.CreateReader"/> has no text. It gives the value written again, in a new array, as
+    /// <see cref="SimdJsonElement.WriteTo(IBufferWriter{byte})"/> writes it: without whitespace, and with the shortest form of its numbers.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The token is not the start of a value.</exception>
+    public bool TryReadRawValue(out ReadOnlySpan<byte> utf8Json)
+    {
+        if (_tokenType is SimdJsonTokenType.None or SimdJsonTokenType.EndObject or SimdJsonTokenType.EndArray or SimdJsonTokenType.PropertyName)
+        {
+            ThrowWrongToken("the start of a value");
+        }
+        if (_index is null)
+        {
+            utf8Json = ReadRawValueFromTape();
+            return true;
+        }
+        int start = _at;
+        SkipText();
+        switch (_tokenType)
+        {
+            case SimdJsonTokenType.None:
+                utf8Json = default;
+                return false;
+            case SimdJsonTokenType.String:
+                utf8Json = TryGetNext(out int next) ? _input.Slice(start, Text(start, next).Length + 2) : default;
+                return !utf8Json.IsEmpty;
+            case SimdJsonTokenType.EndObject:
+            case SimdJsonTokenType.EndArray:
+                utf8Json = _input.Slice(start, _at + 1 - start);
+                return true;
+            default:
+                utf8Json = _input.Slice(start, ScalarLength(start));
+                return true;
+        }
+    }
+
+    /// <summary>
     /// The number of elements of the array, or of properties of the object, that the reader is at the start of, to size what
     /// will hold them: 0 when it is not known. Exact when the document is parsed; a typed read that goes through the text once
     /// knows it only for a few strings, numbers and literals.
@@ -320,6 +384,88 @@ public ref partial struct SimdJsonReader
         {
             ArrayPool<T>.Shared.Return(array, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<T>());
         }
+    }
+
+    // ------------------------------------------------------------------ raw values from a tape
+
+    private ReadOnlySpan<byte> ReadRawValueFromTape()
+    {
+        CheckGeneration();
+        if (_input.IsEmpty)
+        {
+            var written = new ArrayBufferWriter<byte>();
+            GetElement().WriteTo(written);
+            Skip();
+            return written.WrittenSpan;
+        }
+        int start = FindText(_current);
+        Skip(); // to the closing bracket of a container
+        return _input[start..EndOfText(FindText(_current), _word)];
+    }
+
+    /// <summary>
+    /// Where the token at <paramref name="index"/> on the tape starts in the text. The tape says it for numbers only, so the
+    /// tokens are followed in both, from the last one found: the raw values of a document go through its text once, all together.
+    /// </summary>
+    private int FindText(int index)
+    {
+        int at = _textAt;
+        int i = _textIndex;
+        while (true)
+        {
+            while (_input[at] is (byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t' or (byte)',' or (byte)':')
+            {
+                at++;
+            }
+            if (i >= index)
+            {
+                _textAt = at;
+                _textIndex = i;
+                return at;
+            }
+            ulong word = _tape[i];
+            at = EndOfText(at, word);
+            i += TokenTable[(byte)(word >> 56)] == (byte)SimdJsonTokenType.Number ? 2 : 1;
+        }
+    }
+
+    /// <summary>Where the token of <paramref name="word"/>, which starts at <paramref name="at"/>, ends in the text.</summary>
+    private readonly int EndOfText(int at, ulong word)
+    {
+        switch ((SimdJsonTokenType)TokenTable[(byte)(word >> 56)])
+        {
+            case SimdJsonTokenType.String:
+            case SimdJsonTokenType.PropertyName:
+                at++;
+                while (true)
+                {
+                    at += _input.Slice(at).IndexOfAny((byte)'"', (byte)'\\');
+                    if (_input[at] == (byte)'"')
+                    {
+                        return at + 1;
+                    }
+                    at += 2; // the backslash, and what it escapes
+                }
+            case SimdJsonTokenType.Number:
+            case SimdJsonTokenType.True:
+            case SimdJsonTokenType.False:
+            case SimdJsonTokenType.Null:
+                return at + ScalarLength(at);
+            default:
+                return at + 1;
+        }
+    }
+
+    /// <summary>The length of the number or of the literal at <paramref name="at"/>, which is valid.</summary>
+    private readonly int ScalarLength(int at)
+    {
+        ReadOnlySpan<byte> text = _input.Slice(at);
+        int length = 1;
+        while (length < text.Length && !CharTables.IsStructuralOrWhitespace(text[length]))
+        {
+            length++;
+        }
+        return length;
     }
 
     // ------------------------------------------------------------------ without a tape
