@@ -4,7 +4,7 @@ The programs and scripts behind the comparisons of [docs/simdjson/performance.md
 
 ## simdjson
 
-`simdjson/harness.cpp` measures simdjson's DOM parser exactly as the `walk` mode of `bench/Evariops.Formats.SimdJson.Benchmarks` measures SimdJson: the same warm-up and rounds, pinned to the same logical processor, the same checksum over every value.
+`simdjson/harness.cpp` measures simdjson's DOM parser exactly as the `walk` mode of `bench/Evariops.Formats.SimdJson.Benchmarks` measures SimdJson: the same warm-up and rounds, pinned to the same logical processor, the same checksum over every value. On macOS, which pins nothing, the scheduler chooses the core. On ARM64, the kernel is `arm64`, the default there.
 
 ```sh
 # simdjson.h and simdjson.cpp from simdjson's release v5.0.1 (singleheader/)

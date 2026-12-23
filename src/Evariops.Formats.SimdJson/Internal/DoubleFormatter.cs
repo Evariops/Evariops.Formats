@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Evariops.Formats.SimdJson.Internal;
@@ -481,6 +482,20 @@ internal static partial class DoubleFormatter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<byte> SixteenDigits(uint high, uint low)
     {
+        if (AdvSimd.IsSupported)
+        {
+            // Each step leaves a quotient and, above it, its remainder: (x << half) - q * ((d << half) - 1), one MLS. SQDMULH
+            // keeps the high half of the doubled product, so one more bit to shift, or half the constant (all below 2^15).
+            Vector64<uint> both = Vector64.Create(high, low);
+            Vector128<ulong> tenThousands4 = AdvSimd.MultiplyWideningLower(both, Vector64.Create(0xD1B71759u)) >>> 45; // x / 10^4
+            Vector128<uint> fours = tenThousands4.AsUInt32() | AdvSimd.MultiplySubtract(
+                (AdvSimd.ZeroExtendWideningLower(both) << 32).AsUInt32(), (tenThousands4 << 32).AsUInt32(), Vector128.Create(10_000u));
+            Vector128<uint> hundreds2 = (AdvSimd.MultiplyDoublingSaturateHigh(fours.AsInt16(), Vector128.Create((short)5243)) >>> 4).AsUInt32();
+            Vector128<uint> twos = AdvSimd.MultiplySubtract(fours << 16, hundreds2, Vector128.Create((100u << 16) - 1));
+            Vector128<ushort> tens1 = AdvSimd.MultiplyDoublingSaturateHigh(twos.AsInt16(), Vector128.Create((short)3277)).AsUInt16();
+            Vector128<ushort> ones = AdvSimd.MultiplySubtract(twos.AsUInt16() << 8, tens1, Vector128.Create((ushort)((10 << 8) - 1)));
+            return ones.AsByte() + Vector128.Create((byte)'0');
+        }
         if (!Sse2.IsSupported)
         {
             return Vector128.Create(EightDigits(high), EightDigits(low)).AsByte();

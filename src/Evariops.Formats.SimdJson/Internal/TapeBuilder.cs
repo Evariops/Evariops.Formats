@@ -306,6 +306,19 @@ internal static class TapeBuilder
         }
         else if ((uint)(c - '0') <= 9 || c == (byte)'-')
         {
+            if (NumberParser.HasRuns && (frame & ArrayBit) != 0)
+            {
+                // The numbers of an array, with the ones that follow, in one call.
+                int run = NumberParser.ParseRun<TOffsets>(buf, idx, pos - 1, tape, tp);
+                if (run < 0)
+                {
+                    return SimdJsonError.InvalidNumber;
+                }
+                tp += 2 * run;
+                pos += 2 * (run - 1);
+                frame += CountOne * (ulong)(run - 1);
+                goto Continue;
+            }
             // Inlined at this single site: number-heavy documents gain up to 25% over a call.
             SimdJsonError error = NumberParser.Parse(buf, at, out ulong typeWord, out ulong value);
             if (error != SimdJsonError.None)

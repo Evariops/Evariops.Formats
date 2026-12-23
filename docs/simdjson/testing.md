@@ -58,7 +58,7 @@ The tests of the ASP.NET Core package talk to a real Kestrel, over HTTP, in mini
 
 | Check | What it catches |
 |:--|:--|
-| The tests on Linux x64 and Linux ARM64, with .NET 10 and .NET 11 | a difference on one architecture or one runtime; on ARM64, a bug in the NEON paths, which only CI runs on hardware |
+| The tests on Linux x64 and Linux ARM64, with .NET 10 and .NET 11 | a difference on one architecture or one runtime; on ARM64, a bug in the NEON paths |
 | The tests with every kernel the runner supports; the summary of the run lists them, with a warning when AVX-512 is not among them | a kernel that disagrees with the others |
 | The library's tests again on x64, without AVX-512, then without AVX2, then without any SIMD | a bug in the paths that strings and numbers take on lesser processors: they follow the processor, whatever kernel a test asks for |
 | The tables of powers of five and ten, generated again | a table edited by hand, or a generator that no longer writes it |

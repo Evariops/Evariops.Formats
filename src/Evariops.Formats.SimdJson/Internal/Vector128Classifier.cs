@@ -30,6 +30,89 @@ internal struct Vector128Classifier : IBlockClassifier<Vector128Classifier>
         Vector128<byte> v2 = Vector128.Create(block.Slice(32));
         Vector128<byte> v3 = Vector128.Create(block.Slice(48));
 
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            ClassifyArm(v0, v1, v2, v3, out backslash, out quote, out whitespace, out op, out control);
+        }
+        else
+        {
+            ClassifySsse3(v0, v1, v2, v3, out backslash, out quote, out whitespace, out op, out control);
+        }
+
+        Vector128<byte> any = (v0 | v1) | (v2 | v3);
+        if ((any & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero)
+        {
+            _error |= _prevIncomplete;
+        }
+        else
+        {
+            CheckUtf8(v0, _prevBlock);
+            CheckUtf8(v1, v0);
+            CheckUtf8(v2, v1);
+            CheckUtf8(v3, v2);
+            _prevIncomplete = SubtractSaturate(v3, Vector128.Create(
+                (byte)0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0 - 1, 0xE0 - 1, 0xC0 - 1));
+            _prevBlock = v3;
+        }
+    }
+
+    /// <summary>
+    /// The masks with NEON, which has no <c>pmovmskb</c>: packing five comparisons one by one takes most of the time of a block.
+    /// Each byte is rather classified once into eight bits, one per class, and the 64 bytes of 8 bits are transposed into 8
+    /// masks of 64 bits, all together.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ClassifyArm(Vector128<byte> v0, Vector128<byte> v1, Vector128<byte> v2, Vector128<byte> v3,
+        out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
+    {
+        // Byte j of wi is byte 4j + i of the block: the bits of four neighbours meet in one byte below.
+        Vector128<byte> even0 = AdvSimd.Arm64.UnzipEven(v0, v1), odd0 = AdvSimd.Arm64.UnzipOdd(v0, v1);
+        Vector128<byte> even1 = AdvSimd.Arm64.UnzipEven(v2, v3), odd1 = AdvSimd.Arm64.UnzipOdd(v2, v3);
+        Vector128<byte> w0 = AdvSimd.Arm64.UnzipEven(even0, even1), w2 = AdvSimd.Arm64.UnzipOdd(even0, even1);
+        Vector128<byte> w1 = AdvSimd.Arm64.UnzipEven(odd0, odd1), w3 = AdvSimd.Arm64.UnzipOdd(odd0, odd1);
+
+        // table1[low nibble] & table2[high nibble]. Bit 0: comma; 1: brackets and braces; 2: space; 3: backslash; 4: colon;
+        // 5: below 0x20; 6: tab, line feed, carriage return; 7: quote.
+        Vector128<byte> t1 = Vector128.Create((byte)36, 32, 160, 32, 32, 32, 32, 32, 32, 96, 112, 34, 41, 98, 32, 32);
+        Vector128<byte> t2 = Vector128.Create((byte)96, 32, 133, 16, 0, 10, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0);
+        Vector128<byte> c0 = Classes(w0, t1, t2);
+        Vector128<byte> c1 = Classes(w1, t1, t2);
+        Vector128<byte> c2 = Classes(w2, t1, t2);
+        Vector128<byte> c3 = Classes(w3, t1, t2);
+
+        // The transposition: even and odd classes apart, with the bits of two bytes; then every other pair of these, with
+        // the bits of four; then nibbles.
+        Vector128<byte> ones = Vector128.Create((byte)0x55);
+        Vector128<byte> classes0246Low = Vector128.ConditionalSelect(ones, c0, c1 << 1);
+        Vector128<byte> classes1357Low = Vector128.ConditionalSelect(ones, c0 >>> 1, c1);
+        Vector128<byte> classes0246High = Vector128.ConditionalSelect(ones, c2, c3 << 1);
+        Vector128<byte> classes1357High = Vector128.ConditionalSelect(ones, c2 >>> 1, c3);
+        Vector128<byte> twos = Vector128.Create((byte)0x33);
+        Vector128<byte> classes04 = Vector128.ConditionalSelect(twos, classes0246Low, classes0246High << 2);
+        Vector128<byte> classes26 = Vector128.ConditionalSelect(twos, classes0246Low >>> 2, classes0246High);
+        Vector128<byte> classes15 = Vector128.ConditionalSelect(twos, classes1357Low, classes1357High << 2);
+        Vector128<byte> classes37 = Vector128.ConditionalSelect(twos, classes1357Low >>> 2, classes1357High);
+        Vector128<byte> evenBytes = AdvSimd.Arm64.UnzipEven(classes04, classes26), oddBytes = AdvSimd.Arm64.UnzipOdd(classes04, classes26);
+        Vector128<ulong> masks02 = AdvSimd.ShiftLeftAndInsert(evenBytes, oddBytes, 4).AsUInt64();
+        Vector128<ulong> masks46 = AdvSimd.ShiftRightAndInsert(oddBytes, evenBytes, 4).AsUInt64();
+        evenBytes = AdvSimd.Arm64.UnzipEven(classes15, classes37);
+        oddBytes = AdvSimd.Arm64.UnzipOdd(classes15, classes37);
+        Vector128<ulong> masks13 = AdvSimd.ShiftLeftAndInsert(evenBytes, oddBytes, 4).AsUInt64();
+        Vector128<ulong> masks57 = AdvSimd.ShiftRightAndInsert(oddBytes, evenBytes, 4).AsUInt64();
+
+        Vector128<ulong> commaColonAndWhitespace = masks02 | masks46;
+        op = commaColonAndWhitespace.ToScalar() | masks13.ToScalar();
+        whitespace = commaColonAndWhitespace.GetElement(1);
+        backslash = masks13.GetElement(1);
+        control = masks57.ToScalar();
+        quote = masks57.GetElement(1);
+    }
+
+    /// <summary>The masks with SSSE3: one <c>pmovmskb</c> for each class.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ClassifySsse3(Vector128<byte> v0, Vector128<byte> v1, Vector128<byte> v2, Vector128<byte> v3,
+        out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
+    {
         // table1[low nibble] & table2[high nibble]: bits 0-2 = operator, bits 3-4 = whitespace.
         Vector128<byte> t1 = Vector128.Create((byte)16, 0, 0, 0, 0, 0, 0, 0, 0, 8, 12, 1, 2, 9, 0, 0);
         Vector128<byte> t2 = Vector128.Create((byte)8, 0, 18, 4, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -56,22 +139,6 @@ internal struct Vector128Classifier : IBlockClassifier<Vector128Classifier>
         control = ToMask(
             Vector128.LessThan(v0, x20), Vector128.LessThan(v1, x20),
             Vector128.LessThan(v2, x20), Vector128.LessThan(v3, x20));
-
-        Vector128<byte> any = (v0 | v1) | (v2 | v3);
-        if ((any & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero)
-        {
-            _error |= _prevIncomplete;
-        }
-        else
-        {
-            CheckUtf8(v0, _prevBlock);
-            CheckUtf8(v1, v0);
-            CheckUtf8(v2, v1);
-            CheckUtf8(v3, v2);
-            _prevIncomplete = SubtractSaturate(v3, Vector128.Create(
-                (byte)0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0 - 1, 0xE0 - 1, 0xC0 - 1));
-            _prevBlock = v3;
-        }
     }
 
     public readonly bool HasUtf8Error() => (_error | _prevIncomplete) != Vector128<byte>.Zero;
@@ -119,17 +186,6 @@ internal struct Vector128Classifier : IBlockClassifier<Vector128Classifier>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong ToMask(Vector128<byte> m0, Vector128<byte> m1, Vector128<byte> m2, Vector128<byte> m3)
     {
-        if (AdvSimd.Arm64.IsSupported)
-        {
-            // Compare results are 0x00/0xFF: keep one distinct bit per byte, then add pairwise three times.
-            Vector128<byte> bit = Vector128.Create((byte)0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80);
-            Vector128<byte> sum0 = AdvSimd.Arm64.AddPairwise(m0 & bit, m1 & bit);
-            Vector128<byte> sum1 = AdvSimd.Arm64.AddPairwise(m2 & bit, m3 & bit);
-            sum0 = AdvSimd.Arm64.AddPairwise(sum0, sum1);
-            sum0 = AdvSimd.Arm64.AddPairwise(sum0, sum0);
-            return sum0.AsUInt64().ToScalar();
-        }
-
         return m0.ExtractMostSignificantBits()
             | ((ulong)m1.ExtractMostSignificantBits() << 16)
             | ((ulong)m2.ExtractMostSignificantBits() << 32)

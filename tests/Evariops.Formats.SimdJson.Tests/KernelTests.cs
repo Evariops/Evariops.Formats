@@ -31,7 +31,7 @@ public class KernelTests
         {
             string kernels = string.Join(", ", Kernels.Supported.Reverse());
             string strings = StringParser.UsesEscapeBlocks ? "AVX-512 strings" : "no AVX-512 strings";
-            string numbers = NumberBatch.IsSupported ? "AVX-512 numbers" : NumberBatchAvx2.IsSupported ? "AVX2 numbers" : "scalar numbers";
+            string numbers = NumberBatch.IsSupported ? "AVX-512 numbers" : NumberBatchAvx2.IsSupported ? "AVX2 numbers" : NumberParser.HasRuns ? "NEON numbers" : "scalar numbers";
             Append(summary, $"- {RuntimeInformation.FrameworkDescription}, {RuntimeInformation.OSArchitecture}: {kernels}; {strings}, {numbers}\n");
         }
     }

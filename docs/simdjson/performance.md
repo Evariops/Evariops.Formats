@@ -2,7 +2,7 @@
 
 The READMEs give a few headline figures. This page has all of them: what each benchmark measures, where SimdJson is ahead and where it is not, and how to run the benchmarks yourself.
 
-Two rules hold for every comparison on this page. Both sides do the same work on the same input, and their results are checked against each other: when the other side can do less, as simdjson's On-Demand API can, it is measured doing what SimdJson does. And every figure was measured on the machine below, for SimdJson as for the others: none comes from elsewhere.
+Two rules hold for every comparison on this page. Both sides do the same work on the same input, and their results are checked against each other: when the other side can do less, as simdjson's On-Demand API can, it is measured doing what SimdJson does. And every figure was measured on the machine below, for SimdJson as for the others: none comes from elsewhere. The figures for ARM64 have their own machine and [their own section](#on-an-apple-m4-pro).
 
 ## How the figures were measured
 
@@ -290,6 +290,69 @@ The five queries on the 100 files once loaded, the first run then the best of th
 - **Both keep the 99,999,968 valid documents.** ClickHouse's script loads the 9 files with invalid lines again with errors allowed; DataFusion's loader skips the 32 lines it cannot parse.
 - **1,000 files were not run**: at about 2.9 s per file, ClickHouse's load alone would take some 48 minutes.
 
+## On an Apple M4 Pro
+
+The same programs and the same rules, on ARM64. .NET has 128-bit NEON on this processor and nothing wider: no SVE, and so none of the 256-bit and 512-bit code that the figures above come from. Numbers are converted [one at a time](architecture.md#numbers).
+
+| | |
+|:--|:--|
+| Processor | Apple M4 Pro: 10 performance cores, 4 efficiency cores |
+| Memory | 48 GB |
+| System | macOS 27.3, in high power mode |
+| .NET | 10.0.16 on one core, 11.0.1 on several |
+| C++ | Apple clang 21.0.0, `-O3`, simdjson's `arm64` kernel |
+
+macOS does not pin a thread to a core, so on one core the scheduler chooses which. The other comparisons of this page (reading every value against System.Text.Json, Kestrel, JSONBench, the compressed inputs) were not run on this machine.
+
+**Against simdjson**, parsing alone, in GB/s, the median of 3 processes per file and side:
+
+| File | simdjson 5.0.1 | SimdJson | Difference |
+|:--|--:|--:|--:|
+| numbers | 2.04 | **2.71** | +33 % |
+| mesh | 1.69 | **2.20** | +30 % |
+| marine_ik | 1.80 | **2.02** | +12 % |
+| twitterescaped | 3.50 | **3.53** | +1 % |
+| citm_catalog | **5.63** | 5.52 | −2 % |
+| canada | **1.83** | 1.70 | −7 % |
+| gsoc-2018 | **6.36** | 5.88 | −8 % |
+| github_events | **5.60** | 5.02 | −10 % |
+| twitter | **5.04** | 4.34 | −14 % |
+| update-center | **4.92** | 4.14 | −16 % |
+
+Reading the values after parsing, both sides with the same checksum:
+
+| | Number files | Text files |
+|:--|--:|--:|
+| Parse only | −7 to +33 % | +1 to −16 % |
+| Parse, then visit every value with elements (simdjson: its DOM elements) | −14 to +22 % | +2 to −18 % |
+| Parse, then visit every value with `SimdJsonReader` | −8 to +45 % | +1 to −20 % |
+
+**Typed reads and writes**, against System.Text.Json's source generator, the best of three runs:
+
+| | System.Text.Json | SimdJson | Speedup |
+|:--|--:|--:|--:|
+| Read twitter | 0.780 ms | 0.248 ms | 3.1× |
+| Read citm_catalog | 3.258 ms | 0.559 ms | 5.8× |
+| Read canada | 9.94 ms | 2.25 ms | 4.4× |
+| Read 30,000 points | 7.95 ms | 1.60 ms | 5.0× |
+| Write twitter | 0.142 ms | 0.073 ms | 1.9× |
+| Write citm_catalog | 0.235 ms | 0.125 ms | 1.9× |
+| Write canada | 7.61 ms | 1.59 ms | 4.8× |
+| Write 30,000 points | 6.44 ms | 1.31 ms | 4.9× |
+
+**On several cores**, the 5 million records of [D. Lemire's demo](#d-lemires-compressed-ndjson), uncompressed, warm, the median of 3 processes:
+
+| Threads | MB/s | Against one thread |
+|--:|--:|--:|
+| 1 | 1,144 | |
+| 2 | 2,242 | 2.0× |
+| 4 | 4,335 | 3.8× |
+| 8 | 7,851 | 6.9× |
+| 10 | 9,196 | 8.0× |
+| 14 | 10,487 | 9.2× |
+
+Past 10 threads, the efficiency cores take part: the four of them add 14 %.
+
 ## Running the benchmarks
 
 The benchmarks read data that is not in the repository, and download or write it the first time they need it: [testing.md](testing.md#the-data) says where it comes from.
@@ -309,7 +372,7 @@ $B --filter "*ParseAndReadBenchmarks*"                                   # Bench
 $B --filter "*DeserializeBenchmarks*" "*SerializeBenchmarks*"
 ```
 
-The quick modes take a list of files (`$B walk twitter canada`). Measure one file per process, as above. They pin themselves to logical processor 4, or the one `SIMDJSON_BENCH_CORE` names: pick one whose SMT sibling is idle. They also raise their priority where the system allows it, which on Linux takes privileges; without them, they say so and go on.
+The quick modes take a list of files (`$B walk twitter canada`). Measure one file per process, as above. They pin themselves to logical processor 4, or the one `SIMDJSON_BENCH_CORE` names: pick one whose SMT sibling is idle. On macOS, which has no such pinning, they say so and go on. They also raise their priority where the system allows it, which on Linux takes privileges; without them, they say so and go on.
 
 Behind Kestrel, which needs [wrk](https://github.com/wg/wrk) and `taskset`:
 

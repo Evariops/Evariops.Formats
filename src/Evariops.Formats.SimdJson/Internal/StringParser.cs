@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Evariops.Formats.SimdJson.Internal;
@@ -23,7 +24,7 @@ namespace Evariops.Formats.SimdJson.Internal;
 /// </para>
 /// <para>
 /// Runs of <c>\uXXXX</c> escapes of three UTF-8 bytes (escaped CJK text) are decoded four at a time with SSSE3
-/// shuffles and multiply-adds: twitterescaped parses 43% faster than with one escape at a time.
+/// shuffles and multiply-adds, or their NEON equivalents: twitterescaped parses 43% faster than with one escape at a time.
 /// </para>
 /// <para>
 /// With AVX-512 VBMI and VBMI2, the short escapes (<c>\n</c>, <c>\"</c>...) of a 64-byte block are decoded together
@@ -94,11 +95,11 @@ internal static class StringParser
         {
             Vector128<byte> v = Vector128.Create(buf.Slice(src, 16));
             v.CopyTo(dst, d);
-            uint quote = Vector128.Equals(v, Vector128.Create((byte)'"')).ExtractMostSignificantBits();
-            uint backslash = Vector128.Equals(v, Vector128.Create((byte)'\\')).ExtractMostSignificantBits();
+            ulong quote = ByteMask.Of(Vector128.Equals(v, Vector128.Create((byte)'"')));
+            ulong backslash = ByteMask.Of(Vector128.Equals(v, Vector128.Create((byte)'\\')));
             if (((backslash - 1) & quote) != 0)
             {
-                return d + BitOperations.TrailingZeroCount(quote);
+                return d + ByteMask.First(quote);
             }
             if (backslash != 0)
             {
@@ -503,17 +504,17 @@ internal static class StringParser
         {
             Vector128<byte> v = Vector128.Create(buf.Slice(src, 16));
             v.CopyTo(dst.Slice(d, 16));
-            uint bsBits = Vector128.Equals(v, Vector128.Create((byte)'\\')).ExtractMostSignificantBits();
-            uint quoteBits = Vector128.Equals(v, Vector128.Create((byte)'"')).ExtractMostSignificantBits();
+            ulong bsBits = ByteMask.Of(Vector128.Equals(v, Vector128.Create((byte)'\\')));
+            ulong quoteBits = ByteMask.Of(Vector128.Equals(v, Vector128.Create((byte)'"')));
 
             if (((bsBits - 1) & quoteBits) != 0)
             {
-                return d + BitOperations.TrailingZeroCount(quoteBits);
+                return d + ByteMask.First(quoteBits);
             }
 
             if (((quoteBits - 1) & bsBits) != 0)
             {
-                int bsDist = BitOperations.TrailingZeroCount(bsBits);
+                int bsDist = ByteMask.First(bsBits);
                 src += bsDist;
                 d += bsDist;
                 do
@@ -587,8 +588,8 @@ internal static class StringParser
 
         // The 16 hex digits, in order.
         Vector128<byte> hex =
-            Ssse3.Shuffle(a, Vector128.Create(2, 3, 4, 5, 8, 9, 10, 11, 14, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80))
-            | Ssse3.Shuffle(b, Vector128.Create(0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 8, 9, 12, 13, 14, 15));
+            Shuffle(a, Vector128.Create(2, 3, 4, 5, 8, 9, 10, 11, 14, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80))
+            | Shuffle(b, Vector128.Create(0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 8, 9, 12, 13, 14, 15));
         Vector128<byte> digit = hex - Vector128.Create((byte)'0');
         Vector128<byte> letter = (hex | Vector128.Create((byte)0x20)) - Vector128.Create((byte)'a');
         Vector128<byte> isDigit = Vector128.LessThan(digit, Vector128.Create((byte)10));
@@ -597,8 +598,19 @@ internal static class StringParser
         Vector128<byte> nibbles = Vector128.ConditionalSelect(isDigit, digit, letter + Vector128.Create((byte)10));
 
         // Nibble pairs to bytes, byte pairs to code points.
-        Vector128<short> bytes = Ssse3.MultiplyAddAdjacent(nibbles, Vector128.Create((sbyte)16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1));
-        Vector128<int> codePoints = Sse2.MultiplyAddAdjacent(bytes, Vector128.Create((short)256, 1, 256, 1, 256, 1, 256, 1));
+        Vector128<int> codePoints;
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            // SLI puts the first nibble of each pair above the second one; REV16 puts the first byte of each pair above the
+            // second one.
+            Vector128<byte> pairs = AdvSimd.ShiftLeftAndInsert(AdvSimd.Arm64.UnzipOdd(nibbles, nibbles), AdvSimd.Arm64.UnzipEven(nibbles, nibbles), 4);
+            codePoints = AdvSimd.ZeroExtendWideningLower(AdvSimd.ReverseElement8(pairs.AsUInt16()).GetLower()).AsInt32();
+        }
+        else
+        {
+            Vector128<short> bytes = Ssse3.MultiplyAddAdjacent(nibbles, Vector128.Create((sbyte)16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1));
+            codePoints = Sse2.MultiplyAddAdjacent(bytes, Vector128.Create((short)256, 1, 256, 1, 256, 1, 256, 1));
+        }
 
         // Three UTF-8 bytes: not below U+0800 (top five bits zero) and not a surrogate (top five bits 11011).
         Vector128<int> top = codePoints & Vector128.Create(0xF800);
@@ -613,9 +625,14 @@ internal static class StringParser
             | (Vector128.ShiftLeft(codePoints, 2) & Vector128.Create(0x3F00))
             | (Vector128.ShiftLeft(codePoints, 16) & Vector128.Create(0x3F0000))
             | Vector128.Create(0x8080E0);
-        Ssse3.Shuffle(utf8.AsByte(), Vector128.Create(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0x80, 0x80, 0x80, 0x80)).CopyTo(output);
+        Shuffle(utf8.AsByte(), Vector128.Create(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0x80, 0x80, 0x80, 0x80)).CopyTo(output);
         return true;
     }
+
+    /// <summary>table[index], and zero where the high bit of the index is set (<c>pshufb</c>, <c>TBL</c>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> Shuffle(Vector128<byte> table, Vector128<byte> index)
+        => AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.VectorTableLookup(table, index) : Ssse3.Shuffle(table, index);
 
     /// <summary>
     /// Decodes the escape sequence at <c>buf[src]</c> (the backslash).
@@ -636,7 +653,7 @@ internal static class StringParser
             dst[d] = value;
             return (2L << 32) | 1;
         }
-        if (Ssse3.IsSupported && buf.Length - src >= 24 && TryUnescapeFour(buf.Slice(src, 24), dst.Slice(d, 16)))
+        if ((Ssse3.IsSupported || AdvSimd.Arm64.IsSupported) && buf.Length - src >= 24 && TryUnescapeFour(buf.Slice(src, 24), dst.Slice(d, 16)))
         {
             return (24L << 32) | 12;
         }

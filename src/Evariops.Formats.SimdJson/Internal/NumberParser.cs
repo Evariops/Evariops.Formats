@@ -93,9 +93,13 @@ internal static partial class NumberParser
         int length = end - src;
         // One range test, in the form of the slice's own: the reads below are in the slice, of constant length, and
         // test nothing more.
-        if (!Sse41.IsSupported || (uint)(length - 1) >= 16 || (ulong)(uint)src + 16 > (ulong)(uint)buf.Length)
+        if (!HasDigitVectors || (uint)(length - 1) >= 16 || (ulong)(uint)src + 16 > (ulong)(uint)buf.Length)
         {
             return false;
+        }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            return TryParseShortArm(buf.Slice(src, 16), length, out typeWord, out value);
         }
 
         ReadOnlySpan<byte> bytes = buf.Slice(src, 16);
@@ -135,6 +139,125 @@ internal static partial class NumberParser
         return true;
     }
 
+    /// <summary>
+    /// <see cref="TryParseShort"/> with NEON: the same steps, on masks of four bits per byte (<see cref="ByteMask"/>).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParseShortArm(ReadOnlySpan<byte> bytes, int length, out ulong typeWord, out ulong value)
+    {
+        typeWord = value = 0;
+        Vector128<byte> digits = Vector128.Create(bytes) - Vector128.Create((byte)'0');
+        Vector128<byte> isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10));
+        int sign = bytes[0] == (byte)'-' ? 1 : 0;
+        ulong other = ~(ByteMask.Of(isDigit) | (0xFUL & (0 - (ulong)sign))) & ByteMask.FirstBytes(length);
+        Vector128<byte> kept = digits & isDigit; // the minus reads as a leading zero
+        if (other == 0)
+        {
+            if (length == sign || (bytes[sign & 1] == (byte)'0' && length - sign > 1))
+            {
+                return false;
+            }
+            ulong magnitude = EightDigitPairs(AdvSimd.Arm64.VectorTableLookup(kept, RightAlign(length)));
+            ulong negate = 0 - (ulong)sign;
+            typeWord = TapeType.Make(TapeType.Int64, 0);
+            value = (magnitude ^ negate) - negate;
+            return true;
+        }
+
+        int integerEnd = ByteMask.First(other);
+        if (integerEnd == sign || (bytes[sign & 1] == (byte)'0' && integerEnd - sign > 1)
+            || (other >> (integerEnd * ByteMask.PerByte)) != 0xF || bytes[integerEnd & 15] != (byte)'.' || integerEnd == length - 1)
+        {
+            return false;
+        }
+        // One lookup lines the digits up on the right and drops the period: the lanes that would read the period or a byte
+        // before it read the byte before that one (the comparison is -1 there).
+        Vector128<byte> index = RightAlign(length);
+        Vector128<byte> beforePeriod = Vector128.LessThanOrEqual(index.AsSByte(), Vector128.Create((sbyte)integerEnd)).AsByte();
+        ulong mantissa = EightDigitPairs(AdvSimd.Arm64.VectorTableLookup(kept, index + beforePeriod));
+        double d = mantissa / PowerOfTen[length - 1 - integerEnd];
+        typeWord = TapeType.Make(TapeType.Double, 0);
+        value = BitConverter.DoubleToUInt64Bits(d) | ((ulong)sign << 63);
+        return true;
+    }
+
+    /// <summary>
+    /// <see cref="TryParseShort"/> for 17 to 21 bytes: an integer of 17 or 18 digits, or a decimal of 19 digits at most whose period
+    /// is in the first 16 bytes, as coordinates are. ARM64 only; false elsewhere.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Parse"/> reads such a number in two runs of digits, and the second waits for the length of the first. Here two
+    /// registers hold the number whole, which <c>TBL</c> reads as one table: the digits line up in one step, period dropped.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryParseLong(ReadOnlySpan<byte> buf, int src, int end, out ulong typeWord, out ulong value)
+    {
+        typeWord = value = 0;
+        int length = end - src;
+        if (!AdvSimd.Arm64.IsSupported || (uint)(length - 17) > 4 || (ulong)(uint)src + 32 > (ulong)(uint)buf.Length)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> bytes = buf.Slice(src, 32);
+        Vector128<byte> first = Vector128.Create(bytes) - Vector128.Create((byte)'0');
+        Vector128<byte> second = Vector128.Create(bytes.Slice(16)) - Vector128.Create((byte)'0');
+        int sign = bytes[0] == (byte)'-' ? 1 : 0;
+        // The bytes that are not digits, the minus aside: none in the second register, the period alone in the first one.
+        Vector128<byte> isDigit = Vector128.LessThan(first, Vector128.Create((byte)10));
+        ulong other = ~(ByteMask.Of(isDigit) | (0xFUL & (0 - (ulong)sign)));
+        ulong otherSecond = ~ByteMask.Of(Vector128.LessThan(second, Vector128.Create((byte)10))) & ByteMask.FirstBytes(length - 16);
+        int integerEnd = ByteMask.First(other); // 16 without a period
+        if (otherSecond != 0 || integerEnd == sign || (bytes[sign & 1] == (byte)'0' && integerEnd - sign > 1))
+        {
+            return false;
+        }
+        first &= isDigit; // the minus reads as a leading zero
+
+        // The last 16 digits, and the four before them, of which one is always a zero.
+        Vector128<byte> low = Vector128<byte>.Indices + Vector128.Create((byte)(length - 16));
+        Vector128<byte> high = low - Vector128.Create((byte)4);
+        if (other == 0)
+        {
+            if (length - sign > 18)
+            {
+                return false; // may not fit in 64 bits
+            }
+            ulong magnitude = TwentyDigits(first, second, high, low);
+            ulong negate = 0 - (ulong)sign;
+            typeWord = TapeType.Make(TapeType.Int64, 0);
+            value = (magnitude ^ negate) - negate;
+            return true;
+        }
+        if (length - sign > 20 || (other >> (integerEnd * ByteMask.PerByte)) != 0xF || bytes[integerEnd & 15] != (byte)'.')
+        {
+            return false;
+        }
+
+        // As in TryParseShortArm: the lanes that would read the period or a byte before it read the byte before that one.
+        Vector128<sbyte> period = Vector128.Create((sbyte)integerEnd);
+        low += Vector128.LessThanOrEqual(low.AsSByte(), period).AsByte();
+        high += Vector128.LessThanOrEqual(high.AsSByte(), period).AsByte();
+        typeWord = TapeType.Make(TapeType.Double, 0);
+        value = EiselLemire(integerEnd + 1 - length, TwentyDigits(first, second, high, low), (ulong)sign << 63);
+        return value != NeedsFallback;
+    }
+
+    /// <summary>
+    /// The value of the digits of two registers that the first four lanes of <paramref name="high"/>, then <paramref name="low"/>,
+    /// pick: 19 at most, the first one is not counted.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong TwentyDigits(Vector128<byte> first, Vector128<byte> second, Vector128<byte> high, Vector128<byte> low)
+    {
+        Vector128<byte> top = AdvSimd.Arm64.VectorTableLookup((first, second), high);
+        ushort above = AdvSimd.Arm64.AddAcross(AdvSimd.MultiplyWideningLower(top.GetLower(), Vector64.Create((byte)0, 100, 10, 1, 0, 0, 0, 0))).ToScalar();
+        return above * 10_000_000_000_000_000UL + EightDigitPairs(AdvSimd.Arm64.VectorTableLookup((first, second), low));
+    }
+
+    /// <summary>Whether the CPU has the instructions of <see cref="EightDigitPairs"/> and of what lines the digits up for it.</summary>
+    private static bool HasDigitVectors => Sse41.IsSupported || AdvSimd.Arm64.IsSupported;
+
     /// <summary>The low <paramref name="count"/> bits of <paramref name="bits"/> (<paramref name="count"/> from 1 to 16).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint LowBits(uint bits, int count)
@@ -147,6 +270,12 @@ internal static partial class NumberParser
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<byte> RightAlign(int count) => Vector128<byte>.Indices + Vector128.Create((byte)(240 + count));
+
+    /// <summary>
+    /// Whether <see cref="TapeBuilder.Build{TOffsets}"/> leaves the numbers of arrays to <see cref="ParseRun{TOffsets}"/>: on
+    /// ARM64, which has no batches for documents full of numbers.
+    /// </summary>
+    internal static bool HasRuns => AdvSimd.Arm64.IsSupported;
 
     /// <summary>
     /// Parses the numbers of an array from structural <paramref name="pos"/> (a number) on, as long as a comma and
@@ -167,6 +296,7 @@ internal static partial class NumberParser
             int at = (int)idx[pos];
             int end = (int)idx[pos + 1];
             if (!TryParseShort(buf, at, end, out ulong typeWord, out ulong value)
+                && !TryParseLong(buf, at, end, out typeWord, out value)
                 && Parse(buf, at, out typeWord, out value) != SimdJsonError.None)
             {
                 return -1;
@@ -415,15 +545,20 @@ internal static partial class NumberParser
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int ParseDigitRun(ReadOnlySpan<byte> buf, int p, ref ulong value)
     {
-        if (Sse41.IsSupported && buf.Length - p >= 16)
+        if (HasDigitVectors && buf.Length - p >= 16)
         {
             // Branch-free: up to 16 digits with one vector sequence. The digit count varies from number to
             // number, so a per-digit loop mispredicts its exit; this keeps consecutive numbers overlapping.
             Vector128<byte> digits = Vector128.Create(buf.Slice(p, 16)) - Vector128.Create((byte)'0');
-            uint isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10)).ExtractMostSignificantBits();
-            int n = BitOperations.TrailingZeroCount(~isDigit); // 0..16
+            Vector128<byte> isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10));
+            int n = AdvSimd.IsSupported
+                ? ByteMask.First(~ByteMask.Of(isDigit))
+                : BitOperations.TrailingZeroCount(~isDigit.ExtractMostSignificantBits()); // 0..16
 
-            ulong run = EightDigitPairs(Ssse3.Shuffle(digits, Vector128.Create(ShuffleWindow.Slice(n, 16))));
+            Vector128<byte> aligned = AdvSimd.Arm64.IsSupported
+                ? AdvSimd.Arm64.VectorTableLookup(digits, RightAlign(n))
+                : Ssse3.Shuffle(digits, Vector128.Create(ShuffleWindow.Slice(n, 16)));
+            ulong run = EightDigitPairs(aligned);
 
             value = value * PowerOfTenU64[n] + run;
             p += n;
@@ -500,6 +635,14 @@ internal static partial class NumberParser
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong EightDigitPairs(Vector128<byte> aligned)
     {
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            // Each step weighs the left one of two neighbours, then adds them into a lane twice as wide.
+            Vector128<ushort> twos = AdvSimd.AddPairwiseWidening(aligned * Vector128.Create((byte)10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1));
+            Vector128<uint> fours = AdvSimd.AddPairwiseWidening(twos * Vector128.Create((ushort)100, 1, 100, 1, 100, 1, 100, 1));
+            Vector128<ulong> halves = AdvSimd.AddPairwiseWidening(fours * Vector128.Create(10000u, 1, 10000, 1));
+            return halves.ToScalar() * 100000000 + halves.GetElement(1);
+        }
         Vector128<short> pairs = Ssse3.MultiplyAddAdjacent(aligned, Vector128.Create((sbyte)10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1));
         Vector128<int> quads = Sse2.MultiplyAddAdjacent(pairs, Vector128.Create((short)100, 1, 100, 1, 100, 1, 100, 1));
         Vector128<ushort> packed = Sse41.PackUnsignedSaturate(quads, quads);
@@ -535,7 +678,16 @@ internal static partial class NumberParser
             d = power < 0 ? d / PowerOfTen[(int)-power] : d * PowerOfTen[(int)power];
             return BitConverter.DoubleToUInt64Bits(d) | sign;
         }
+        return EiselLemire(power, i, sign);
+    }
 
+    /// <summary>
+    /// <see cref="ComputeFloat64Bits"/> without its fast path: right for any <paramref name="i"/>, and one branch less.
+    /// <paramref name="sign"/> is the sign bit of the result, in its place.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong EiselLemire(long power, ulong i, ulong sign)
+    {
         if (i == 0)
         {
             return sign;
