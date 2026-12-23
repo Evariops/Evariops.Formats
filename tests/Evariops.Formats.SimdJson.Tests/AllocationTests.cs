@@ -123,16 +123,19 @@ public class AllocationTests
         return System.Text.Encoding.UTF8.GetBytes(text.ToString());
     }
 
-    [Fact]
-    public void RetainedBytes_counts_every_buffer_and_grows_with_the_largest_document()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RetainedBytes_counts_every_buffer_and_grows_with_the_largest_document(bool stringsInPlace)
     {
-        var parser = new SimdJsonParser();
+        var parser = new SimdJsonParser { StringsInPlace = stringsInPlace };
         Assert.Equal(0, parser.RetainedBytes);
 
         byte[] small = Records(4_000);
         parser.Parse(small);
         long afterSmall = parser.RetainedBytes;
-        Assert.Equal(parser.Structurals.Length * 4L + parser.Document.Tape.Length * 8L + parser.Document.Strings.Length, afterSmall);
+        long backslashes = stringsInPlace ? (small.Length + 63) / 64 * 8L : 0; // one bit per byte
+        Assert.Equal(parser.Structurals.Length * 4L + parser.Document.Tape.Length * 8L + parser.Document.Strings.Length + backslashes, afterSmall);
         Assert.Empty(parser.Chars);   // only streams need the structural characters
 
         byte[] large = Records(400_000);
@@ -144,19 +147,23 @@ public class AllocationTests
         parser.Parse(small);
         Assert.Equal(afterLarge, parser.RetainedBytes);
 
-        // A stream adds the structural characters, one byte per input byte, sized like the structural index.
+        // A stream adds the structural characters, one byte per input byte, sized like the structural index, unless its
+        // strings stay in place.
         foreach (SimdJsonElement _ in parser.ParseMany(Records(4_000, lines: true)))
         {
         }
-        Assert.Equal(parser.Structurals.Length, parser.Chars.Length);
+        Assert.Equal(stringsInPlace, parser.IsInPlace);
+        Assert.Equal(stringsInPlace ? 0 : parser.Structurals.Length, parser.Chars.Length);
         Assert.Equal(afterLarge + parser.Chars.Length, parser.RetainedBytes);
     }
 
-    [Fact]
-    public void A_stream_allocates_its_characters_once_and_then_nothing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_stream_allocates_its_characters_once_and_then_nothing(bool stringsInPlace)
     {
         byte[] lines = Records(64_000, lines: true);
-        var parser = new SimdJsonParser();
+        var parser = new SimdJsonParser { StringsInPlace = stringsInPlace };
         parser.EnsureCapacity(lines.Length);
         Assert.Empty(parser.Chars);
 
@@ -164,11 +171,12 @@ public class AllocationTests
         {
             Walk(document);
         }
-        Assert.Equal(parser.Structurals.Length, parser.Chars.Length);
+        Assert.Equal(stringsInPlace, parser.IsInPlace);
+        Assert.Equal(stringsInPlace ? 0 : parser.Structurals.Length, parser.Chars.Length);
 
         // Once the characters exist, EnsureCapacity sizes them with the rest.
         parser.EnsureCapacity(2 * lines.Length);
-        Assert.Equal(parser.Structurals.Length, parser.Chars.Length);
+        Assert.Equal(stringsInPlace ? 0 : parser.Structurals.Length, parser.Chars.Length);
 
         long allocated = long.MaxValue;
         for (int round = 0; round < 3; round++)
@@ -186,7 +194,7 @@ public class AllocationTests
     [Fact]
     public void A_stream_after_a_larger_parse_gets_characters_for_every_structural()
     {
-        var parser = new SimdJsonParser();
+        var parser = new SimdJsonParser { StringsInPlace = false };
         foreach (SimdJsonElement _ in parser.ParseMany(Records(1_000, lines: true)))
         {
         }

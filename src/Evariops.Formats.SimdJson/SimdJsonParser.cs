@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson;
@@ -53,8 +55,10 @@ public sealed partial class SimdJsonParser
     private readonly SimdJsonDocument _document;
 
     private uint[] _structurals = [];
-    private byte[] _chars = []; // the structural characters, for streams only (allocated by the first ParseMany): _chars[k] is the input byte at _structurals[k]
+    private byte[] _chars = []; // the structural characters, for streams only (allocated by the first one that needs them): _chars[k] is the input byte at _structurals[k]
     private byte[] _scratch = [];
+    private readonly InPlaceState _inPlace = new(); // for the documents whose strings stay where stage 1 copies them
+    private bool _copied;      // whether the current input is one of them
     private int _capacity;
     private bool _mayEscape;   // whether the current input may have a backslash
     private int _inputVersion; // changes with every input given to the parser: a stream checks that the structurals are still its own
@@ -105,6 +109,12 @@ public sealed partial class SimdJsonParser
     /// <summary>The fastest kernel supported by the current CPU.</summary>
     internal static SimdJsonImplementation BestImplementation => s_best;
 
+    /// <summary>
+    /// Whether plain parses may leave strings where stage 1 copies them (<see cref="TapeBuilder.BuildInPlace"/>): on ARM64, where
+    /// it was measured. Tests and benchmarks set it elsewhere.
+    /// </summary>
+    internal bool StringsInPlace { get; set; } = AdvSimd.Arm64.IsSupported;
+
     /// <summary>The kernel used by this parser.</summary>
     internal SimdJsonImplementation Implementation => _implementation;
 
@@ -136,9 +146,10 @@ public sealed partial class SimdJsonParser
     /// <remarks>
     /// <para>
     /// The buffers grow to fit the largest document parsed, and are then reused: about 10 bytes per byte of that document
-    /// for JSON of short objects, 13 at most, and one more once <see cref="ParseMany"/> has run. They grow by half at least,
-    /// so that documents each a little larger than the last do not allocate every time: up to half more than those figures
-    /// after such a sequence. <see cref="EnsureCapacity"/> sizes them exactly, for the worst case.
+    /// for JSON of short objects, 13 at most (and an eighth on ARM64), and one more once <see cref="ParseMany"/> has needed
+    /// it. They grow by half at least, so that documents each a little larger than the last do not allocate every time: up
+    /// to half more than those figures after such a sequence. <see cref="EnsureCapacity"/> sizes them exactly, for the
+    /// worst case.
     /// </para>
     /// <para>
     /// A caller that keeps parsers, in a pool for instance, compares this number with its own cap and drops a
@@ -146,7 +157,7 @@ public sealed partial class SimdJsonParser
     /// 64 MiB of parsers for documents above 16 KB.
     /// </para>
     /// </remarks>
-    public long RetainedBytes => (_numbers?.Bytes ?? 0) + _structurals.Length * 4L + _chars.Length + _scratch.Length + _document.Tape.Length * 8L + _document.Strings.Length;
+    public long RetainedBytes => (_numbers?.Bytes ?? 0) + _structurals.Length * 4L + _chars.Length + _scratch.Length + _inPlace.Escapes.Length * 8L + _document.Tape.Length * 8L + _document.Strings.Length;
 
     /// <summary>The tape and string buffers of the last parse (tests).</summary>
     internal SimdJsonDocument Document => _document;
@@ -170,8 +181,8 @@ public sealed partial class SimdJsonParser
     /// <see cref="InvalidOperationException"/>, as after another parse; when the buffers are large enough, nothing changes.
     /// </para>
     /// <para>
-    /// <see cref="ParseMany"/> needs one more byte per input byte, which its first call allocates; after it, this method
-    /// sizes that buffer too.
+    /// <see cref="ParseMany"/> may need one more byte per input byte, which the first call that does allocates; after it,
+    /// this method sizes that buffer too.
     /// </para>
     /// </remarks>
     /// <param name="maxLength">Largest document to parse without allocating, in bytes.</param>
@@ -230,7 +241,7 @@ public sealed partial class SimdJsonParser
         where TOffsets : struct, INumberOffsets
     {
         utf8Json = SkipByteOrderMark(utf8Json);
-        SimdJsonError error = FindStructurals(utf8Json, out int n);
+        SimdJsonError error = FindStructurals(utf8Json, copy: !TOffsets.Keep && StringsInPlace, out int n);
         if (error == SimdJsonError.None)
         {
             error = BuildTape<TOffsets>(utf8Json, n);
@@ -239,11 +250,15 @@ public sealed partial class SimdJsonParser
         return error;
     }
 
-    /// <summary>Stage 1 of a document without its byte order mark: its <paramref name="n"/> structurals, one at least on success.</summary>
+    /// <summary>
+    /// Stage 1 of a document without its byte order mark: its <paramref name="n"/> structurals, one at least on success. With
+    /// <paramref name="copy"/>, the document is copied to the string buffer when it is worth it (<see cref="HasText"/>).
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private SimdJsonError FindStructurals(ReadOnlySpan<byte> utf8Json, out int n)
+    private SimdJsonError FindStructurals(ReadOnlySpan<byte> utf8Json, bool copy, out int n)
     {
         n = 0;
+        _copied = false;
         _document.Invalidate();
         _inputVersion++;
 
@@ -260,6 +275,10 @@ public sealed partial class SimdJsonParser
         {
             Grow(len, exact: false);
         }
+        if (copy && len < TapeType.LongString && HasText(utf8Json))
+        {
+            return FindStructuralsWithCopy(utf8Json, out n);
+        }
 
         BlockCounts counts;
         SimdJsonError error = _implementation switch
@@ -271,6 +290,94 @@ public sealed partial class SimdJsonParser
         };
         _mayEscape = counts.Escapes != 0;
         return error;
+    }
+
+    /// <summary><see cref="FindStructurals"/>, and what <see cref="BuildInPlace"/> needs.</summary>
+    private SimdJsonError FindStructuralsWithCopy(ReadOnlySpan<byte> utf8Json, out int n)
+    {
+        int blocks = (utf8Json.Length + 63) >> 6;
+        if (_inPlace.Escapes.Length < blocks)
+        {
+            AllocateEscapes(); // StringsInPlace was set after the buffers had grown
+        }
+        byte[] strings = _inPlace.Strings;
+        ulong[] escapes = _inPlace.Escapes;
+        SimdJsonError error = _implementation switch
+        {
+            SimdJsonImplementation.Avx512 => Stage1.RunWithCopy<Avx512Classifier>(utf8Json, _structurals, strings, escapes, out n, out _),
+            SimdJsonImplementation.Avx2 => Stage1.RunWithCopy<Avx2Classifier>(utf8Json, _structurals, strings, escapes, out n, out _),
+            SimdJsonImplementation.Vector128 => Stage1.RunWithCopy<Vector128Classifier>(utf8Json, _structurals, strings, escapes, out n, out _),
+            _ => Stage1.RunWithCopy<ScalarClassifier>(utf8Json, _structurals, strings, escapes, out n, out _),
+        };
+        _copied = true;
+        _inPlace.Reset(blocks);
+        return error;
+    }
+
+    /// <summary>Stage 2 of a document that <see cref="FindStructuralsWithCopy"/> has copied: an array or an object.</summary>
+    private SimdJsonError BuildInPlace(ReadOnlySpan<byte> utf8Json, int n)
+    {
+        uint[] idx = _structurals;
+        ulong[] tape = _document.Tape;
+        if (utf8Json[(int)idx[n - 1]] != utf8Json[(int)idx[0]] + 2) // '}' is '{' + 2, ']' is '[' + 2
+        {
+            return SimdJsonError.IncompleteArrayOrObject;
+        }
+        _inPlace.Start = 0;
+        _inPlace.Bound = n;
+        _inPlace.BatchWords = 0;
+        _inPlace.MaxDepth = MaxDepth;
+        int end = TapeBuilder.BuildInPlace(utf8Json, idx, tape, _inPlace);
+        if (end != n)
+        {
+            return end < 0 ? (SimdJsonError)(-end) : SimdJsonError.TrailingContent;
+        }
+        tape[_inPlace.TapeLength - 1] = TapeType.Make(TapeType.Root, 0); // no document after it
+        return SimdJsonError.None;
+    }
+
+    /// <summary>Stage 2 of the next documents of a stream (<see cref="TapeBuilder.BuildNext{TOffsets}"/>).</summary>
+    internal int BuildNextInPlace(ReadOnlySpan<byte> utf8Json, int start, int bound)
+    {
+        _inPlace.Start = start;
+        _inPlace.Bound = bound;
+        _inPlace.BatchWords = TapeBuilder.BatchWords;
+        _inPlace.MaxDepth = MaxDepth;
+        return TapeBuilder.BuildInPlace(utf8Json, _structurals, _document.Tape, _inPlace);
+    }
+
+    /// <summary>Whether the strings of the current input stay where stage 1 copied them.</summary>
+    internal bool IsInPlace => _copied;
+
+    /// <summary>
+    /// Whether a document has enough text for its strings to be worth a copy of the whole
+    /// (<see cref="TapeBuilder.BuildInPlace"/>): at least one byte in eight above <c>'@'</c> (letters, and what is not ASCII)
+    /// in up to 32 samples of 64 bytes spread over it.
+    /// </summary>
+    /// <remarks>
+    /// Of simdjson's files, on an Apple M4 Pro, those that lose with the copy have at most 7% of such bytes (canada, mesh,
+    /// numbers: 1% to 2% slower), and those that gain, 17% at least (citm_catalog, mostly whitespace: 3% faster). marine_ik,
+    /// with 10%, is as fast both ways.
+    /// </remarks>
+    internal static bool HasText(ReadOnlySpan<byte> utf8Json)
+    {
+        const int Size = 64;
+        if (utf8Json.Length < Size)
+        {
+            return true; // the copy costs nothing
+        }
+        int samples = Math.Clamp(utf8Json.Length / (2 * Size), 1, 32);
+        int step = (utf8Json.Length - Size) / samples;
+        Vector128<byte> counts = default; // 128 at most in each lane
+        for (int i = 0; i < samples; i++)
+        {
+            ReadOnlySpan<byte> sample = utf8Json.Slice(i * step, Size);
+            Vector128<byte> limit = Vector128.Create((byte)'@');
+            counts -= Vector128.GreaterThan(Vector128.Create(sample), limit) + Vector128.GreaterThan(Vector128.Create(sample.Slice(16)), limit)
+                + Vector128.GreaterThan(Vector128.Create(sample.Slice(32)), limit) + Vector128.GreaterThan(Vector128.Create(sample.Slice(48)), limit);
+        }
+        int text = Vector128.Sum(Vector128.WidenLower(counts) + Vector128.WidenUpper(counts));
+        return text * 8 >= samples * Size;
     }
 
     /// <summary>
@@ -316,6 +423,11 @@ public sealed partial class SimdJsonParser
                         : Stage1.Run<Avx2Classifier>(utf8Json, _structurals, out n);
                     error = TapeBuilder.Build<TOffsets>(utf8Json, idx, n, _document.Tape, _document.Strings, MaxDepthOf<TOffsets>(), out tapeLength);
                 }
+            }
+            else if (_copied)
+            {
+                error = BuildInPlace(utf8Json, n);
+                tapeLength = _inPlace.TapeLength;
             }
             else
             {
@@ -367,8 +479,12 @@ public sealed partial class SimdJsonParser
     /// (<see cref="SimdJsonDocumentStream.MoveNext"/> then throws <see cref="InvalidOperationException"/>).
     /// </para>
     /// </remarks>
-    public SimdJsonDocumentStream ParseMany(ReadOnlySpan<byte> utf8Json)
+    public SimdJsonDocumentStream ParseMany(ReadOnlySpan<byte> utf8Json) => StartStream(utf8Json, copy: StringsInPlace);
+
+    /// <summary><see cref="ParseMany"/>; typed reads do without the <paramref name="copy"/> of the input.</summary>
+    private SimdJsonDocumentStream StartStream(ReadOnlySpan<byte> utf8Json, bool copy)
     {
+        _copied = false;
         _document.Invalidate();
         int version = ++_inputVersion;
 
@@ -387,21 +503,9 @@ public sealed partial class SimdJsonParser
         {
             Grow(len, exact: false);
         }
-        if (_chars.Length < _structurals.Length)
-        {
-            _chars = GC.AllocateUninitializedArray<byte>(_structurals.Length);
-        }
-
-        int n;
-        BlockCounts counts;
-        SimdJsonError error = _implementation switch
-        {
-            SimdJsonImplementation.Avx512 => StreamStage1(utf8Json, out n, out counts),
-            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
-            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
-            _ => Stage1.Run<ScalarClassifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
-        };
-        _mayEscape = counts.Escapes != 0;
+        SimdJsonError error = copy && len < TapeType.LongString && HasText(utf8Json)
+            ? FindStructuralsWithCopy(utf8Json, out int n)
+            : FindStructuralsWithChars(utf8Json, out n);
         if (error != SimdJsonError.None)
         {
             // Whitespace only: no documents.
@@ -421,6 +525,26 @@ public sealed partial class SimdJsonParser
             bound--; // ']' | 0x20 == '}'
         }
         return new SimdJsonDocumentStream(this, utf8Json, version, n, bound, SimdJsonError.None);
+    }
+
+    /// <summary><see cref="FindStructurals"/>, and what <see cref="TapeBuilder.BuildNext{TOffsets}"/> needs.</summary>
+    private SimdJsonError FindStructuralsWithChars(ReadOnlySpan<byte> utf8Json, out int n)
+    {
+        if (_chars.Length < _structurals.Length)
+        {
+            _chars = GC.AllocateUninitializedArray<byte>(_structurals.Length);
+        }
+
+        BlockCounts counts;
+        SimdJsonError error = _implementation switch
+        {
+            SimdJsonImplementation.Avx512 => StreamStage1(utf8Json, out n, out counts),
+            SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
+            SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
+            _ => Stage1.Run<ScalarClassifier, Branching, Branching>(utf8Json, _structurals, _chars, out n, out counts),
+        };
+        _mayEscape = counts.Escapes != 0;
+        return error;
     }
 
     /// <summary>
@@ -511,7 +635,15 @@ public sealed partial class SimdJsonParser
             _scratch = new byte[Math.Max(needed, 256)];
         }
         next = start + 1;
-        return TapeBuilder.BuildScalarDocument(utf8Json.Slice(0, limit), idx.AsSpan(start, 1), _document.Tape, _document.Strings, _scratch, out _);
+        SimdJsonError error = TapeBuilder.BuildScalarDocument(utf8Json.Slice(0, limit), idx.AsSpan(start, 1), _document.Tape, _document.Strings, _scratch, out _);
+        if (_copied)
+        {
+            // A string goes to the start of the buffer, with up to 64 bytes past its end: put back what they covered of the
+            // next documents (its own bytes end before its closing quote).
+            ReadOnlySpan<byte> after = utf8Json.Slice(limit, Math.Min(64, utf8Json.Length - limit));
+            after.CopyTo(_document.Strings.AsSpan(limit));
+        }
+        return error;
     }
 
     /// <summary>The input offset of structural <paramref name="k"/> of the current input.</summary>
@@ -588,8 +720,17 @@ public sealed partial class SimdJsonParser
         // lengths live in the tape words: the input length is enough, plus vector-store slack (which also covers the
         // 4-byte length prefix of strings of 32 MiB or more: at most 32 of them in an input of up to 1 GiB).
         _document.EnsureStrings(capacity + StringSlack);
+        _inPlace.Strings = _document.Strings;
         _capacity = capacity;
+        if (StringsInPlace)
+        {
+            AllocateEscapes();
+        }
     }
+
+    /// <summary>The backslashes of the longest document whose strings may stay in place: one bit per byte.</summary>
+    private void AllocateEscapes()
+        => _inPlace.Escapes = GC.AllocateUninitializedArray<ulong>((Math.Min(_capacity, (int)TapeType.LongString) + 63) >> 6);
 
     private static SimdJsonImplementation DetectBest()
     {

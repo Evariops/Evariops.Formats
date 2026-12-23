@@ -114,7 +114,7 @@ An element reads the parser's buffers, and **the next parse overwrites them**, s
 
 ### How much memory a parser keeps
 
-A parser keeps its buffers at the size of the largest document it has read: about 10 bytes per byte of that document for JSON of short objects, 13 at most, and one more once it has run `ParseMany`. The buffers grow by half at least, so that documents each a little larger than the last do not allocate every time: after such a sequence, a parser holds up to half more than that. `RetainedBytes` gives the exact figure.
+A parser keeps its buffers at the size of the largest document it has read: about 10 bytes per byte of that document for JSON of short objects, 13 at most, and up to one more once it has run `ParseMany`. The buffers grow by half at least, so that documents each a little larger than the last do not allocate every time: after such a sequence, a parser holds up to half more than that. `RetainedBytes` gives the exact figure.
 
 A parser that reads one large document then many small ones keeps the large one's buffers. If you keep parsers in a pool, compare `RetainedBytes` with your own cap after each use and drop a parser above it: the next one starts small.
 
@@ -265,7 +265,7 @@ On one core of an AMD Ryzen 9 7950X, under Linux:
 - **Typed reads** run 2.3 to 4.9 times as fast as System.Text.Json's source generator, and allocate less.
 - **Typed writes** run 1.9 to 2.4 times as fast.
 
-On an Apple M4 Pro, whose vectors have 128 bits, parsing runs at 1.7 to 5.9 GB/s, from 33 % faster than simdjson to 16 % slower depending on the file. Typed reads run 3.1 to 5.8 times as fast as System.Text.Json's source generator, typed writes 1.9 to 4.9 times.
+On an Apple M4 Pro, whose vectors have 128 bits, parsing runs at 1.8 to 6.4 GB/s, level with simdjson to 50 % faster depending on the file. Typed reads run 3.1 to 5.8 times as fast as System.Text.Json's source generator, typed writes 1.9 to 4.9 times.
 
 Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson/performance.md](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md).
 

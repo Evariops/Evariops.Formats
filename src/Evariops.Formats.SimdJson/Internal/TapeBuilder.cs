@@ -59,7 +59,7 @@ internal struct KeepNumberOffsets : INumberOffsets
 /// past the last structural, which the slack of the index buffer covers (<see cref="Stage1.IndexSlack"/>).
 /// </para>
 /// </remarks>
-internal static class TapeBuilder
+internal static partial class TapeBuilder
 {
     private const ulong ArrayBit = 1UL << 31;
     private const ulong CountOne = 1;

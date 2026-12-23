@@ -113,7 +113,7 @@ public sealed partial class SimdJsonParser
     public SimdJsonDocumentStream<T> DeserializeMany<T>(ReadOnlySpan<byte> utf8Json)
         where T : ISimdJsonSerializable<T>
     {
-        SimdJsonDocumentStream documents = ParseMany(utf8Json);
+        SimdJsonDocumentStream documents = StartStream(utf8Json, copy: false);
         documents.KeepNumberOffsets();
         documents.EndIndex();
         return new SimdJsonDocumentStream<T>(documents);
@@ -128,7 +128,7 @@ public sealed partial class SimdJsonParser
     /// <summary><see cref="ParseMany"/> with the input offsets of the numbers on the tape, as typed reads parse (tests).</summary>
     internal SimdJsonDocumentStream ParseManyKeepingNumberOffsets(ReadOnlySpan<byte> utf8Json)
     {
-        SimdJsonDocumentStream documents = ParseMany(utf8Json);
+        SimdJsonDocumentStream documents = StartStream(utf8Json, copy: false);
         documents.KeepNumberOffsets();
         return documents;
     }
@@ -191,7 +191,7 @@ public sealed partial class SimdJsonParser
         read = false;
         value = default;
         utf8Json = SkipByteOrderMark(utf8Json);
-        SimdJsonError error = FindStructurals(utf8Json, out int n);
+        SimdJsonError error = FindStructurals(utf8Json, copy: false, out int n);
         if (error != SimdJsonError.None)
         {
             return error;

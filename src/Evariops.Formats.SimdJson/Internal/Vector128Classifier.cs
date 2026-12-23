@@ -62,7 +62,7 @@ internal struct Vector128Classifier : IBlockClassifier<Vector128Classifier>
     /// masks of 64 bits, all together.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ClassifyArm(Vector128<byte> v0, Vector128<byte> v1, Vector128<byte> v2, Vector128<byte> v3,
+    internal static void ClassifyArm(Vector128<byte> v0, Vector128<byte> v1, Vector128<byte> v2, Vector128<byte> v3,
         out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control)
     {
         // Byte j of wi is byte 4j + i of the block: the bits of four neighbours meet in one byte below.
@@ -193,7 +193,14 @@ internal struct Vector128Classifier : IBlockClassifier<Vector128Classifier>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void CheckUtf8(Vector128<byte> input, Vector128<byte> prevInput)
+    private void CheckUtf8(Vector128<byte> input, Vector128<byte> prevInput) => _error |= Utf8Errors(input, prevInput);
+
+    /// <summary>
+    /// The UTF-8 errors of 16 bytes that follow <paramref name="prevInput"/>, zero without one. A character that the last
+    /// bytes begin is checked with the next ones.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<byte> Utf8Errors(Vector128<byte> input, Vector128<byte> prevInput)
     {
         Vector128<byte> prev1 = Prev1(input, prevInput);
         Vector128<byte> prev2 = Prev2(input, prevInput);
@@ -213,6 +220,6 @@ internal struct Vector128Classifier : IBlockClassifier<Vector128Classifier>
         Vector128<byte> isThirdByte = SubtractSaturate(prev2, Vector128.Create((byte)(0xE0 - 0x80)));
         Vector128<byte> isFourthByte = SubtractSaturate(prev3, Vector128.Create((byte)(0xF0 - 0x80)));
         Vector128<byte> must23As80 = (isThirdByte | isFourthByte) & Vector128.Create((byte)0x80);
-        _error |= must23As80 ^ specialCases;
+        return must23As80 ^ specialCases;
     }
 }
