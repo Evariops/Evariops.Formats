@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Text;
 using Evariops.Formats.SimdJson.Internal;
 
@@ -512,6 +513,11 @@ public ref partial struct SimdJsonReader
             uint backslashes = Vector256.Equals(Vector256.Create(_input.Slice(start, 32)), Vector256.Create((byte)'\\')).ExtractMostSignificantBits();
             return (backslashes & LowBits(text.Length)) != 0;
         }
+        if (AdvSimd.IsSupported && (uint)(text.Length - 1) < 16 && start + 16 <= _input.Length)
+        {
+            Vector128<byte> bytes = Vector128.Create(_input.Slice(start, 16));
+            return (ByteMask.Of(Vector128.Equals(bytes, Vector128.Create((byte)'\\'))) & ByteMask.FirstBytes(text.Length)) != 0;
+        }
         return ContainsBackslash(text);
     }
 
@@ -572,6 +578,17 @@ public ref partial struct SimdJsonReader
                 return (bytes.ExtractMostSignificantBits() & mask) == 0 ? Encoding.Latin1.GetString(text) : Encoding.UTF8.GetString(text);
             }
         }
+        else if (AdvSimd.IsSupported && (uint)(text.Length - 1) < 16 && start + 16 <= _input.Length)
+        {
+            Vector128<byte> bytes = Vector128.Create(_input.Slice(start, 16));
+            ulong mask = ByteMask.FirstBytes(text.Length);
+            if (!_mayEscape || (ByteMask.Of(Vector128.Equals(bytes, Vector128.Create((byte)'\\'))) & mask) == 0)
+            {
+                return (ByteMask.Of(Vector128.GreaterThanOrEqual(bytes, Vector128.Create((byte)0x80))) & mask) == 0
+                    ? Encoding.Latin1.GetString(text)
+                    : Encoding.UTF8.GetString(text);
+            }
+        }
         else if (!_mayEscape || !ContainsBackslash(text))
         {
             return NewString(text);
@@ -587,7 +604,9 @@ public ref partial struct SimdJsonReader
     private readonly bool TryParseNumber(out byte type, out ulong raw)
     {
         if (TryGetNext(out int next)
-            && (NumberParser.TryParseShort(_input, _at, next, out ulong word, out raw) || NumberParser.Parse(_input, _at, out word, out raw) == SimdJsonError.None))
+            && (NumberParser.TryParseShort(_input, _at, next, out ulong word, out raw)
+                || NumberParser.TryParseLong(_input, _at, next, out word, out raw)
+                || NumberParser.Parse(_input, _at, out word, out raw) == SimdJsonError.None))
         {
             type = SimdJsonElement.TypeOf(word);
             return true;
