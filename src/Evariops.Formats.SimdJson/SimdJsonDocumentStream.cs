@@ -171,7 +171,9 @@ public ref struct SimdJsonDocumentStream
             SimdJsonDocument built = parser.Document;
             built.Generation++; // the call writes over the tape, whatever it returns: the documents before it end here
             ulong[] tape = built.Tape;
-            int end = TapeBuilder.BuildNext<NoNumberOffsets>(_utf8Json, parser.Structurals, parser.Chars, tape, built.Strings, start, _bound, parser.MaxDepth);
+            int end = parser.IsInPlace
+                ? parser.BuildNextInPlace(_utf8Json, start, _bound)
+                : TapeBuilder.BuildNext<NoNumberOffsets>(_utf8Json, parser.Structurals, parser.Chars, tape, built.Strings, start, _bound, parser.MaxDepth);
             if (end <= 0)
             {
                 // A scalar, or an error: the next call returns it, after the documents before it if any.

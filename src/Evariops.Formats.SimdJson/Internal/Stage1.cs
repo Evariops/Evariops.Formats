@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using ArmAes = System.Runtime.Intrinsics.Arm.Aes;
 
@@ -50,24 +51,42 @@ internal struct BranchFree : IBlockChoice
 }
 
 /// <summary>
-/// Whether stage 1 writes the structural characters (<see cref="WithChars"/>, for streams) or not (<see cref="NoChars"/>):
-/// a type rather than a test of the buffer in each block.
+/// What stage 1 writes besides the structural indices: a type rather than a test of the buffers in each block.
 /// </summary>
-internal interface ICharsChoice
+internal interface IStage1Output
 {
-    static abstract bool Writes { get; }
-}
+    /// <summary>The structural characters, for streams.</summary>
+    static abstract bool WritesChars { get; }
 
-/// <summary>Stage 1 writes the structural characters.</summary>
-internal struct WithChars : ICharsChoice
-{
-    public static bool Writes => true;
+    /// <summary>
+    /// A copy of the input, and the backslashes of each block, for the strings that <see cref="TapeBuilder.BuildInPlace"/>
+    /// leaves where they are.
+    /// </summary>
+    static abstract bool CopiesInput { get; }
 }
 
 /// <summary>Stage 1 writes the structural indices only.</summary>
-internal struct NoChars : ICharsChoice
+internal struct IndicesOnly : IStage1Output
 {
-    public static bool Writes => false;
+    public static bool WritesChars => false;
+
+    public static bool CopiesInput => false;
+}
+
+/// <summary>Stage 1 writes the structural characters too.</summary>
+internal struct WithChars : IStage1Output
+{
+    public static bool WritesChars => true;
+
+    public static bool CopiesInput => false;
+}
+
+/// <summary>Stage 1 copies the input too.</summary>
+internal struct WithCopy : IStage1Output
+{
+    public static bool WritesChars => false;
+
+    public static bool CopiesInput => true;
 }
 
 /// <summary>
@@ -181,7 +200,7 @@ internal struct StructuralScanner
     }
 }
 
-internal static class Stage1
+internal static partial class Stage1
 {
     /// <summary>
     /// Entries needed in the index buffer past the last structural: the flattening step writes whole
@@ -197,7 +216,7 @@ internal static class Stage1
     /// local to zero on every parse (the AVX-512 state alone is 192 bytes).</remarks>
     public static SimdJsonError Run<T>(ReadOnlySpan<byte> input, uint[] indices, out int count)
         where T : struct, IBlockClassifier<T>
-        => Run<T, Branching, Branching, NoChars>(T.Create(input), input, indices, default, out count, out _);
+        => Run<T, Branching, Branching, IndicesOnly>(T.Create(input), input, indices, default, default, default, out count, out _);
 
     /// <summary>
     /// Same as <see cref="Run{T}(ReadOnlySpan{byte}, uint[], out int)"/>, and writes the structural characters to
@@ -206,7 +225,7 @@ internal static class Stage1
     /// </summary>
     public static SimdJsonError Run<T>(ReadOnlySpan<byte> input, uint[] indices, byte[] chars, out int count)
         where T : struct, IBlockClassifier<T>
-        => Run<T, Branching, Branching, WithChars>(T.Create(input), input, indices, chars, out count, out _);
+        => Run<T, Branching, Branching, WithChars>(T.Create(input), input, indices, chars, default, default, out count, out _);
 
     /// <summary>
     /// Same as <see cref="Run{T, TEscapes, TDense}(ReadOnlySpan{byte}, uint[], out int, out BlockCounts)"/>, and writes
@@ -216,7 +235,7 @@ internal static class Stage1
         where T : struct, IBlockClassifier<T>
         where TEscapes : struct, IBlockChoice
         where TDense : struct, IBlockChoice
-        => Run<T, TEscapes, TDense, WithChars>(T.Create(input), input, indices, chars, out count, out counts);
+        => Run<T, TEscapes, TDense, WithChars>(T.Create(input), input, indices, chars, default, default, out count, out counts);
 
     /// <summary>
     /// Same as <see cref="Run{T}(ReadOnlySpan{byte}, uint[], out int)"/>, with a choice of branches: for the escapes
@@ -228,12 +247,21 @@ internal static class Stage1
         where T : struct, IBlockClassifier<T>
         where TEscapes : struct, IBlockChoice
         where TDense : struct, IBlockChoice
-        => Run<T, TEscapes, TDense, NoChars>(T.Create(input), input, indices, default, out count, out counts);
+        => Run<T, TEscapes, TDense, IndicesOnly>(T.Create(input), input, indices, default, default, default, out count, out counts);
+
+    /// <summary>
+    /// Same as <see cref="Run{T}(ReadOnlySpan{byte}, uint[], out int)"/>, and copies the input to <paramref name="copy"/>
+    /// (length at least <c>input.Length + 64</c>) and the backslashes of each block of 64 bytes, one bit per byte, to
+    /// <paramref name="escapes"/> (one entry per block): what <see cref="TapeBuilder.BuildInPlace"/> needs.
+    /// </summary>
+    public static SimdJsonError RunWithCopy<T>(ReadOnlySpan<byte> input, uint[] indices, byte[] copy, ulong[] escapes, out int count, out BlockCounts counts)
+        where T : struct, IBlockClassifier<T>
+        => Run<T, Branching, Branching, WithCopy>(T.Create(input), input, indices, default, copy, escapes, out count, out counts);
 
     /// <summary>Same as <see cref="Run{T}(ReadOnlySpan{byte}, uint[], out int)"/> with a given kernel state (tests).</summary>
     public static SimdJsonError Run<T>(T classifier, ReadOnlySpan<byte> input, uint[] indices, out int count)
         where T : struct, IBlockClassifier<T>
-        => Run<T, Branching, Branching, NoChars>(classifier, input, indices, default, out count, out _);
+        => Run<T, Branching, Branching, IndicesOnly>(classifier, input, indices, default, default, default, out count, out _);
 
     /// <summary>
     /// Same as <see cref="Run{T, TEscapes, TDense}(ReadOnlySpan{byte}, uint[], out int, out BlockCounts)"/> with a
@@ -243,7 +271,7 @@ internal static class Stage1
         where T : struct, IBlockClassifier<T>
         where TEscapes : struct, IBlockChoice
         where TDense : struct, IBlockChoice
-        => Run<T, TEscapes, TDense, NoChars>(classifier, input, indices, default, out count, out counts);
+        => Run<T, TEscapes, TDense, IndicesOnly>(classifier, input, indices, default, default, default, out count, out counts);
 
     /// <summary>The stage 1 of all the others: the structural characters go to <paramref name="chars"/> with <see cref="WithChars"/>.</summary>
     /// <remarks>
@@ -254,12 +282,17 @@ internal static class Stage1
     /// <remarks>
     /// The buffers come as spans: the JIT tests them for null once, here, rather than at each block.
     /// </remarks>
-    private static SimdJsonError Run<T, TEscapes, TDense, TChars>(T classifier, ReadOnlySpan<byte> input, Span<uint> indices, Span<byte> chars, out int count, out BlockCounts counts)
+    private static SimdJsonError Run<T, TEscapes, TDense, TOutput>(T classifier, ReadOnlySpan<byte> input, Span<uint> indices, Span<byte> chars, Span<byte> copy, Span<ulong> escapes, out int count, out BlockCounts counts)
         where T : struct, IBlockClassifier<T>
         where TEscapes : struct, IBlockChoice
         where TDense : struct, IBlockChoice
-        where TChars : struct, ICharsChoice
+        where TOutput : struct, IStage1Output
     {
+        if (AdvSimd.Arm64.IsSupported && typeof(T) == typeof(Vector128Classifier) && typeof(TEscapes) == typeof(Branching))
+        {
+            return RunNeon<TOutput>(input, indices, chars, copy, escapes, out count, out counts);
+        }
+
         StructuralScanner scanner = default;
         int tail = 0;
         int len = input.Length;
@@ -280,19 +313,29 @@ internal static class Stage1
         {
             // With the compression, the block whose characters are written next stays in a register: loaded here, the
             // classifier's load of the same bytes reuses it.
-            Vector512<byte> previousBytes = T.UsesCompressFlatten && TChars.Writes ? Vector512.Create(rest) : default;
+            Vector512<byte> previousBytes = T.UsesCompressFlatten && TOutput.WritesChars ? Vector512.Create(rest) : default;
             classifier.Classify(rest.Slice(0, 64), out ulong backslash0, out ulong quote0, out ulong whitespace0, out ulong op0, out ulong control0);
+            if (TOutput.CopiesInput)
+            {
+                rest.Slice(0, 64).CopyTo(copy);
+                escapes[0] = backslash0;
+            }
             ulong pending = scanner.Next<TEscapes>(backslash0, quote0, whitespace0, op0, control0, ref escapeBlocks);
             ReadOnlySpan<byte> previous = rest.Slice(0, 64);
             rest = rest.Slice(64);
             while (rest.Length >= 64)
             {
-                Vector512<byte> bytes = T.UsesCompressFlatten && TChars.Writes ? Vector512.Create(rest) : default;
+                Vector512<byte> bytes = T.UsesCompressFlatten && TOutput.WritesChars ? Vector512.Create(rest) : default;
                 classifier.Classify(rest.Slice(0, 64), out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
+                if (TOutput.CopiesInput)
+                {
+                    rest.Slice(0, 64).CopyTo(copy.Slice(idx + 64, 64));
+                    escapes[(idx >> 6) + 1] = backslash;
+                }
                 ulong structurals = scanner.Next<TEscapes>(backslash, quote, whitespace, op, control, ref escapeBlocks);
                 tail = T.UsesCompressFlatten
-                    ? FlattenCompress<TDense, TChars>(indices, chars, previousBytes, tail, (uint)idx, pending, ref denseBlocks, shifts, lanes)
-                    : Flatten<TChars>(indices, chars, previous, tail, (uint)idx, pending);
+                    ? FlattenCompress<TDense, TOutput>(indices, chars, previousBytes, tail, (uint)idx, pending, ref denseBlocks, shifts, lanes)
+                    : Flatten<TOutput>(indices, chars, previous, tail, (uint)idx, pending);
                 pending = structurals;
                 previousBytes = bytes;
                 previous = rest.Slice(0, 64);
@@ -300,8 +343,8 @@ internal static class Stage1
                 idx += 64;
             }
             tail = T.UsesCompressFlatten
-                ? FlattenCompress<TDense, TChars>(indices, chars, previousBytes, tail, (uint)idx, pending, ref denseBlocks, shifts, lanes)
-                : Flatten<TChars>(indices, chars, previous, tail, (uint)idx, pending);
+                ? FlattenCompress<TDense, TOutput>(indices, chars, previousBytes, tail, (uint)idx, pending, ref denseBlocks, shifts, lanes)
+                : Flatten<TOutput>(indices, chars, previous, tail, (uint)idx, pending);
             idx += 64;
         }
 
@@ -313,10 +356,15 @@ internal static class Stage1
             block.Fill((byte)' ');
             rest.CopyTo(block);
             classifier.Classify(block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
+            if (TOutput.CopiesInput)
+            {
+                rest.CopyTo(copy.Slice(idx));
+                escapes[idx >> 6] = backslash;
+            }
             ulong structurals = scanner.Next<TEscapes>(backslash, quote, whitespace, op, control, ref escapeBlocks);
             tail = T.UsesCompressFlatten
-                ? FlattenCompress<TDense, TChars>(indices, chars, TChars.Writes ? Vector512.Create((ReadOnlySpan<byte>)block) : default, tail, (uint)idx, structurals, ref denseBlocks, shifts, lanes)
-                : Flatten<TChars>(indices, chars, block, tail, (uint)idx, structurals);
+                ? FlattenCompress<TDense, TOutput>(indices, chars, TOutput.WritesChars ? Vector512.Create((ReadOnlySpan<byte>)block) : default, tail, (uint)idx, structurals, ref denseBlocks, shifts, lanes)
+                : Flatten<TOutput>(indices, chars, block, tail, (uint)idx, structurals);
         }
 
         count = tail;
@@ -342,14 +390,14 @@ internal static class Stage1
     /// past the real end, within <see cref="IndexSlack"/>), which keeps the common case free of data-dependent branches.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int Flatten<TChars>(Span<uint> indices, Span<byte> chars, ReadOnlySpan<byte> block, int tail, uint idx, ulong bits)
-        where TChars : struct, ICharsChoice
+    private static int Flatten<TOutput>(Span<uint> indices, Span<byte> chars, ReadOnlySpan<byte> block, int tail, uint idx, ulong bits)
+        where TOutput : struct, IStage1Output
     {
         if (bits == 0)
         {
             return tail;
         }
-        if (TChars.Writes)
+        if (TOutput.WritesChars)
         {
             ulong rest = bits;
             for (int i = tail; rest != 0; i++)
@@ -405,9 +453,9 @@ internal static class Stage1
     /// and <paramref name="lanes"/> are constants that the caller loads once.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int FlattenCompress<TDense, TChars>(Span<uint> indices, Span<byte> chars, Vector512<byte> block, int tail, uint idx, ulong bits, ref int denseBlocks, Vector512<byte> shifts, Vector512<byte> lanes)
+    private static int FlattenCompress<TDense, TOutput>(Span<uint> indices, Span<byte> chars, Vector512<byte> block, int tail, uint idx, ulong bits, ref int denseBlocks, Vector512<byte> shifts, Vector512<byte> lanes)
         where TDense : struct, IBlockChoice
-        where TChars : struct, ICharsChoice
+        where TOutput : struct, IStage1Output
     {
         if (bits == 0)
         {
@@ -420,7 +468,7 @@ internal static class Stage1
         // top bit of byte k (shifts holds 8k - 7, modulo 64, in byte k), which is what the compression tests.
         Vector512<byte> mask = Avx512Vbmi.MultiShift(shifts, Vector512.Create(bits));
         Vector512<byte> positions = Avx512Vbmi2.Compress(Vector512<byte>.Zero, mask, lanes);
-        if (TChars.Writes)
+        if (TOutput.WritesChars)
         {
             Avx512Vbmi.PermuteVar64x8(block, positions).CopyTo(chars.Slice(tail, 64));
         }

@@ -587,6 +587,20 @@ internal static class QuickBench
     }
 
     /// <summary>
+    /// A parser that leaves strings in the copy of the input made by stage 1 (1) or copies each one (0), as
+    /// SIMDJSON_BENCH_STRINGS_IN_PLACE says; without it, the parser's own choice for the CPU.
+    /// </summary>
+    private static SimdJsonParser NewParser()
+    {
+        var parser = new SimdJsonParser();
+        if (Environment.GetEnvironmentVariable("SIMDJSON_BENCH_STRINGS_IN_PLACE") is { Length: > 0 } inPlace)
+        {
+            parser.StringsInPlace = inPlace == "1";
+        }
+        return parser;
+    }
+
+    /// <summary>
     /// Parse only vs parse then read every value, with the best kernel. Same walk and methodology as the
     /// C++ simdjson harness used for comparisons, so the numbers can be put side by side.
     /// </summary>
@@ -602,7 +616,7 @@ internal static class QuickBench
         foreach (string name in files)
         {
             byte[] json = Data.Load(name);
-            var parser = new SimdJsonParser();
+            var parser = NewParser();
             double parse = Measure(json, () => parser.Parse(json));
             double checksum = 0;
             double walk = Measure(json, () => checksum = ParseAndReadBenchmarks.WalkUtf8(parser.Parse(json)));

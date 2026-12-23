@@ -5,18 +5,18 @@ using Evariops.Formats.SimdJson.Internal;
 namespace Evariops.Formats.SimdJson.Tests;
 
 /// <summary>
-/// The tape builder exists three times: <see cref="TapeBuilder.Build{TOffsets}"/>, <see cref="TapeBuilder.BuildDeferred"/>
-/// (numbers parsed afterwards by a batch) and <see cref="TapeBuilder.BuildNext{TOffsets}"/> (the documents of a stream),
-/// copies of one state machine kept apart for the register allocator. These tests run the three on the same documents
-/// and compare the tapes word for word, and the strings byte for byte, so that a fix made to one copy and not to the
-/// others fails here.
+/// The tape builder exists four times: <see cref="TapeBuilder.Build{TOffsets}"/>, <see cref="TapeBuilder.BuildDeferred"/>
+/// (numbers parsed afterwards by a batch), <see cref="TapeBuilder.BuildNext{TOffsets}"/> (the documents of a stream) and
+/// <see cref="TapeBuilder.BuildInPlace"/> (strings left in the copy of the input), copies of one state machine kept apart
+/// for the register allocator. These tests run the four on the same documents and compare the tapes word for word, and the
+/// strings byte for byte, so that a fix made to one copy and not to the others fails here.
 /// </summary>
 public class TapeBuilderCopiesTests
 {
     private const int MaxDepth = 1024;
 
     [Fact]
-    public void The_three_builders_write_the_same_tape_for_random_documents()
+    public void The_builders_write_the_same_tape_for_random_documents()
     {
         var random = new RandomJson(77);
         for (int i = 0; i < 2000; i++)
@@ -31,7 +31,7 @@ public class TapeBuilderCopiesTests
     }
 
     [Fact]
-    public void The_three_builders_write_the_same_tape_for_number_heavy_documents()
+    public void The_builders_write_the_same_tape_for_number_heavy_documents()
     {
         // The deferred builder records numbers that follow a number in an array in a loop of its own: long runs,
         // nested arrays of numbers, numbers as values of objects, and every number form.
@@ -67,7 +67,7 @@ public class TapeBuilderCopiesTests
     }
 
     [Fact]
-    public void The_three_builders_write_the_same_tape_for_the_reference_files()
+    public void The_builders_write_the_same_tape_for_the_reference_files()
     {
         TestData.Require();
         foreach (string file in TestData.ExampleFiles)
@@ -114,9 +114,52 @@ public class TapeBuilderCopiesTests
         Assert.True(rejected > 500, rejected.ToString(CultureInfo.InvariantCulture));
     }
 
+    /// <summary>Both know the end of the document and check the same things in the same order: the error codes are equal.</summary>
+    [Fact]
+    public void Build_and_BuildInPlace_report_the_same_errors()
+    {
+        var random = new RandomJson(81);
+        var mutate = new Random(82);
+        byte[] alphabet = "{}[],:\"\\0123456789.-+eE tfnaluxr"u8.ToArray();
+        var seen = new Dictionary<SimdJsonError, int>();
+        for (int i = 0; i < 12000; i++)
+        {
+            byte[] json = random.Document(maxDepth: 1 + i % 5, maxWidth: 1 + i % 8);
+            for (int k = i % 3; k >= 0; k--)
+            {
+                json[mutate.Next(json.Length)] = alphabet[mutate.Next(alphabet.Length)];
+            }
+            int maxDepth = i % 7 == 0 ? 2 : MaxDepth;
+            uint[] idx = new uint[json.Length + Stage1.IndexSlack];
+            if (Stage1.Run<ScalarClassifier>(json, idx, out int n) != SimdJsonError.None || json[(int)idx[0]] is not ((byte)'{' or (byte)'['))
+            {
+                continue; // stage 2 does not see it
+            }
+            (ulong[] tape, byte[] strings) = Buffers(json, n);
+            SimdJsonError expected = TapeBuilder.Build<NoNumberOffsets>(json, idx, n, tape, strings, maxDepth, out int length);
+            (SimdJsonError error, ulong[] inPlace, InPlaceState state) = RunBuildInPlace(json, maxDepth);
+            string text = $"#{i}: {Encoding.UTF8.GetString(json)}";
+            Assert.True(expected == error, $"Build {expected}, BuildInPlace {error}, {text}");
+            seen[error] = seen.GetValueOrDefault(error) + 1;
+            if (error == SimdJsonError.None)
+            {
+                AssertSameInPlace((tape, strings, length), inPlace, state, text);
+            }
+        }
+        foreach (SimdJsonError error in new[] { SimdJsonError.None, SimdJsonError.InvalidStructure, SimdJsonError.InvalidEscape,
+            SimdJsonError.InvalidNumber, SimdJsonError.DepthExceeded, SimdJsonError.IncompleteArrayOrObject, SimdJsonError.TrailingContent })
+        {
+            Assert.True(seen.GetValueOrDefault(error) > 5, $"{error}: {seen.GetValueOrDefault(error)}");
+        }
+    }
+
     /// <summary>Builds <paramref name="json"/> with each copy, with and without number offsets, and compares the results.</summary>
     private static void Compare(byte[] json, string name)
     {
+        (SimdJsonError error, ulong[] inPlace, InPlaceState state) = RunBuildInPlace(json, MaxDepth);
+        Assert.Equal(SimdJsonError.None, error);
+        AssertSameInPlace(RunBuild<NoNumberOffsets>(json), inPlace, state, $"{name}, BuildInPlace");
+
         foreach (bool keep in new[] { false, true })
         {
             (ulong[] Tape, byte[] Strings, int Length) expected = keep ? RunBuild<KeepNumberOffsets>(json) : RunBuild<NoNumberOffsets>(json);
@@ -146,6 +189,31 @@ public class TapeBuilderCopiesTests
         // vector copies wrote there.
         int used = UsedStrings(expected.Tape, expected.Length, expected.Strings);
         Assert.True(expected.Strings.AsSpan(0, used).SequenceEqual(actual.Strings.AsSpan(0, used)), $"{what}: the strings differ");
+    }
+
+    /// <summary>The same words, and for the strings, whose offsets differ, the same type, length and bytes.</summary>
+    private static void AssertSameInPlace((ulong[] Tape, byte[] Strings, int Length) expected, ulong[] tape, InPlaceState state, string what)
+    {
+        Assert.True(expected.Length == state.TapeLength, $"{what}: tape length {state.TapeLength}, expected {expected.Length}");
+        for (int i = 0; i < expected.Length; i++)
+        {
+            ulong word = expected.Tape[i], actual = tape[i];
+            byte type = (byte)(word >> 56);
+            bool isString = type is TapeType.String or TapeType.Key;
+            Assert.True(isString ? (word >> TapeType.StringLengthShift) == (actual >> TapeType.StringLengthShift) : word == actual,
+                $"{what}: tape word {i} is 0x{actual:X16}, expected 0x{word:X16}");
+            if (isString)
+            {
+                int length = StringLength(word, expected.Strings);
+                Assert.True(expected.Strings.AsSpan((int)(word & 0x7FFFFFFF), length).SequenceEqual(state.Strings.AsSpan((int)(actual & 0x7FFFFFFF), length)),
+                    $"{what}: string {i} differs");
+            }
+            else if (type is TapeType.Int64 or TapeType.UInt64 or TapeType.Double)
+            {
+                i++;
+                Assert.True(expected.Tape[i] == tape[i], $"{what}: number {i} is 0x{tape[i]:X16}, expected 0x{expected.Tape[i]:X16}");
+            }
+        }
     }
 
     /// <summary>The bytes of the string buffer that the strings of the tape use.</summary>
@@ -190,6 +258,29 @@ public class TapeBuilderCopiesTests
         (ulong[] tape, byte[] strings) = Buffers(json, n);
         Assert.Equal(SimdJsonError.None, TapeBuilder.Build<TOffsets>(json, idx, n, tape, strings, MaxDepth, out int length));
         return (tape, strings, length);
+    }
+
+    private static (SimdJsonError Error, ulong[] Tape, InPlaceState State) RunBuildInPlace(byte[] json, int maxDepth)
+    {
+        uint[] idx = new uint[json.Length + Stage1.IndexSlack];
+        var state = new InPlaceState { MaxDepth = maxDepth, Strings = new byte[json.Length + 128], Escapes = new ulong[(json.Length + 63) / 64] };
+        state.Reset(state.Escapes.Length);
+        Assert.Equal(SimdJsonError.None, Stage1.RunWithCopy<ScalarClassifier>(json, idx, state.Strings, state.Escapes, out int n, out _));
+        ulong[] tape = Buffers(json, n).Tape;
+        // What the parser checks before and after, for one document.
+        if (json[(int)idx[n - 1]] != json[(int)idx[0]] + 2)
+        {
+            return (SimdJsonError.IncompleteArrayOrObject, tape, state);
+        }
+        state.Bound = n;
+        int end = TapeBuilder.BuildInPlace(json, idx, tape, state);
+        if (end != n)
+        {
+            return (end < 0 ? (SimdJsonError)(-end) : SimdJsonError.TrailingContent, tape, state);
+        }
+        Assert.Equal(TapeType.Make(TapeType.Root, (uint)n), tape[state.TapeLength - 1]);
+        tape[state.TapeLength - 1] = TapeType.Make(TapeType.Root, 0);
+        return (SimdJsonError.None, tape, state);
     }
 
     // The structural characters, as stage 1 writes them for streams.

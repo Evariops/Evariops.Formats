@@ -44,7 +44,7 @@ For each block of 64 bytes, a SIMD kernel classifies every byte with table looku
 
 The last step turns the mask of structurals into a list of their positions. With AVX-512 VBMI2, `vpcompressb` does it for a whole block at once; other processors find the set bits one by one. As in simdjson, a block's positions are written at the next turn of the loop, while the next block is classified: the long chain of that step then waits for nothing.
 
-The loop is written once, generic over a struct that implements `IBlockClassifier<T>`. The JIT compiles a separate copy for each kernel and inlines the kernel into it, so the abstraction costs nothing. The input is never copied: only the last, partial block is, onto the stack, padded with spaces.
+The loop is written once, generic over a struct that implements `IBlockClassifier<T>`. The JIT compiles a separate copy for each kernel and inlines the kernel into it, so the abstraction costs nothing. NEON alone has a loop of its own, which does the same work: in the shared one, the JIT keeps in memory what goes from a block to the next, and each block waited for the writes of the block before. Only the last, partial block is copied, onto the stack, padded with spaces; on ARM64, stage 1 also copies the documents whose [strings stay in place](#strings).
 
 ## Stage 2 and the tape
 
@@ -52,13 +52,17 @@ Stage 2 is a state machine written with `goto`, which keeps it iterative: no rec
 
 It needs no stack either. While a container is open, its opening word on the tape holds the position of the container around it; when the container closes, that word gets its final content, the position of the end and the number of items. Property names have a type of their own, `k`, distinct from string values, so every word says what it is, and the forward reader needs no stack either.
 
-The parser owns three buffers and reuses them from one parse to the next: the structural positions, one `uint` per input byte; the tape, sized after stage 1 to `min(length + 3, 2 × structurals + 2)` words; and the strings, one byte per input byte. `ParseMany` adds a fourth, the structural characters, one byte per input byte, which it allocates the first time it runs. Once they have grown to the largest document, parsing allocates nothing.
+The parser owns three buffers and reuses them from one parse to the next: the structural positions, one `uint` per input byte; the tape, sized after stage 1 to `min(length + 3, 2 × structurals + 2)` words; and the strings, one byte per input byte. `ParseMany` adds a fourth, the structural characters, one byte per input byte, which it allocates the first time it needs them. ARM64 adds the backslashes of the input, one bit per byte. Once they have grown to the largest document, parsing allocates nothing.
 
-All told, a parser holds about 10 bytes per byte of the largest document it has read, for JSON of short objects, and 13 at most, when every byte is a structural: 4 for the positions, 1 for the strings, and 8 per word of tape. `ParseMany` adds one. When a buffer is too small, it grows by half at least, so that documents each a little larger than the last do not allocate every time: a parser that has read such a sequence holds up to half more than those figures, 19.5 bytes per byte at the very worst, or 21 with `ParseMany`. `EnsureCapacity` sizes the buffers exactly. `SimdJsonParser.RetainedBytes` gives the exact figure.
+All told, a parser holds about 10 bytes per byte of the largest document it has read, for JSON of short objects, and 13 at most, when every byte is a structural: 4 for the positions, 1 for the strings, and 8 per word of tape. `ParseMany` adds one when it needs the characters, and ARM64 an eighth. When a buffer is too small, it grows by half at least, so that documents each a little larger than the last do not allocate every time: a parser that has read such a sequence holds up to half more than those figures, 19.5 bytes per byte at the very worst, or 21 with `ParseMany`. `EnsureCapacity` sizes the buffers exactly. `SimdJsonParser.RetainedBytes` gives the exact figure.
 
 ## Strings
 
 Most strings have no escape, and are copied 32 bytes at a time, or 64 with AVX-512 past the first block, until the closing quote. When a block holds short escapes (`\n`, `\"`...), AVX-512 VBMI decodes all of them at once with a byte permutation and a compression (`vpermi2b`, `vpcompressb`). Without AVX2, strings are copied 16 bytes at a time; on ARM64, the quote is found in a mask of four bits per byte, which one `SHRN` makes. Runs of `\uXXXX` are decoded four at a time with SSSE3 or NEON. Surrogate pairs are joined, and a lone surrogate such as `\uD800` is refused.
+
+**In place**, on ARM64, for documents that have text. There, stage 2 does not read the strings at all. Stage 1, which has the whole input in its registers anyway, writes it to the string buffer as it goes, with one bit per backslash. Each string is then already where the tape can point at it. Its length comes from the structurals: only whitespace separates a string from the next one, so the last quote before that position closes it. Stage 2 keeps the position of the next backslash, and one comparison per string tells whether it holds an escape. Only those strings are read: they are unescaped where they are, from the first backslash on, which always makes them shorter. The copying loop writes whole vectors, so the 64 bytes after the closing quote are then put back from the input.
+
+The copy takes the whole input, numbers and whitespace included, so it does not pay everywhere. The parser looks at 32 samples of 64 bytes spread over the document and copies when an eighth of the bytes at least are letters. Below that, and for inputs of 32 MiB or more, strings are copied one by one as on x64. Typed reads never copy: they do without the tape and take the strings from the text. On x64 this path exists and is tested, but it has not been measured there, so it is off.
 
 ## Numbers
 
@@ -76,7 +80,7 @@ A `SimdJsonElement` is 16 bytes: the parser's buffers, a position on the tape, a
 
 `SimdJsonReader` walks the tape forward, token by token. Since every word says what it is, it keeps no stack and `Skip` jumps over a container in one step, using the end position its first word holds. It is the fastest way to visit every value of a parsed document.
 
-`ParseMany` reads newline-delimited JSON and concatenated documents. It runs stage 1 once over the whole input, then stage 2 as the documents are read. For it, stage 1 also writes the character of each structural next to its position, in a fourth buffer, so that stage 2 reads the commas, colons and brackets in order rather than from the input at each position.
+`ParseMany` reads newline-delimited JSON and concatenated documents. It runs stage 1 once over the whole input, then stage 2 as the documents are read. For it, stage 1 also writes the character of each structural next to its position, in a fourth buffer, so that stage 2 reads the commas, colons and brackets in order rather than from the input at each position. When the strings stay in place, stage 1 does not write them, and stage 2 reads the input.
 
 Stage 2 builds small documents a few at a time: one call goes on to the next document while it has written fewer than 64 tape words, and the documents lie one after the other on the tape. This saves the call and its checks for each record, about 3 % of the operations on D. Lemire's records of 162 bytes. It stops at a few documents on purpose. The code that reads a document right after its parse tests the same values that stage 2 just went through, a boolean or the length of an array, and the CPU predicts those branches from its recent history. With twenty documents per call, that history no longer holds the document's parse when its turn comes, and the mispredictions undo the gain.
 
@@ -136,9 +140,9 @@ The code the generator writes into your assemblies follows the same rules, and i
 | `SimdJsonReader.Numbers.cs`, `Internal/NumberScratch.cs` | arrays of numbers |
 | `SimdJsonSerializer.cs`, `SimdJsonWriter.cs` | typed writes and the buffer they reuse; the minified UTF-8 writer |
 | `ISimdJsonSerializable.cs`, `SimdJsonSerializableAttribute.cs` | what the source generator implements |
-| `Internal/Stage1.cs` | the block loop of stage 1, the bit arithmetic, the extraction of positions |
+| `Internal/Stage1.cs`, `Stage1.Neon.cs` | the block loop of stage 1 and the one of ARM64, the bit arithmetic, the extraction of positions |
 | `Internal/Avx512Classifier.cs`, `Avx2Classifier.cs`, `Vector128Classifier.cs`, `ScalarClassifier.cs` | the four kernels |
-| `Internal/TapeBuilder.cs` | stage 2, and its variant that leaves the numbers to the batches |
+| `Internal/TapeBuilder.cs`, `TapeBuilder.InPlace.cs` | stage 2, its variant that leaves the numbers to the batches, and the one that leaves the strings in place |
 | `Internal/StringParser.cs` | unescaping |
 | `Internal/NumberParser.cs`, `NumberBatch.cs`, `NumberBatchAvx2.cs` | numbers, one at a time and eight at a time |
 | `Internal/DoubleFormatter.cs`, `ValueFormatter.cs`, `Iso8601.cs` | writing doubles and floats, decimals and dates |

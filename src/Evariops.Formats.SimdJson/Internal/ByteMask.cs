@@ -29,6 +29,10 @@ internal static class ByteMask
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int First(ulong mask) => BitOperations.TrailingZeroCount(mask) >> (AdvSimd.IsSupported ? 2 : 0);
 
+    /// <summary>The last byte set in <paramref name="mask"/>, which is not empty.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int Last(ulong mask) => (63 - BitOperations.LeadingZeroCount(mask)) >> (AdvSimd.IsSupported ? 2 : 0);
+
     /// <summary>The mask of the first <paramref name="count"/> bytes, from 1 to 16.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong FirstBytes(int count) => ulong.MaxValue >> (64 - (count * PerByte));
