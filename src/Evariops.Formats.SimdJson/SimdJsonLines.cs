@@ -143,7 +143,8 @@ public static class SimdJsonLines
             {
                 while (ahead.Count < 2 * tasks && blocks.TryTake(out LineBlock block))
                 {
-                    ahead.Enqueue(Task.Run(() => ReadBlockAsync(block), CancellationToken.None));
+                    // The turns are asked for here, in the order of the blocks: the caller waits for the first one.
+                    ahead.Enqueue(ReadBlockAsync(block, turns.WaitAsync(CancellationToken.None)));
                 }
                 if (!ahead.TryDequeue(out Task<List<T?>>? first))
                 {
@@ -165,10 +166,10 @@ public static class SimdJsonLines
             blocks.ReleaseParsers();
         }
 
-        async Task<List<T?>> ReadBlockAsync(LineBlock block)
+        async Task<List<T?>> ReadBlockAsync(LineBlock block, Task turn)
         {
             var values = new List<T?>();
-            await turns.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            await turn.ConfigureAwait(ConfigureAwaitOptions.ForceYielding); // on a task of its own, whether it waited or not
             if (!stop.IsCancellationRequested)
             {
                 SimdJsonParser parser = blocks.RentParser();

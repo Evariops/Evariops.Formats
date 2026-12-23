@@ -290,6 +290,26 @@ public class LinesTests
     }
 
     [Fact]
+    public async Task The_first_block_never_waits_for_a_later_one()
+    {
+        // Two tasks, and four blocks ahead: the later ones cannot end before the first has been given.
+        byte[] input = Encoding.UTF8.GetBytes(string.Concat([.. Enumerable.Repeat("[1,2]\n", 10), .. Enumerable.Repeat("{   }\n", 100)]));
+        for (int round = 0; round < 500; round++)
+        {
+            await using IAsyncEnumerator<Counted?> values = SimdJsonLines.DeserializeBlocksAsync<Counted>(input, 60, 2, Token).GetAsyncEnumerator(Token);
+            Counted.Objects.Reset();
+            try
+            {
+                Assert.True(await values.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Token));
+            }
+            finally
+            {
+                Counted.Objects.Set();
+            }
+        }
+    }
+
+    [Fact]
     public async Task The_first_failure_in_the_order_of_the_lines_is_thrown()
     {
         byte[] input = Numbered(1000);
