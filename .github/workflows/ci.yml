@@ -119,6 +119,7 @@ jobs:
           dotnet run tools/GeneratePowersOfFive.cs
           dotnet run tools/GenerateRyuTables.cs
           dotnet run tools/GenerateTextTables.cs
+          dotnet run tools/GenerateNumberLayouts.cs
           if ! git diff --exit-code --stat -- src; then
             echo "::error::a generated table differs from what its generator in tools/ writes: run it again, and commit"
             exit 1

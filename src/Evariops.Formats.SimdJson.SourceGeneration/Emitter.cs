@@ -765,8 +765,8 @@ internal sealed class Emitter
                 break;
             }
 
-            case ShapeKind.Array or ShapeKind.List when shape.Element!.Kind is >= ShapeKind.Byte and <= ShapeKind.Decimal:
-                Line($"if (!reader.TryReadNumbers({display}, {Literal(shape.Element.DisplayName)}, out {shape.ConstructName ?? shape.TypeName} numbers)) return false;");
+            case ShapeKind.Array or ShapeKind.List when IsNumber(shape.Element!):
+                Line($"if (!reader.TryReadNumbers({display}, {Literal(shape.Element!.DisplayName)}, out {shape.ConstructName ?? shape.TypeName} numbers)) return false;");
                 Line("value = numbers;");
                 Line("return true;");
                 break;
@@ -821,6 +821,24 @@ internal sealed class Emitter
         Close();
     }
 
+    /// <summary>The numbers of an array are read in one call.</summary>
+    private static bool IsNumber(TypeShape shape) => shape.Kind is >= ShapeKind.Byte and <= ShapeKind.Decimal;
+
+    /// <summary>The numbers of an array that one call writes faster than a loop here: the others take a few cycles each.</summary>
+    private static bool IsWrittenInBatches(TypeShape shape) => shape.Kind is ShapeKind.Double or ShapeKind.Single or ShapeKind.Int64 or ShapeKind.UInt64;
+
+    /// <summary>
+    /// Arrays of doubles in an array or a list, or lists of them in a list: four pairs, such as those of GeoJSON, are written at once.
+    /// </summary>
+    private static bool IsArrayOfPairs(TypeShape shape)
+        => shape.Element is { Kind: ShapeKind.Array, Element.Kind: ShapeKind.Double } && (shape.Kind == ShapeKind.Array || IsList(shape))
+            || shape.Element is { Kind: ShapeKind.List, Element.Kind: ShapeKind.Double } && IsList(shape) && IsList(shape.Element);
+
+    /// <summary>Whether the type is <c>List&lt;T&gt;</c> itself, and not an interface or another collection.</summary>
+    private static bool IsList(TypeShape shape)
+        => shape.Kind == ShapeKind.List && shape.TypeName == shape.ConstructName
+            && shape.TypeName.StartsWith("global::System.Collections.Generic.List<", System.StringComparison.Ordinal);
+
     private void EmitEmptyArray(string count)
     {
         Line($"if ({count} == 0)");
@@ -872,6 +890,16 @@ internal sealed class Emitter
                 break;
             }
 
+            case ShapeKind.Array or ShapeKind.List when IsArrayOfPairs(shape):
+                Line("if (value is null) writer.WriteNull();");
+                Line("else writer.WriteNumberArrays(value);");
+                break;
+
+            case ShapeKind.Array when IsWrittenInBatches(shape.Element!):
+                Line("if (value is null) writer.WriteNull();");
+                Line($"else writer.WriteNumbers<{shape.Element!.TypeName}>(value);");
+                break;
+
             case ShapeKind.Array:
                 Line("if (value is null)");
                 Open();
@@ -895,12 +923,32 @@ internal sealed class Emitter
                 Line("writer.WriteNull();");
                 Line("return;");
                 Close();
-                if (shape.TypeName == shape.ConstructName && shape.TypeName.StartsWith("global::System.Collections.Generic.List<", System.StringComparison.Ordinal))
+                bool isList = IsList(shape);
+                if (IsWrittenInBatches(shape.Element!) && (isList || shape.TypeName != shape.ConstructName))
+                {
+                    if (isList)
+                    {
+                        Line($"writer.WriteNumbers<{shape.Element!.TypeName}>(value);");
+                        break;
+                    }
+                    // Declared as an interface: any other collection is enumerated.
+                    Line($"if (value is {shape.ConstructName} list)");
+                    Open();
+                    Line($"writer.WriteNumbers<{shape.Element!.TypeName}>(list);");
+                    Line("return;");
+                    Close();
+                    Line($"if (value is {shape.Element!.TypeName}[] array)");
+                    Open();
+                    Line($"writer.WriteNumbers<{shape.Element!.TypeName}>(array);");
+                    Line("return;");
+                    Close();
+                }
+                else if (isList)
                 {
                     EmitEmptyArray("value.Count");
                 }
                 Line("writer.WriteStartArray();");
-                if (shape.TypeName != shape.ConstructName)
+                if (shape.TypeName != shape.ConstructName && !IsWrittenInBatches(shape.Element!))
                 {
                     // Declared as an interface: a list or an array is written by index, where foreach would box the
                     // enumerator (an allocation per write).

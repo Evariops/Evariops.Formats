@@ -34,7 +34,7 @@ namespace Evariops.Formats.SimdJson;
 /// goes: call <see cref="Flush"/> at the end to commit the last one.
 /// </para>
 /// </remarks>
-public ref struct SimdJsonWriter
+public ref partial struct SimdJsonWriter
 {
     private const int MinimumChunk = 256;
 
