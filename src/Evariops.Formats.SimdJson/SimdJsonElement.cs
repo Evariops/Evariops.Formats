@@ -437,7 +437,7 @@ public readonly struct SimdJsonElement
     {
         // Once to UTF-8, then bytes are compared. Most names are short and ASCII: few bytes to clear, and one pass.
         var buffer = default(SixtyFourBytes);
-        int quoted = JsonStringWriter.TryWriteAscii(propertyName, buffer);
+        int quoted = JsonStringWriter.TryWriteAscii<MinimalEscapes>(propertyName, buffer);
         if (quoted != 0)
         {
             return TryGetProperty(((ReadOnlySpan<byte>)buffer).Slice(1, quoted - 2), out value);

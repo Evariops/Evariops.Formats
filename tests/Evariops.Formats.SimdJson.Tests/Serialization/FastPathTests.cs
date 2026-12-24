@@ -16,7 +16,9 @@ public class FastPathTests
     public void Strings_of_every_length_with_every_kind_of_character()
     {
         // U+0122 and U+015C end with the byte of a quote and of a backslash, U+4141 with that of a letter.
-        string[] specials = ["\"", "\\", "\n", "\t", "\u0000", "\u0001", "\u001f", " ", "~", "\u007f", "\u0080", "\u00e9", "\u0122", "\u015c", "\u4141", "\uffff", "\ud83d\ude00", "\ud800", "\udc00"];
+        string[] specials = ["\"", "\\", "\n", "\t", "\u0000", "\u0001", "\u001f", " ", "~", "\u007f", "\u0080", "\u00e9", "\u0122", "\u015c", "\u4141", "\uffff", "\ud83d\ude00", "\ud800", "\udc00",
+            // Escaped for HTML; "=" and "%" differ in one bit from two of them, and so do the last two from the separators.
+            "<", ">", "&", "'", "\u2028", "\u2029", "=", "%", "\u202a", "\u2019"];
         var serializer = new SimdJsonSerializer();
         for (int length = 0; length <= 140; length++)
         {
@@ -44,6 +46,43 @@ public class FastPathTests
             int special = random.Next(1, 60);   // one character in so many is special
             Check(serializer, string.Concat(Enumerable.Range(0, random.Next(100)).Select(_ =>
                 random.Next(special) == 0 ? specials[random.Next(specials.Length)] : ((char)random.Next('a', 'z' + 1)).ToString())));
+        }
+    }
+
+    /// <summary>One byte that no character has, or that needs others, at every place of strings of every length.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Invalid_UTF8_is_refused_and_nothing_of_it_is_written(bool escapeHtml)
+    {
+        var output = new ArrayBufferWriter<byte>(256);
+        for (int length = 1; length <= 100; length++)
+        {
+            for (int position = 0; position < length; position++)
+            {
+                foreach (byte invalid in (ReadOnlySpan<byte>)[0x80, 0xBF, 0xC3, 0xE2, 0xF0, 0xFF])
+                {
+                    byte[] text = new byte[length];
+                    text.AsSpan().Fill((byte)'a');
+                    text[position] = invalid;
+                    output.ResetWrittenCount();
+                    var writer = new SimdJsonWriter(output) { EscapeHtml = escapeHtml };
+                    writer.WriteRaw("["u8);
+                    bool isRefused = false;
+                    try
+                    {
+                        writer.WriteString(text);
+                    }
+                    catch (ArgumentException)
+                    {
+                        isRefused = true;
+                    }
+                    Assert.True(isRefused, $"{invalid:X2} at {position} of {length}");
+                    writer.WriteRaw("]"u8);
+                    writer.Flush();
+                    Same("[]"u8, output.WrittenSpan);
+                }
+            }
         }
     }
 
@@ -459,7 +498,7 @@ public class FastPathTests
     {
         var serializer = new SimdJsonSerializer();
         // Surrogates alone, and what is to be escaped, beside every other character.
-        string[] characters = [.. s_characters, "\ud83d", "\ude00", "\udbff", "\udc00", "\"", "\\", "\n", "\u0001", "\u001c", "\0"];
+        string[] characters = [.. s_characters, "\ud83d", "\ude00", "\udbff", "\udc00", "\"", "\\", "\n", "\u0001", "\u001c", "\0", "<", "&", "\u2029"];
         foreach (string text in Texts(characters, 60_000, 100).Concat(Texts(characters, 200, 10_000)))
         {
             Check(serializer, text);
@@ -529,16 +568,19 @@ public class FastPathTests
     private delegate void Write<T>(ref SimdJsonWriter writer, T value);
 
     /// <summary>The same bytes on an output with room to spare and on one that gives exactly what it is asked.</summary>
-    private static void Check<T>(ReadOnlySpan<byte> expected, T value, Write<T> write)
+    private static void Check<T>(ReadOnlySpan<byte> expected, T value, Write<T> write, bool escapeHtml = false)
     {
-        Same(expected, Written(new ArrayBufferWriter<byte>(256), value, write));
-        Same(expected, Written(new ExactBufferWriter(), value, write));
+        Same(expected, Written(new ArrayBufferWriter<byte>(256), value, write, escapeHtml));
+        Same(expected, Written(new ExactBufferWriter(), value, write, escapeHtml));
     }
 
     private static void Check(SimdJsonSerializer serializer, string text)
     {
-        byte[] expected = Reference(text);
+        byte[] expected = Reference(text, isHtml: false), html = Reference(text, isHtml: true), utf8 = Encoding.UTF8.GetBytes(text);
         Check(expected, text, static (ref SimdJsonWriter writer, string v) => writer.WriteString(v));
+        Check(expected, utf8, static (ref SimdJsonWriter writer, byte[] v) => writer.WriteString(v));
+        Check(html, text, static (ref SimdJsonWriter writer, string v) => writer.WriteString(v), escapeHtml: true);
+        Check(html, utf8, static (ref SimdJsonWriter writer, byte[] v) => writer.WriteString(v), escapeHtml: true);
         ReadOnlySpan<byte> json = serializer.Serialize(new StringHolder { Value = text });
         Same(expected, json.Slice(9, json.Length - 10));
     }
@@ -551,16 +593,16 @@ public class FastPathTests
         }
     }
 
-    private static ReadOnlySpan<byte> Written<T>(IBufferWriter<byte> output, T value, Write<T> write)
+    private static ReadOnlySpan<byte> Written<T>(IBufferWriter<byte> output, T value, Write<T> write, bool escapeHtml = false)
     {
-        var writer = new SimdJsonWriter(output);
+        var writer = new SimdJsonWriter(output) { EscapeHtml = escapeHtml };
         write(ref writer, value);
         writer.Flush();
         return output is ArrayBufferWriter<byte> array ? array.WrittenSpan : ((ExactBufferWriter)output).Written;
     }
 
-    /// <summary>RFC 8259's minimal escaping, one character at a time.</summary>
-    private static byte[] Reference(string text)
+    /// <summary>RFC 8259's minimal escaping, or that of <see cref="SimdJsonWriter.EscapeHtml"/>, one character at a time.</summary>
+    private static byte[] Reference(string text, bool isHtml)
     {
         var json = new StringBuilder("\"");
         foreach (char c in text)
@@ -575,6 +617,7 @@ public class FastPathTests
                 '\r' => json.Append("\\r"),
                 '\t' => json.Append("\\t"),
                 < ' ' => json.Append("\\u").Append(((int)c).ToString("X4", CultureInfo.InvariantCulture)),
+                '<' or '>' or '&' or '\'' or '\u2028' or '\u2029' when isHtml => json.Append("\\u").Append(((int)c).ToString("X4", CultureInfo.InvariantCulture)),
                 _ => json.Append(c),
             };
         }

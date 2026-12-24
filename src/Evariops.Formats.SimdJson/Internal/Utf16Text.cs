@@ -6,8 +6,7 @@ using System.Runtime.Intrinsics.X86;
 namespace Evariops.Formats.SimdJson.Internal;
 
 /// <summary>
-/// Writes text as the content of a JSON string: transcodes it to UTF-8 and escapes it in the same pass, with the minimal
-/// escaping (<see cref="Escaping.Utf16"/>).
+/// Writes text as the content of a JSON string: transcodes it to UTF-8 and escapes it in the same pass.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -33,22 +32,24 @@ internal static partial class Utf16Text
     private static bool Uses512 => Avx512Vbmi.IsSupported && Avx512Vbmi2.IsSupported && Avx512BW.IsSupported && Avx512F.IsSupported && Avx512BW.VL.IsSupported;
 
     /// <summary>
-    /// Writes as much of a text as it can: it stops at a control character without a short escape, at a surrogate that is
+    /// Writes as much of a text as it can: it stops at a character escaped as <c>\uXXXX</c>, at a surrogate that is
     /// alone, near the end of <paramref name="destination"/> and, without AVX-512, at a unit from U+0800 on.
     /// </summary>
     /// <param name="value">The text.</param>
     /// <param name="destination">Where to write it.</param>
     /// <param name="written">The bytes written.</param>
     /// <returns>The units written.</returns>
-    public static int Write(ReadOnlySpan<char> value, Span<byte> destination, out int written)
+    public static int Write<TEscapes>(ReadOnlySpan<char> value, Span<byte> destination, out int written)
+        where TEscapes : struct
     {
         ReadOnlySpan<ushort> source = CodeUnits.Of(value);
-        return Uses512 ? Write512(source, destination, out written) : Write256(source, destination, out written);
+        return Uses512 ? Write512<TEscapes>(source, destination, out written) : Write256<TEscapes>(source, destination, out written);
     }
 
     // ------------------------------------------------------------------ 16 units at a time
 
-    private static int Write512(ReadOnlySpan<ushort> source, Span<byte> destination, out int written)
+    private static int Write512<TEscapes>(ReadOnlySpan<ushort> source, Span<byte> destination, out int written)
+        where TEscapes : struct
     {
         int read = 0, position = 0;
         while (read <= source.Length - 16 && position <= destination.Length - Room)
@@ -56,9 +57,9 @@ internal static partial class Utf16Text
             Vector512<uint> units = Avx512F.ConvertToVector512UInt32(Vector256.Create(source.Slice(read)));
             Vector512<uint> made = Make(units);
             int done = 16;
-            if (IsRare(units))
+            if (IsRare(units) || (typeof(TEscapes) == typeof(HtmlEscapes) && IsHtml(units) != Vector512<uint>.Zero))
             {
-                made = MakeRare(units, made, out int stop);
+                made = MakeRare<TEscapes>(units, made, out int stop);
                 done = stop;
             }
             Vector512<byte> kept = ~Vector512.Equals(made.AsByte(), Vector512<byte>.Zero);
@@ -66,6 +67,16 @@ internal static partial class Utf16Text
             int count = BitOperations.PopCount(kept.ExtractMostSignificantBits());
             read += done;
             position += count;
+            if (typeof(TEscapes) == typeof(HtmlEscapes) && done != 16)
+            {
+                int escape = Escaping.TryWriteLong(source[read], destination.Slice(position));
+                if (escape != 0)
+                {
+                    read++;
+                    position += escape;
+                    continue;
+                }
+            }
             if (done == 0)
             {
                 written = position;
@@ -78,7 +89,8 @@ internal static partial class Utf16Text
                 {
                     Vector512<ushort> many = Vector512.Create(source.Slice(read));
                     if (Vector512.GreaterThanOrEqualAny(many - Vector512.Create((ushort)0x20), Vector512.Create((ushort)0x60))
-                        || Vector512.EqualsAny(many, Vector512.Create((ushort)'"')) || Vector512.EqualsAny(many, Vector512.Create((ushort)'\\')))
+                        || Vector512.EqualsAny(many, Vector512.Create((ushort)'"')) || Vector512.EqualsAny(many, Vector512.Create((ushort)'\\'))
+                        || (typeof(TEscapes) == typeof(HtmlEscapes) && (Vector512.EqualsAny(many | Vector512.Create((ushort)2), Vector512.Create((ushort)'>')) || Vector512.EqualsAny(many | Vector512.Create((ushort)1), Vector512.Create((ushort)'\'')))))
                     {
                         break;
                     }
@@ -88,19 +100,27 @@ internal static partial class Utf16Text
                 }
             }
         }
-        written = position;
-        if (read < source.Length && position <= destination.Length - Room && read > source.Length - 16)
+        while (read < source.Length && position <= destination.Length - Room && read > source.Length - 16)
         {
-            read += WriteLast512(source, read, destination.Slice(position), out int last);
-            written += last;
+            read += WriteLast512<TEscapes>(source, read, destination.Slice(position), out int last);
+            position += last;
+            int escape = typeof(TEscapes) == typeof(HtmlEscapes) && read < source.Length ? Escaping.TryWriteLong(source[read], destination.Slice(position)) : 0;
+            if (escape == 0)
+            {
+                break;
+            }
+            read++;
+            position += escape;
         }
+        written = position;
         return read;
     }
 
     /// <summary>Writes the units from <paramref name="read"/> on, fewer than 16.</summary>
     /// <remarks>Not in the loop of <see cref="Write512"/>, which keeps its registers without it.</remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int WriteLast512(ReadOnlySpan<ushort> source, int read, Span<byte> destination, out int written)
+    private static int WriteLast512<TEscapes>(ReadOnlySpan<ushort> source, int read, Span<byte> destination, out int written)
+        where TEscapes : struct
     {
         // They are the last lanes of the vector. A letter stands in for the others, and nothing is made of them.
         int absent = 16 - (source.Length - read);
@@ -109,9 +129,9 @@ internal static partial class Utf16Text
         units = Vector512.ConditionalSelect(present, units, Vector512.Create((uint)'a'));
         Vector512<uint> made = Make(units);
         int done = 16;
-        if (IsRare(units))
+        if (IsRare(units) || (typeof(TEscapes) == typeof(HtmlEscapes) && IsHtml(units) != Vector512<uint>.Zero))
         {
-            made = MakeRare(units, made, out int stop);
+            made = MakeRare<TEscapes>(units, made, out int stop);
             done = stop;
         }
         made &= present;
@@ -139,17 +159,32 @@ internal static partial class Utf16Text
     private static Vector512<uint> IsEscaped(Vector512<uint> units)
         => Vector512.LessThan(units, Vector512.Create(0x20u)) | Vector512.Equals(units, Vector512.Create((uint)'"')) | Vector512.Equals(units, Vector512.Create((uint)'\\'));
 
-    /// <summary>Completes <see cref="Make(Vector512{uint})"/> with the short escapes and the surrogate pairs.</summary>
+    /// <summary>The characters that only <see cref="HtmlEscapes"/> escape, all as <c>\uXXXX</c>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<uint> IsHtml(Vector512<uint> units) => IsMarkup(units) | Vector512.Equals(units | Vector512.Create(1u), Vector512.Create(0x2029u));
+
+    // Two comparisons for four characters: < and > differ in one bit, & and ' too.
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<uint> IsMarkup(Vector512<uint> units)
+        => Vector512.Equals(units | Vector512.Create(2u), Vector512.Create((uint)'>')) | Vector512.Equals(units | Vector512.Create(1u), Vector512.Create((uint)'\''));
+
+    /// <summary>Completes <see cref="Make"/> with the short escapes and the surrogate pairs.</summary>
     /// <param name="units">The units.</param>
     /// <param name="made">Their bytes, right for the other units.</param>
     /// <param name="stop">The units done: nothing is made of those from the first that is to be written another way.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector512<uint> MakeRare(Vector512<uint> units, Vector512<uint> made, out int stop)
+    private static Vector512<uint> MakeRare<TEscapes>(Vector512<uint> units, Vector512<uint> made, out int stop)
+        where TEscapes : struct
     {
         Vector512<uint> escaped = IsEscaped(units);
         Vector512<uint> letters = Vector512.ConditionalSelect(Vector512.LessThan(units, Vector512.Create(0x40u)), Avx512Vbmi.PermuteVar64x8(ShortForms512, units.AsByte()).AsUInt32(), units);
         made = Vector512.ConditionalSelect(escaped, (letters << 16) | Vector512.Create((uint)'\\' << 8), made);
         uint stops = (uint)(Vector512.Equals(letters, Vector512<uint>.Zero) & escaped).ExtractMostSignificantBits();
+        if (typeof(TEscapes) == typeof(HtmlEscapes))
+        {
+            stops |= (uint)IsHtml(units).ExtractMostSignificantBits();
+        }
 
         Vector512<uint> half = units & Vector512.Create(0xFC00u);
         Vector512<uint> isHigh = Vector512.Equals(half, Vector512.Create(0xD800u));
@@ -231,7 +266,8 @@ internal static partial class Utf16Text
     // 256-bit vectors were no faster than .NET.
 
     /// <summary><see cref="Write512"/> with vectors of 256 bits.</summary>
-    private static int Write256(ReadOnlySpan<ushort> source, Span<byte> destination, out int written)
+    private static int Write256<TEscapes>(ReadOnlySpan<ushort> source, Span<byte> destination, out int written)
+        where TEscapes : struct
     {
         int read = 0, position = 0;
         if (source.IsEmpty || source[0] >= 0x800)
@@ -241,7 +277,7 @@ internal static partial class Utf16Text
         }
         if (source.Length < 16)
         {
-            return WriteShort256(source, destination, out written);
+            return WriteShort256<TEscapes>(source, destination, out written);
         }
         while (read < source.Length && position <= destination.Length - Room)
         {
@@ -249,7 +285,7 @@ internal static partial class Utf16Text
             // place.
             int from = Math.Min(read, source.Length - 16);
             Vector256<ushort> units = Vector256.Create(source.Slice(from));
-            Vector256<ushort> made = MakePairs(units, out uint two, out uint stops);
+            Vector256<ushort> made = MakePairs<TEscapes>(units, out uint two, out uint stops);
             position -= Length(two, read - from);
             int half = Length(two, 8);
             Squeeze(made.GetLower(), two & 0xFF).CopyTo(destination.Slice(position));
@@ -269,7 +305,8 @@ internal static partial class Utf16Text
                 while (read <= source.Length - 16 && position <= destination.Length - Room)
                 {
                     units = Vector256.Create(source.Slice(read));
-                    if ((Vector256.GreaterThanOrEqual(units - Vector256.Create((ushort)0x20), Vector256.Create((ushort)0x60)) | IsQuoteOrBackslash(units)) != Vector256<ushort>.Zero)
+                    if ((Vector256.GreaterThanOrEqual(units - Vector256.Create((ushort)0x20), Vector256.Create((ushort)0x60)) | IsQuoteOrBackslash(units)) != Vector256<ushort>.Zero
+                        || (typeof(TEscapes) == typeof(HtmlEscapes) && IsMarkup(units) != Vector256<ushort>.Zero))
                     {
                         break;
                     }
@@ -284,7 +321,8 @@ internal static partial class Utf16Text
     }
 
     /// <summary><see cref="Write256"/> for fewer than 16 units.</summary>
-    private static int WriteShort256(ReadOnlySpan<ushort> source, Span<byte> destination, out int written)
+    private static int WriteShort256<TEscapes>(ReadOnlySpan<ushort> source, Span<byte> destination, out int written)
+        where TEscapes : struct
     {
         written = 0;
         if (destination.Length < Room)
@@ -315,7 +353,7 @@ internal static partial class Utf16Text
             Vector256<ushort> present = Vector256.LessThan(Vector256<ushort>.Indices, Vector256.Create((ushort)source.Length));
             units = Vector256.ConditionalSelect(present, units, Vector256.Create((ushort)'a'));
         }
-        Vector256<ushort> made = MakePairs(units, out uint two, out uint stops);
+        Vector256<ushort> made = MakePairs<TEscapes>(units, out uint two, out uint stops);
         Squeeze(made.GetLower(), two & 0xFF).CopyTo(destination);
         int stop = stops == 0 ? 16 : BitOperations.TrailingZeroCount(stops) / 2;
         if (source.Length >= 8)
@@ -335,7 +373,8 @@ internal static partial class Utf16Text
     /// <param name="two">The lanes whose two bytes are to be kept, one bit each.</param>
     /// <param name="stops">The units to be written another way, those from U+0800 on too, two bits each.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<ushort> MakePairs(Vector256<ushort> units, out uint two, out uint stops)
+    private static Vector256<ushort> MakePairs<TEscapes>(Vector256<ushort> units, out uint two, out uint stops)
+        where TEscapes : struct
     {
         Vector256<ushort> one = LessThan(units, 0x80);
         Vector256<ushort> made = (units >> 6) | ((units << 8) & Vector256.Create((ushort)0x3F00)) | Vector256.Create((ushort)0x80C0);
@@ -343,6 +382,10 @@ internal static partial class Utf16Text
         Vector256<ushort> controls = LessThan(units, 0x20);
         Vector256<ushort> escaped = controls | IsQuoteOrBackslash(units);
         Vector256<ushort> beyond = Vector256.GreaterThan((units >> 11).AsInt16(), Vector256<short>.Zero).AsUInt16();
+        if (typeof(TEscapes) == typeof(HtmlEscapes))
+        {
+            beyond |= IsMarkup(units); // escaped in six bytes, which this does not write
+        }
         stops = 0;
         if ((escaped | beyond) != Vector256<ushort>.Zero)
         {
@@ -373,4 +416,8 @@ internal static partial class Utf16Text
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<ushort> IsQuoteOrBackslash(Vector256<ushort> units)
         => Vector256.Equals(units, Vector256.Create((ushort)'"')) | Vector256.Equals(units, Vector256.Create((ushort)'\\'));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<ushort> IsMarkup(Vector256<ushort> units)
+        => Vector256.Equals(units | Vector256.Create((ushort)2), Vector256.Create((ushort)'>')) | Vector256.Equals(units | Vector256.Create((ushort)1), Vector256.Create((ushort)'\''));
 }

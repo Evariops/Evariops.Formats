@@ -3,7 +3,9 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using System.Text.Unicode;
 using Evariops.Formats.SimdJson.Internal;
@@ -426,28 +428,45 @@ public ref partial struct SimdJsonWriter
         {
             Grow(value.Length + 2);
         }
-        if (!_escapeHtml)
+        if (_escapeHtml)
         {
-            int written = JsonStringWriter.TryWriteAscii(value, _buffer.Slice(_position));
-            if (written != 0)
-            {
-                _position += written;
-                return;
-            }
+            WriteHtmlString(value);
+            return;
         }
-        WriteMixedString(value);
+        int written = JsonStringWriter.TryWriteAscii<MinimalEscapes>(value, _buffer.Slice(_position));
+        if (written != 0)
+        {
+            _position += written;
+            return;
+        }
+        WriteMixedString<MinimalEscapes>(value);
+    }
+
+    // Not where the other escaping is, whose code it would double.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WriteHtmlString(scoped ReadOnlySpan<char> value)
+    {
+        int written = JsonStringWriter.TryWriteAscii<HtmlEscapes>(value, _buffer.Slice(_position));
+        if (written != 0)
+        {
+            _position += written;
+            return;
+        }
+        WriteMixedString<HtmlEscapes>(value);
     }
 
     /// <summary>A string with escapes or text beyond ASCII, or one so large that the output gets it in parts.</summary>
-    private void WriteMixedString(scoped ReadOnlySpan<char> value)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WriteMixedString<TEscapes>(scoped ReadOnlySpan<char> value)
+        where TEscapes : struct
     {
         WriteByte((byte)'"');
-        bool inOnePass = !_escapeHtml && Utf16Text.IsSupported;
+        bool inOnePass = Utf16Text.IsSupported;
         while (!value.IsEmpty)
         {
             if (inOnePass)
             {
-                value = value.Slice(Utf16Text.Write(value, _buffer.Slice(_position), out int written));
+                value = value.Slice(Utf16Text.Write<TEscapes>(value, _buffer.Slice(_position), out int written));
                 _position += written;
                 if (value.IsEmpty)
                 {
@@ -459,7 +478,7 @@ public ref partial struct SimdJsonWriter
                     continue;
                 }
             }
-            int special = _escapeHtml ? value.IndexOfAny(Escaping.Utf16Html) : value.IndexOfAny(Escaping.Utf16);
+            int special = value.IndexOfAny(typeof(TEscapes) == typeof(HtmlEscapes) ? Escaping.Utf16Html : Escaping.Utf16);
             if (special < 0)
             {
                 WriteUtf16(value);
@@ -480,6 +499,20 @@ public ref partial struct SimdJsonWriter
     /// <exception cref="ArgumentException"><paramref name="utf8Value"/> is not valid UTF-8.</exception>
     public void WriteString(scoped ReadOnlySpan<byte> utf8Value)
     {
+        if (Vector256.IsHardwareAccelerated)
+        {
+            if ((long)utf8Value.Length + 2 > _buffer.Length - _position && utf8Value.Length <= 1 << 24)
+            {
+                Grow(utf8Value.Length + 2);
+            }
+            int written = _escapeHtml ? Utf8StringWriter.TryCopy<HtmlEscapes>(utf8Value, _buffer.Slice(_position), out bool isAscii)
+                : Utf8StringWriter.TryCopy<MinimalEscapes>(utf8Value, _buffer.Slice(_position), out isAscii);
+            if (written != 0 && (isAscii || Utf8.IsValid(utf8Value)))
+            {
+                _position += written;
+                return;
+            }
+        }
         if (!Utf8.IsValid(utf8Value))
         {
             ThrowInvalidUtf8(nameof(utf8Value));
@@ -584,38 +617,95 @@ public ref partial struct SimdJsonWriter
     // ------------------------------------------------------------------ internals
 
     /// <summary>Writes a string that is valid UTF-8 (from a parsed document), escaped.</summary>
-    internal void WriteValidUtf8String(scoped ReadOnlySpan<byte> value)
+    private void WriteValidUtf8String(scoped ReadOnlySpan<byte> value)
+    {
+        if (_escapeHtml)
+        {
+            WriteValidUtf8String<HtmlEscapes>(value);
+        }
+        else
+        {
+            WriteValidUtf8String<MinimalEscapes>(value);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WriteValidUtf8String<TEscapes>(scoped ReadOnlySpan<byte> value)
+        where TEscapes : struct
     {
         WriteByte((byte)'"');
+        if (Vector256.IsHardwareAccelerated)
+        {
+            value = value.Slice(WriteBlocks<TEscapes>(value));
+        }
         while (true)
         {
-            int special = _escapeHtml ? value.IndexOfAny(Escaping.Utf8Html) : value.IndexOfAny(Escaping.Utf8);
+            int special = value.IndexOfAny(typeof(TEscapes) == typeof(HtmlEscapes) ? Escaping.Utf8Html : Escaping.Utf8);
             if (special < 0)
             {
                 WriteRaw(value);
                 break;
             }
             WriteRaw(value.Slice(0, special));
-            byte b = value[special];
-            if (b == 0xE2)
-            {
-                // EscapeHtml only: U+2028 and U+2029 (E2 80 A8, E2 80 A9) are escaped, the other characters copied.
-                if (value.Length > special + 2 && value[special + 1] == 0x80 && value[special + 2] is 0xA8 or 0xA9)
-                {
-                    WriteEscape(value[special + 2] == 0xA8 ? '\u2028' : '\u2029');
-                    value = value.Slice(special + 3);
-                }
-                else
-                {
-                    WriteByte(b);
-                    value = value.Slice(special + 1);
-                }
-                continue;
-            }
-            WriteEscape((char)b);
-            value = value.Slice(special + 1);
+            value = value.Slice(special + WriteEscapeAt<TEscapes>(value, special));
         }
         WriteByte((byte)'"');
+    }
+
+    /// <summary>Writes a string 32 bytes at a time, escaped.</summary>
+    /// <returns>The bytes done: less than 32 are left.</returns>
+    private int WriteBlocks<TEscapes>(scoped ReadOnlySpan<byte> text)
+        where TEscapes : struct
+    {
+        int read = 0;
+        while (text.Length - read >= 32)
+        {
+            Span<byte> span = Reserve(32);
+            int copied = 0;
+            uint special;
+            do
+            {
+                Vector256<byte> bytes = Vector256.Create(text.Slice(read, 32));
+                bytes.CopyTo(span.Slice(copied));
+                special = Utf8StringWriter.Escaped(bytes).ExtractMostSignificantBits();
+                if (typeof(TEscapes) == typeof(HtmlEscapes))
+                {
+                    special |= Utf8StringWriter.Html(bytes).ExtractMostSignificantBits();
+                }
+                int plain = special == 0 ? 32 : BitOperations.TrailingZeroCount(special);
+                copied += plain;
+                read += plain;
+            }
+            while (special == 0 && text.Length - read >= 32 && span.Length - copied >= 32);
+            _position += copied;
+            if (special != 0)
+            {
+                read += WriteEscapeAt<TEscapes>(text, read);
+            }
+        }
+        return read;
+    }
+
+    /// <summary>Escapes the character at <paramref name="at"/>, one of <see cref="Escaping.Utf8"/> or <see cref="Escaping.Utf8Html"/>.</summary>
+    /// <returns>The bytes read.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int WriteEscapeAt<TEscapes>(scoped ReadOnlySpan<byte> text, int at)
+        where TEscapes : struct
+    {
+        byte b = text[at];
+        if (typeof(TEscapes) != typeof(HtmlEscapes) || b != 0xE2)
+        {
+            WriteEscape((char)b);
+            return 1;
+        }
+        // U+2028 and U+2029 (E2 80 A8, E2 80 A9) are escaped, the other characters copied.
+        if (text.Length > at + 2 && text[at + 1] == 0x80 && text[at + 2] is 0xA8 or 0xA9)
+        {
+            WriteEscape(text[at + 2] == 0xA8 ? '\u2028' : '\u2029');
+            return 3;
+        }
+        WriteByte(b);
+        return 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -81,11 +81,11 @@ public ref partial struct SimdJsonWriter
                     break;
                 case TapeType.Key:
                 case TapeType.String:
-                    int written = _escapeHtml ? 0 : TryCopyString(strings, word, buffer.Slice(position));
+                    int written = _escapeHtml ? TryCopyHtmlString(strings, word, buffer.Slice(position)) : TryCopyString<MinimalEscapes>(strings, word, buffer.Slice(position));
                     if (written == 0)
                     {
                         _position = position;
-                        WriteOtherString(strings, word);
+                        WriteValidUtf8String(SimdJsonElement.StringAt(strings, word));
                         WriteByte((byte)':');
                         position = _position - 1;
                         buffer = _buffer;
@@ -147,11 +147,12 @@ public ref partial struct SimdJsonWriter
     }
 
     /// <summary>
-    /// Copies a string with its quotes and a colon, checked for escapes in the same pass. The minimal escaping only.
+    /// Copies a string with its quotes and a colon, checked for escapes in the same pass.
     /// </summary>
-    /// <returns>The bytes written without the colon, or 0 when the string is for <see cref="WriteOtherString"/>.</returns>
+    /// <returns>The bytes written without the colon, or 0 when the string is for <see cref="WriteValidUtf8String"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int TryCopyString(byte[] strings, ulong word, Span<byte> destination)
+    private static int TryCopyString<TEscapes>(byte[] strings, ulong word, Span<byte> destination)
+        where TEscapes : struct
     {
         int length = (int)((uint)(word >> TapeType.StringLengthShift) & TapeType.LongString);
         int offset = (int)(word & 0x7FFFFFFF);
@@ -166,7 +167,11 @@ public ref partial struct SimdJsonWriter
         {
             Vector256<byte> bytes = Vector256.Create(strings.AsSpan(offset + at, 32));
             bytes.CopyTo(destination.Slice(1 + at));
-            uint special = MustEscape(bytes);
+            uint special = Utf8StringWriter.Escaped(bytes).ExtractMostSignificantBits();
+            if (typeof(TEscapes) == typeof(HtmlEscapes))
+            {
+                special |= Utf8StringWriter.Html(bytes).ExtractMostSignificantBits();
+            }
             if (special != 0 && at + BitOperations.TrailingZeroCount(special) < length)
             {
                 return 0;
@@ -179,62 +184,9 @@ public ref partial struct SimdJsonWriter
         return length + 2;
     }
 
-    /// <summary>A bit for each byte that a string must escape.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint MustEscape(Vector256<byte> bytes)
-        => (Vector256.LessThan(bytes, Vector256.Create((byte)0x20))
-            | Vector256.Equals(bytes, Vector256.Create((byte)'"')) | Vector256.Equals(bytes, Vector256.Create((byte)'\\'))).ExtractMostSignificantBits();
-
-    /// <summary>Writes a string that has characters to escape, or no room yet.</summary>
+    // Not in the loop of the document, whose code it would double.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void WriteOtherString(byte[] strings, ulong word)
-    {
-        ReadOnlySpan<byte> text = SimdJsonElement.StringAt(strings, word);
-        if (_escapeHtml || !Vector256.IsHardwareAccelerated)
-        {
-            WriteValidUtf8String(text);
-            return;
-        }
-        WriteByte((byte)'"');
-        while (text.Length >= 32)
-        {
-            Span<byte> span = Reserve(32);
-            int copied = 0;
-            uint special;
-            do
-            {
-                Vector256<byte> bytes = Vector256.Create(text.Slice(copied, 32));
-                bytes.CopyTo(span.Slice(copied));
-                special = MustEscape(bytes);
-                copied += special == 0 ? 32 : BitOperations.TrailingZeroCount(special);
-            }
-            while (special == 0 && text.Length - copied >= 32 && span.Length - copied >= 32);
-            _position += copied;
-            if (special != 0)
-            {
-                WriteEscape((char)text[copied++]);
-            }
-            text = text.Slice(copied);
-        }
-        WriteEndOfString(text);
-        WriteByte((byte)'"');
-    }
-
-    /// <summary>Writes less than 32 bytes of a string.</summary>
-    private void WriteEndOfString(scoped ReadOnlySpan<byte> text)
-    {
-        while (true)
-        {
-            int special = text.IndexOfAny(Escaping.Utf8);
-            WriteRaw(special < 0 ? text : text.Slice(0, special));
-            if (special < 0)
-            {
-                return;
-            }
-            WriteEscape((char)text[special]);
-            text = text.Slice(special + 1);
-        }
-    }
+    private static int TryCopyHtmlString(byte[] strings, ulong word, Span<byte> destination) => TryCopyString<HtmlEscapes>(strings, word, destination);
 
     /// <summary>Writes the pairs of numbers from <paramref name="index"/> on, four at a time, as many as there is room for.</summary>
     /// <returns>The tape index after them: that of the first one when they must be written another way.</returns>

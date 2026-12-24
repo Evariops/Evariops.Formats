@@ -236,7 +236,7 @@ public class VectorPathTests
                 text[i] = (char)(' ' + (i * 7 % 95));
                 text[i] = text[i] is '"' or '\\' ? '\u007f' : text[i];
             }
-            Assert.Equal(length + 2, JsonStringWriter.TryWriteAscii(text, destination));
+            Assert.Equal(length + 2, JsonStringWriter.TryWriteAscii<MinimalEscapes>(text, destination));
             Assert.Equal("\"" + new string(text) + "\"", Encoding.ASCII.GetString(destination, 0, length + 2));
             for (int at = 0; at < length; at++)
             {
@@ -244,7 +244,7 @@ public class VectorPathTests
                 {
                     char[] changed = [.. text];
                     changed[at] = c;
-                    Assert.True(JsonStringWriter.TryWriteAscii(changed, destination) == 0, $"U+{(int)c:X4} at {at} of {length}");
+                    Assert.True(JsonStringWriter.TryWriteAscii<MinimalEscapes>(changed, destination) == 0, $"U+{(int)c:X4} at {at} of {length}");
                 }
             }
         }
