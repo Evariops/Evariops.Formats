@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
@@ -136,6 +137,23 @@ internal static class Iso8601
 
     public static bool TryParse(ReadOnlySpan<byte> source, out DateOnly value)
     {
+        if (source.Length == 10)
+        {
+            // The digits become their values and the separators zero: a byte that is not what it must be has a bit of the mask.
+            ulong digits = BinaryPrimitives.ReadUInt64LittleEndian(source) ^ 0x2D30302D30303030;   // 0000-00-
+            uint last = BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(8)) ^ 0x3030u;
+            if (((digits | (digits + 0x0006060006060606)) & 0xFFF0F0FFF0F0F0F0) == 0 && ((last | (last + 0x0606)) & 0xFFFFF0F0) == 0)
+            {
+                ulong pairs = (digits * 10) + (digits >> 8);   // the number of two digits that starts at each byte
+                int year = ((int)(pairs & 0xFF) * 100) + (int)((pairs >> 16) & 0xFF), month = (int)((pairs >> 40) & 0xFF);
+                int day = (int)(((last & 0xFF) * 10) + (last >> 8));
+                if (IsDate(year, month, day))
+                {
+                    value = DateOnly.FromDayNumber(DayNumber(year, month, day));
+                    return true;
+                }
+            }
+        }
         if (TryParseParts(source, out Parts parts) && parts.DateOnly && TryCreateDateTime(parts, DateTimeKind.Unspecified, out DateTime date))
         {
             value = DateOnly.FromDateTime(date);
@@ -179,8 +197,7 @@ internal static class Iso8601
         ulong date = pairs.ToScalar(), time = pairs.GetElement(1);
         int year = ((int)(date & 0xFF) * 100) + (int)((date >> 16) & 0xFF), month = (int)((date >> 32) & 0xFF), day = (int)(date >> 48);
         uint hour = (uint)(time & 0xFF), minute = (uint)((time >> 16) & 0xFF), second = (uint)(time >> 32);
-        if (year == 0 || (uint)(month - 1) >= 12 || hour > 23 || minute > 59 || second > 59
-            || ((uint)(day - 1) >= 28 && (uint)(day - 1) >= DateTime.DaysInMonth(year, month)))
+        if (!IsDate(year, month, day) || hour > 23 || minute > 59 || second > 59)
         {
             return false;
         }
@@ -204,25 +221,65 @@ internal static class Iso8601
         }
 
         uint fraction = 0;
-        if (end != 19)
+        if (end != 19 && !TryParseFraction(source, 19, end, out fraction))
         {
-            int count = end - 20;
-            if ((uint)(count - 1) >= KeptFractionDigits || source[19] != (byte)'.')
-            {
-                return false;
-            }
-            // The last bytes of the 8 that end with the fraction; the others make zeros.
-            ulong text = (BinaryPrimitives.ReadUInt64LittleEndian(source.Slice(end - 8)) ^ 0x3030303030303030) & (ulong.MaxValue << (64 - (8 * count)));
-            if (((text | (text + 0x0606060606060606)) & 0xF0F0F0F0F0F0F0F0) != 0)
-            {
-                return false;
-            }
-            fraction = NumberParser.ParseEightDigits(text) * PowersOfTen[KeptFractionDigits - count];
+            return false;
         }
-        int years = year - 1;
-        int days = (years * 365) + (years / 4) - (years / 100) + (years / 400) + (DateTime.IsLeapYear(year) ? DaysToMonth366 : DaysToMonth365)[month - 1] + day - 1;
-        ticks = (days * TimeSpan.TicksPerDay) + (((hour * 3600) + (minute * 60) + second) * TimeSpan.TicksPerSecond) + fraction;
+        ticks = (DayNumber(year, month, day) * TimeSpan.TicksPerDay) + (((hour * 3600) + (minute * 60) + second) * TimeSpan.TicksPerSecond) + fraction;
         return true;
+    }
+
+    /// <summary>Parses the usual forms of a time: <c>hh:mm:ss</c>, less than a day, then 1 to 7 fraction digits or none.</summary>
+    /// <returns>false for any other text, valid or not.</returns>
+    public static bool TryParseUsualTime(ReadOnlySpan<byte> source, out long ticks)
+    {
+        ticks = 0;
+        if (source.Length < 8)
+        {
+            return false;
+        }
+        ulong digits = BinaryPrimitives.ReadUInt64LittleEndian(source) ^ 0x30303A30303A3030;   // 00:00:00, as for a DateOnly
+        ulong pairs = (digits * 10) + (digits >> 8);
+        uint hour = (uint)(pairs & 0xFF), minute = (uint)(pairs >> 24) & 0xFF, second = (uint)(pairs >> 48) & 0xFF, fraction = 0;
+        if (((digits | (digits + 0x0606000606000606)) & 0xF0F0FFF0F0FFF0F0) != 0 || hour > 23 || minute > 59 || second > 59
+            || (source.Length != 8 && !TryParseFraction(source, 8, source.Length, out fraction)))
+        {
+            return false;
+        }
+        ticks = (((hour * 3600) + (minute * 60) + second) * TimeSpan.TicksPerSecond) + fraction;
+        return true;
+    }
+
+    /// <summary>Parses a period and 1 to 7 digits, in ticks, from <paramref name="start"/> (at least 8) to <paramref name="end"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParseFraction(ReadOnlySpan<byte> source, int start, int end, out uint fraction)
+    {
+        int count = end - start - 1;
+        fraction = 0;
+        if ((uint)(count - 1) >= KeptFractionDigits || source[start] != (byte)'.')
+        {
+            return false;
+        }
+        // The last bytes of the 8 that end with the fraction; the others make zeros.
+        ulong text = (BinaryPrimitives.ReadUInt64LittleEndian(source.Slice(end - 8)) ^ 0x3030303030303030) & (ulong.MaxValue << (64 - (8 * count)));
+        if (((text | (text + 0x0606060606060606)) & 0xF0F0F0F0F0F0F0F0) != 0)
+        {
+            return false;
+        }
+        fraction = NumberParser.ParseEightDigits(text) * PowersOfTen[KeptFractionDigits - count];
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsDate(int year, int month, int day)
+        => year != 0 && (uint)(month - 1) < 12 && ((uint)(day - 1) < 28 || (uint)(day - 1) < DateTime.DaysInMonth(year, month));
+
+    /// <summary>The days from 0001-01-01 to a date that <see cref="IsDate"/> accepts.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int DayNumber(int year, int month, int day)
+    {
+        int years = year - 1;
+        return (years * 365) + (years / 4) - (years / 100) + (years / 400) + (DateTime.IsLeapYear(year) ? DaysToMonth366 : DaysToMonth365)[month - 1] + day - 1;
     }
 
     private static ReadOnlySpan<uint> PowersOfTen => [1, 10, 100, 1000, 10_000, 100_000, 1_000_000];
@@ -372,12 +429,7 @@ internal static class Iso8601
     private static bool TryCreateDateTime(in Parts parts, DateTimeKind kind, out DateTime value)
     {
         value = default;
-        if (parts.Year == 0 || (uint)(parts.Month - 1) >= 12)
-        {
-            return false;
-        }
-        uint dayMinusOne = (uint)(parts.Day - 1);
-        if (dayMinusOne >= 28 && dayMinusOne >= DateTime.DaysInMonth(parts.Year, parts.Month))
+        if (!IsDate(parts.Year, parts.Month, parts.Day))
         {
             return false;
         }
@@ -391,9 +443,7 @@ internal static class Iso8601
         {
             return false;
         }
-        ReadOnlySpan<int> days = DateTime.IsLeapYear(parts.Year) ? DaysToMonth366 : DaysToMonth365;
-        int yearMinusOne = parts.Year - 1;
-        int totalDays = (yearMinusOne * 365) + (yearMinusOne / 4) - (yearMinusOne / 100) + (yearMinusOne / 400) + days[parts.Month - 1] + parts.Day - 1;
+        int totalDays = DayNumber(parts.Year, parts.Month, parts.Day);
         if (endOfDay)
         {
             totalDays++;

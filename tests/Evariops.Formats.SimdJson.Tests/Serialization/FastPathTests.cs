@@ -290,6 +290,110 @@ public class FastPathTests
     }
 
     [Fact]
+    public void Days_times_and_durations_are_read_as_System_Text_Json_reads_them()
+    {
+        var parser = new SimdJsonParser();
+        var random = new Random(43);
+        for (int day = 0; day <= DateOnly.MaxValue.DayNumber; day++)
+        {
+            DateOnly date = DateOnly.FromDayNumber(day);
+            Assert.Equal(date, parser.Deserialize<Primitives>(Encoding.UTF8.GetBytes($"{{\"DateOnly\":\"{date:yyyy-MM-dd}\"}}"))!.DateOnly);
+        }
+        for (int i = 0; i < 20_000; i++)
+        {
+            // Every field in its range or just past it, and a fraction of 0 to 9 digits, or a period alone.
+            Check("DateOnly", $"{random.Next(random.Next(20) == 0 ? 3 : 10_000):D4}-{random.Next(random.Next(8) == 0 ? 14 : 13):D2}-{random.Next(33):D2}");
+            string time = $"{random.Next(random.Next(8) == 0 ? 26 : 24):D2}:{random.Next(random.Next(8) == 0 ? 62 : 60):D2}:{random.Next(random.Next(8) == 0 ? 62 : 60):D2}";
+            CheckTime(time + (random.Next(3) == 0 ? "" : "." + random.Next(1_000_000_000).ToString("D9", CultureInfo.InvariantCulture)[..random.Next(10)]));
+        }
+
+        // Every other byte in every place.
+        foreach (string text in (ReadOnlySpan<string>)["2026-07-14", "01:02:03", "01:02:03.4", "01:02:03.4567891"])
+        {
+            for (int position = 0; position < text.Length; position++)
+            {
+                for (char c = ' '; c < 0x7F; c++)
+                {
+                    if (c is not ('"' or '\\'))
+                    {
+                        CheckOne(text[..position] + c + text[(position + 1)..]);
+                    }
+                }
+                CheckOne(text[..position] + "\u00e9" + text[(position + 1)..]);
+                CheckOne(text.Remove(position, 1));
+            }
+
+            void CheckOne(string other)
+            {
+                if (text.Contains(':'))
+                {
+                    CheckTime(other);
+                }
+                else
+                {
+                    Check("DateOnly", other);
+                }
+            }
+        }
+
+        void CheckTime(string text)
+        {
+            Check("TimeOnly", text);
+            Check("TimeSpan", text);
+        }
+
+        void Check(string member, string text)
+        {
+            byte[] json = Encoding.UTF8.GetBytes($"{{\"{member}\":\"{text}\"}}");
+            Primitives? expected;
+            try
+            {
+                expected = JsonSerializer.Deserialize<Primitives>(json);
+            }
+            catch (JsonException)
+            {
+                expected = null;
+            }
+            Primitives? actual = parser.TryDeserialize(json, out Primitives? value) == SimdJsonError.None ? value : null;
+            Assert.True((expected?.DateOnly, expected?.TimeOnly, expected?.TimeSpan) == (actual?.DateOnly, actual?.TimeOnly, actual?.TimeSpan), $"{member} {text}");
+        }
+    }
+
+    [Fact]
+    public void Bytes_of_every_length_are_read_from_Base64()
+    {
+        var parser = new SimdJsonParser();
+        var random = new Random(44);
+        for (int length = 0; length <= 300; length++)
+        {
+            byte[] bytes = new byte[length];
+            random.NextBytes(bytes);
+            string text = Convert.ToBase64String(bytes);
+            Assert.Equal(bytes, Read(text));
+            Assert.Equal(bytes, Read(text.Insert(random.Next(text.Length + 1), "    ")));   // .NET skips white space
+            if (length == 0)
+            {
+                continue;
+            }
+            foreach (string wrong in (ReadOnlySpan<string>)[text + "=", text + "A===", text[..^1], text[..^1] + "*", "=" + text[1..], "====" + text, text.Remove(random.Next(text.Length), 1).Insert(random.Next(text.Length), "\u00e9")])
+            {
+                byte[]? expected;
+                try
+                {
+                    expected = JsonSerializer.Deserialize<byte[]>("\"" + wrong + "\"");
+                }
+                catch (JsonException)
+                {
+                    expected = null;
+                }
+                Assert.Equal(expected, Read(wrong));
+            }
+        }
+
+        byte[]? Read(string text) => parser.TryDeserialize(Encoding.UTF8.GetBytes("{\"Bytes\":\"" + text + "\"}"), out Primitives? value) == SimdJsonError.None ? value!.Bytes : null;
+    }
+
+    [Fact]
     public void Decimals_are_read_as_System_Text_Json_reads_them()
     {
         var parser = new SimdJsonParser();

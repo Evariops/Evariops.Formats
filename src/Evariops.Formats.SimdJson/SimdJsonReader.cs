@@ -256,9 +256,19 @@ public ref partial struct SimdJsonReader
     /// <summary>The current string as a <see cref="TimeSpan"/> in the constant format (<c>[-][d.]hh:mm[:ss[.fffffff]]</c>), as System.Text.Json.</summary>
     public readonly bool TryGetTimeSpan(out TimeSpan value)
     {
+        if (!TryGetStringBytes(out ReadOnlySpan<byte> utf8))
+        {
+            value = default;
+            return false;
+        }
+        if (Iso8601.TryParseUsualTime(utf8, out long ticks))
+        {
+            value = new TimeSpan(ticks);
+            return true;
+        }
         // The lengths System.Text.Json accepts (it bounds the text as it appears in the input, up to six bytes per
         // character, so that leading zeros may make it longer than the longest canonical form).
-        if (TryGetStringBytes(out ReadOnlySpan<byte> utf8) && utf8.Length is >= 1 and <= 156
+        if (utf8.Length is >= 1 and <= 156
             && ((uint)(utf8[0] - '0') <= 9 || utf8[0] == (byte)'-')
             && Utf8Parser.TryParse(utf8, out value, out int consumed, 'c') && consumed == utf8.Length)
         {
@@ -271,7 +281,17 @@ public ref partial struct SimdJsonReader
     /// <summary>The current string as a <see cref="TimeOnly"/> (<c>HH:mm[:ss[.fffffff]]</c>), as System.Text.Json.</summary>
     public readonly bool TryGetTimeOnly(out TimeOnly value)
     {
-        if (TryGetStringBytes(out ReadOnlySpan<byte> utf8) && utf8.Length is >= 3 and <= 96 && (uint)(utf8[0] - '0') <= 9)
+        if (!TryGetStringBytes(out ReadOnlySpan<byte> utf8))
+        {
+            value = default;
+            return false;
+        }
+        if (Iso8601.TryParseUsualTime(utf8, out long ticks))
+        {
+            value = new TimeOnly(ticks);
+            return true;
+        }
+        if (utf8.Length is >= 3 and <= 96 && (uint)(utf8[0] - '0') <= 9)
         {
             // No days and no sign: the first separator is a colon.
             int separator = utf8.IndexOfAny((byte)'.', (byte)':');
@@ -305,6 +325,17 @@ public ref partial struct SimdJsonReader
         {
             value = null;
             return false;
+        }
+        // Without white space, which the decoder skips, the length and the padding give the size of the array.
+        if ((utf8.Length & 3) == 0 && utf8.Length != 0)
+        {
+            int padding = utf8[^1] != (byte)'=' ? 0 : utf8[^2] != (byte)'=' ? 1 : 2;
+            byte[] exact = GC.AllocateUninitializedArray<byte>((utf8.Length / 4 * 3) - padding);
+            if (Base64.DecodeFromUtf8(utf8, exact, out _, out int count) == OperationStatus.Done && count == exact.Length)
+            {
+                value = exact;
+                return true;
+            }
         }
         int max = Base64.GetMaxDecodedFromUtf8Length(utf8.Length);
         byte[]? rented = null;
