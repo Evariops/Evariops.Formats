@@ -11,6 +11,12 @@ internal struct SixteenBytes
     private byte _first;
 }
 
+[InlineArray(64)]
+internal struct SixtyFourBytes
+{
+    private byte _first;
+}
+
 [InlineArray(4)]
 internal struct FourInts
 {

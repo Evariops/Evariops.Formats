@@ -435,7 +435,20 @@ public readonly struct SimdJsonElement
     /// <exception cref="InvalidOperationException">The value is not an object.</exception>
     public bool TryGetProperty(ReadOnlySpan<char> propertyName, out SimdJsonElement value)
     {
-        // Short names: transcode once to UTF-8 on the stack, then compare bytes.
+        // Once to UTF-8, then bytes are compared. Most names are short and ASCII: few bytes to clear, and one pass.
+        var buffer = default(SixtyFourBytes);
+        int quoted = JsonStringWriter.TryWriteAscii(propertyName, buffer);
+        if (quoted != 0)
+        {
+            return TryGetProperty(((ReadOnlySpan<byte>)buffer).Slice(1, quoted - 2), out value);
+        }
+        return TryGetOtherProperty(propertyName, out value);
+    }
+
+    /// <summary>Looks up a property by a name that is long, or has characters that <see cref="JsonStringWriter"/> does not take.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryGetOtherProperty(ReadOnlySpan<char> propertyName, out SimdJsonElement value)
+    {
         if (propertyName.Length <= 128)
         {
             Span<byte> utf8 = stackalloc byte[128 * 3];

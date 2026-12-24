@@ -64,6 +64,28 @@ public class DocumentWriteTests
     }
 
     [Fact]
+    public void Properties_by_name()
+    {
+        // The names: every length around those of the vectors, ASCII or not, with characters that JSON escapes.
+        var names = new List<string> { "", "\"", "a\"b", "back\\slash", "\n", "é", "日本", "😀", "e\u0301", "\u007F" };
+        names.AddRange(Enumerable.Range(1, 200).Select(i => new string((char)('a' + (i % 26)), i)));
+        names.AddRange(Enumerable.Range(1, 140).Select(i => new string('a', i) + "é"));
+        var parser = new SimdJsonParser();
+        SimdJsonElement root = parser.Parse(Encoding.UTF8.GetBytes('{' + string.Join(",", names.Select((name, i) => $"{System.Text.Json.JsonSerializer.Serialize(name)}:{i}")) + '}'));
+        for (int i = 0; i < names.Count; i++)
+        {
+            Assert.True(root.TryGetProperty(names[i], out SimdJsonElement value), names[i]);
+            Assert.Equal(i, value.GetInt32());
+            Assert.True(root.TryGetProperty(Encoding.UTF8.GetBytes(names[i]), out value));
+            Assert.Equal(i, value.GetInt32());
+            Assert.False(root.TryGetProperty(names[i] + "?", out _));
+            Assert.False(root.TryGetProperty(names[i] + "\uD800", out _));
+        }
+        // Of two names, the first.
+        Assert.Equal(1, parser.Parse("{\"b\":0,\"a\":1,\"a\":2}"u8)["a"].GetInt32());
+    }
+
+    [Fact]
     public async Task Strings_made_by_several_threads()
     {
         // They share the buffers where the text is made.
