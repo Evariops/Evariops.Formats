@@ -4,7 +4,7 @@ namespace Evariops.Formats.SimdJson.Internal;
 
 /// <summary>
 /// A few instances kept for reuse by any thread, for calls too short to share a counter: about two per processor, taken
-/// and put back with one interlocked operation each. The caller bounds what an instance holds.
+/// with one interlocked operation and put back with none. The caller bounds what an instance holds.
 /// </summary>
 /// <remarks>
 /// A search starts at the slot of the current processor, so that processors do not all fight for the first one. That is a
@@ -47,8 +47,10 @@ internal sealed class SharedSlots<T>(int size)
         for (int i = 0; i < size; i++)
         {
             ref T? slot = ref At(home + i);
-            if (slot is null && Interlocked.CompareExchange(ref slot, instance, null) is null)
+            if (slot is null)
             {
+                // Two threads may put theirs here at the same time: one of them is dropped, which is cheaper than to prevent it.
+                Volatile.Write(ref slot, instance);
                 return;
             }
         }

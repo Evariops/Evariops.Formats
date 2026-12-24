@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
@@ -350,12 +351,26 @@ internal static partial class Stage1
 
         if (!rest.IsEmpty)
         {
-            // Last partial block: copied to a buffer padded with spaces so that the kernels always see 64 bytes.
-            // (This stackalloc also keeps the method out of on-stack replacement: it is fully optimized at once.)
+            // Last partial block. (This stackalloc also keeps the method out of on-stack replacement: it is fully optimized at once.)
             Span<byte> block = stackalloc byte[64];
-            block.Fill((byte)' ');
-            rest.CopyTo(block);
-            classifier.Classify(block, out ulong backslash, out ulong quote, out ulong whitespace, out ulong op, out ulong control);
+            ulong backslash, quote, whitespace, op, control;
+            if (!TOutput.WritesChars && Vector256.IsHardwareAccelerated && TryLoadEnd(input, rest.Length, block, out int head, out int shift))
+            {
+                // The bits of each byte are moved to its place, then those past the end say spaces.
+                classifier.Classify(block, out backslash, out quote, out whitespace, out op, out control);
+                backslash = Place(backslash, head, shift);
+                quote = Place(quote, head, shift);
+                op = Place(op, head, shift);
+                control = Place(control, head, shift);
+                whitespace = Place(whitespace, head, shift) | (ulong.MaxValue << rest.Length);
+            }
+            else
+            {
+                // Copied to a buffer padded with spaces so that the kernels always see 64 bytes.
+                block.Fill((byte)' ');
+                rest.CopyTo(block);
+                classifier.Classify(block, out backslash, out quote, out whitespace, out op, out control);
+            }
             if (TOutput.CopiesInput)
             {
                 rest.CopyTo(copy.Slice(idx));
@@ -383,6 +398,78 @@ internal static partial class Stage1
             return SimdJsonError.UnclosedString;
         }
         return count == 0 ? SimdJsonError.Empty : SimdJsonError.None;
+    }
+
+    /// <summary>
+    /// Loads the last <paramref name="count"/> bytes of the input, less than a block, without copying them one after the
+    /// other: a vector read from several stores waits for all of them to reach the cache, which costs a short document more
+    /// than its classification.
+    /// </summary>
+    /// <param name="input">The input.</param>
+    /// <param name="count">The bytes after the last whole block, one at least.</param>
+    /// <param name="block">
+    /// The last 64 bytes of the input; or, when it has less, its first half and its second one, which overlap.
+    /// </param>
+    /// <param name="head">The bytes at the start of the block that are at their place, 0 when there are none.</param>
+    /// <param name="shift">How far the others are after theirs.</param>
+    /// <returns>false when there are bytes beyond ASCII, whose check needs the order of the input, or less than 8 bytes.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]   // the loop of stage 1 keeps its registers
+    private static bool TryLoadEnd(ReadOnlySpan<byte> input, int count, Span<byte> block, out int head, out int shift)
+    {
+        int length = input.Length;
+        Vector256<byte> low, high;
+        if (length >= 64)
+        {
+            low = Vector256.Create(input.Slice(length - 64));
+            high = Vector256.Create(input.Slice(length - 32));
+            head = 0;
+            shift = 64 - count;
+        }
+        else if (length >= 32)
+        {
+            low = Vector256.Create(input);
+            high = Vector256.Create(input.Slice(length - 32));
+            head = 32;
+            shift = 64 - length;
+        }
+        else if (length >= 16)
+        {
+            low = Vector256.Create(Vector128.Create(input), Vector128.Create(input.Slice(length - 16)));
+            high = Vector256.Create((byte)' ');
+            head = 16;
+            shift = 32 - length;
+        }
+        else if (length >= 8)
+        {
+            low = Vector256.Create(Vector128.Create(BinaryPrimitives.ReadUInt64LittleEndian(input), BinaryPrimitives.ReadUInt64LittleEndian(input.Slice(length - 8))).AsByte(), Vector128.Create((byte)' '));
+            high = Vector256.Create((byte)' ');
+            head = 8;
+            shift = 16 - length;
+        }
+        else
+        {
+            head = shift = 0;
+            return false;
+        }
+        // Stored as the kernel loads it.
+        if (Vector512.IsHardwareAccelerated)
+        {
+            Vector512.Create(low, high).CopyTo(block);
+        }
+        else
+        {
+            low.CopyTo(block);
+            high.CopyTo(block.Slice(32));
+        }
+        return (low | high).ExtractMostSignificantBits() == 0;
+    }
+
+    /// <summary>The bits of a block of <see cref="TryLoadEnd"/>, each at the place of its byte in the input.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Place(ulong bits, int head, int shift)
+    {
+        ulong first = (1UL << head) - 1;
+        return (bits & first) | ((bits & ~first) >> shift);
     }
 
     /// <summary>

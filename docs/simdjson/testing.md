@@ -24,7 +24,7 @@ Numbers get their own tests: 600,000 random values and the hard cases (subnormal
 
 ## The kernels agree
 
-Stage 1, which finds the structure of a document, is written four times, once per kernel. Its structural indices must match the scalar kernel's on inputs dense in `\` and `"`, on inputs made only of operators (64 structurals in a block), and at every block boundary. Stage 2 has three copies of its tape builder, specialized by type arguments, and a test compares them word for word.
+Stage 1, which finds the structure of a document, is written four times, once per kernel. Its structural indices must match the scalar kernel's on inputs dense in `\` and `"`, on inputs made only of operators (64 structurals in a block), and at every block boundary. The end of a text, which has a way of its own, must give the same indices as with spaces after it, for every length up to 200. Stage 2 has three copies of its tape builder, specialized by type arguments, and a test compares them word for word.
 
 ## Typed reads and writes
 
