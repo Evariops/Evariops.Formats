@@ -226,7 +226,7 @@ Anything else is a build error that names the member and the reason, never a sil
 
 ### How values convert
 
-As System.Text.Json converts them, and the tests check it value by value. A number fits a numeric type or is refused: `1.0` does not fit an `int`, a `float` beyond its range becomes an infinity, a `decimal` keeps its scale (`12.50` stays `12.50`). Dates are ISO 8601 as System.Text.Json reads them, `T24:00` included, which reads as the next midnight from .NET 11 on: the rule follows the runtime that runs your code, as it does in System.Text.Json. `Guid` uses the `"D"` format, and enum names are matched ignoring case.
+As System.Text.Json converts them, and the tests check it value by value. A number fits a numeric type or is refused: `1.0` does not fit an `int`, a `float` beyond its range becomes an infinity, a `decimal` keeps its scale (`12.50` stays `12.50`). Dates are ISO 8601 as System.Text.Json reads them, `T24:00` included, which reads as the next midnight from .NET 11 on: the rule follows the runtime that runs your code, as it does in System.Text.Json. `Guid` uses the `"D"` format, and enum names are matched ignoring case. An enum value that has several names is written with the first one declared; System.Text.Json may choose another one in an enum of more than 16 members that are not declared in the order of their values.
 
 Unknown properties are skipped, the last of duplicate properties wins, names match case-sensitively, and `null` reads into reference types and `Nullable<T>`.
 

@@ -24,3 +24,4 @@ Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumbers<T>(scoped System.ReadOnlyS
 Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(double[]?[]! values) -> void
 Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(System.Collections.Generic.List<double[]?>! values) -> void
 Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(System.Collections.Generic.List<System.Collections.Generic.List<double>?>! values) -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteRaw(scoped System.ReadOnlySpan<byte> utf8Json, int length) -> void

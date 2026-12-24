@@ -309,6 +309,74 @@ public class ParityTests
         => Assert.Equal(Outcome.Same, Parity.Check($"[SimdJsonSerializable] public partial {declaration} public static class Case {{ public static H Value => {value}; }}",
             "{\"X\":4,\"Y\":5}", "{\"X\":4,\"Y\":\"5\"}", "{\"x\":\"a\"}", "{\"N\":1,\"P\":2,\"Any\":[]}", "{\"\u00E9\":3}"));
 
+    /// <summary>
+    /// Enums of any size, some with holes, repeated values or long names: their names are read by a hash and written from a
+    /// table, or with a switch.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(11)]
+    public void The_names_of_an_enum_are_read_and_written(int seed)
+    {
+        var random = new Random(seed);
+        (string type, long least, long most) = (seed % 6) switch
+        {
+            0 => ("int", -3L, int.MaxValue),
+            1 => ("byte", 0, byte.MaxValue),
+            2 => ("sbyte", sbyte.MinValue, sbyte.MaxValue),
+            3 => ("long", long.MinValue, long.MaxValue),
+            4 => ("ulong", 0, long.MaxValue),
+            _ => ("ushort", ushort.MaxValue - 100, ushort.MaxValue),
+        };
+        int count = ((int[])[2, 3, 5, 8, 17, 33, 64, 70])[seed % 8];
+        var names = new HashSet<string>();
+        while (names.Count < count)
+        {
+            // Names that look alike: the same letters at both ends and in the middle, now and then.
+            int length = random.Next(4) == 0 ? random.Next(1, seed % 3 == 0 ? 40 : 15) : random.Next(3, 9);
+            names.Add("A" + string.Concat(Enumerable.Range(0, length).Select(_ => "abcXYZ_1"[random.Next(8)])));
+        }
+
+        // .NET sorts the names of an enum by value, negative ones last; beyond 16 of them, those of one value lose their order.
+        bool shares = least >= 0 || count <= 16;
+        var members = new List<string>();
+        var spelled = new List<string>();
+        long value = least;
+        foreach (string name in names)
+        {
+            string json = random.Next(6) switch { 0 => name + "\u00E9", 1 => "\u20AC\n" + name, 2 => name + "\"\\", _ => name };
+            members.Add($"{(json == name ? "" : $"[JsonStringEnumMemberName({JsonSerializer.Serialize(json)})] ")}{name} = {value}{(type == "ulong" ? "UL" : "")}");
+            spelled.Add(json);
+            value += random.Next(seed % 4 == 0 ? 4 : 12) switch { 0 when shares => 0, 1 => 2, _ => 1 };
+            Assert.InRange(value, least, most);
+        }
+        string near = string.Join(", ", ((long[])[least, least + 1, value - 2, value - 1, value, value + 1, 0]).Select(v => $"unchecked((E)({v}))"));
+        string code = $"[JsonConverter(typeof(JsonStringEnumConverter))] public enum E : {type} {{ {string.Join(", ", members)} }} "
+            + $"[SimdJsonSerializable] public partial class H {{ public E[] Values {{ get; set; }} = [.. Enum.GetValues<E>(), {near}]; }}";
+
+        var documents = new List<string> { Document([.. spelled]), Document([.. spelled.AsEnumerable().Reverse()]) };
+        foreach (string name in spelled)
+        {
+            int place = random.Next(name.Length);
+            documents.AddRange([Document(name[..place] + "b" + name[(place + 1)..]), Document(name.Remove(place, 1)), Document(name + "\0"), Document(name + "a")]);
+        }
+        documents.AddRange([Document(""), Document(" "), Document("2"), Document("-1"), Document(names.First().ToUpperInvariant()), Document(" " + names.Last() + " "),
+            Document(names.First() + ", " + names.Last()), "{\"Values\":[1,2,300]}", "{\"Values\":[null]}", $"{{\"Values\":[\"\\u0041{names.First()[1..]}\"]}}"]);
+        Assert.Equal(Outcome.Same, Parity.Check(code, [.. documents]));
+
+        static string Document(params string[] values) => $"{{\"Values\":{JsonSerializer.Serialize(values)}}}";
+    }
+
     [Fact]
     public void A_union_is_refused()
     {

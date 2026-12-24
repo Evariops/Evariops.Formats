@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -729,7 +731,7 @@ internal sealed class Emitter
                 Line($"if (reader.TokenType == {Token}.String)");
                 Open();
                 Line("if (!reader.TryGetUtf8String(out global::System.ReadOnlySpan<byte> s)) return false;");
-                if (e.Members.Length > 0)
+                if (e.Members.Length > 0 && !TryEmitReadNameByHash(shape.TypeName, e))
                 {
                     EmitNameSwitch("s", [.. e.Members.Select(m => (Encoding.UTF8.GetBytes(m.JsonName), (System.Action)(() =>
                     {
@@ -874,17 +876,18 @@ internal sealed class Emitter
                 if (e.AsString)
                 {
                     // The first name of each value, as System.Text.Json writes it; undefined values as numbers.
-                    Line($"switch (({e.UnderlyingKeyword})value)");
-                    Open();
                     var written = new HashSet<string>();
-                    foreach (EnumMember member in e.Members)
+                    (string Value, string Name)[] names = [.. e.Members.Where(m => written.Add(m.Value)).Select(m => (m.Value, JsonString(m.JsonName)))];
+                    if (!TryEmitWriteNameByValue(e, names))
                     {
-                        if (written.Add(member.Value))
+                        Line($"switch (({e.UnderlyingKeyword})value)");
+                        Open();
+                        foreach ((string value, string name) in names)
                         {
-                            Line($"case {member.Value}: writer.WriteRaw({Utf8Literal(JsonString(member.JsonName))}); return;");
+                            Line($"case {value}: writer.WriteRaw({Utf8Literal(name)}); return;");
                         }
+                        Close();
                     }
-                    Close();
                 }
                 Line($"writer.WriteNumber(({e.UnderlyingKeyword})value);");
                 break;
@@ -1214,6 +1217,113 @@ internal sealed class Emitter
     private static string Literal(string text) => SymbolDisplay.FormatLiteral(text, quote: true);
 
     private static string Utf8Literal(string text) => Literal(text) + "u8";
+
+    /// <summary>
+    /// Reads the name of an enum's value by a hash of its length and of three of its bytes that gives each name a place of its own,
+    /// then one comparison, where a switch would mispredict values that look random.
+    /// </summary>
+    private bool TryEmitReadNameByHash(string typeName, EnumShape shape)
+    {
+        var known = new HashSet<string>();
+        EnumMember[] members = [.. shape.Members.Where(m => known.Add(m.JsonName))];
+        byte[][] names = [.. members.Select(m => Encoding.UTF8.GetBytes(m.JsonName))];
+        if (members.Length is < 2 or > 64 || names.Any(n => n.Length is 0 or > 32))
+        {
+            return false;
+        }
+        uint[] keys = [.. names.Select(n => n[0] | ((uint)n[n.Length >> 1] << 8) | ((uint)n[n.Length - 1] << 16) | ((uint)n.Length << 24))];
+        if (keys.Distinct().Count() != keys.Length)
+        {
+            return false;
+        }
+        int bits = 1;
+        while (1 << bits < members.Length)
+        {
+            bits++;
+        }
+        for (int most = bits + 3; bits <= most; bits++)
+        {
+            uint factor = 0x9E3779B1;
+            for (int attempt = 0; attempt < 1000; attempt++, factor = unchecked((factor * 1664525) + 1013904223) | 1)
+            {
+                int[] places = [.. keys.Select(k => (int)(unchecked(k * factor) >> (32 - bits)))];
+                if (places.Distinct().Count() != places.Length)
+                {
+                    continue;
+                }
+
+                int slot = names.Max(n => n.Length) <= 16 ? 16 : 32;
+                var table = new StringBuilder();
+                var lengths = new int[1 << bits];
+                var values = new string[1 << bits];
+                for (int place = 0; place < lengths.Length; place++)
+                {
+                    int member = Array.IndexOf(places, place);
+                    lengths[place] = member < 0 ? 0 : names[member].Length;
+                    values[place] = member < 0 ? "0" : members[member].Value;
+                    table.Append(member < 0 ? "" : members[member].JsonName).Append(' ', slot - lengths[place]);
+                }
+                Line("if (!s.IsEmpty)");
+                Open();
+                Line($"// A hash that gives each name a place of its own, {slot} bytes long.");
+                Line("uint key = s[0] | ((uint)s[s.Length >> 1] << 8) | ((uint)s[s.Length - 1] << 16) | ((uint)s.Length << 24);");
+                Line($"int place = (int)(unchecked(key * 0x{factor:X8}U) >> {32 - bits});");
+                Line($"global::System.ReadOnlySpan<byte> names = {Utf8Literal(table.ToString())};");
+                Line($"global::System.ReadOnlySpan<byte> lengths = new byte[] {{ {string.Join(", ", lengths)} }};");
+                Line("if (global::System.MemoryExtensions.SequenceEqual(s, names.Slice(place * " + slot + ", lengths[place])))");
+                Open();
+                Line($"global::System.ReadOnlySpan<{shape.UnderlyingKeyword}> values = new {shape.UnderlyingKeyword}[] {{ {string.Join(", ", values)} }};");
+                Line($"value = ({typeName})values[place];");
+                Line("return true;");
+                Close();
+                Close();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Writes the name of an enum's value from a table, where a switch would mispredict values that look random. For values that
+    /// follow each other, or nearly, and names of 32 bytes at most with their quotes: most enums.
+    /// </summary>
+    private bool TryEmitWriteNameByValue(EnumShape shape, (string Value, string Name)[] names)
+    {
+        if (names.Length < 2)
+        {
+            return false;
+        }
+        BigInteger[] values = [.. names.Select(n => BigInteger.Parse(n.Value.TrimEnd('U', 'L'), CultureInfo.InvariantCulture))];
+        BigInteger least = values.Min();
+        BigInteger range = values.Max() - least + 1;
+        int longest = names.Max(n => Encoding.UTF8.GetByteCount(n.Name));
+        if (range > Math.Max(8, 2 * names.Length) || longest > 32)
+        {
+            return false;
+        }
+
+        int slot = longest <= 16 ? 16 : 32;
+        var table = new StringBuilder();
+        var lengths = new int[(int)range];
+        for (int i = 0; i < lengths.Length; i++)
+        {
+            int member = Array.IndexOf(values, least + i);
+            string name = member < 0 ? "" : names[member].Name;
+            lengths[i] = Encoding.UTF8.GetByteCount(name);
+            table.Append(name).Append(' ', slot - lengths[i]);
+        }
+        string offset = least.IsZero ? "" : $" - ({names[Array.IndexOf(values, least)].Value})";
+        Line($"// The names by value, {slot} bytes each.");
+        Line($"global::System.ReadOnlySpan<byte> names = {Utf8Literal(table.ToString())};");
+        Line($"global::System.ReadOnlySpan<byte> lengths = new byte[] {{ {string.Join(", ", lengths)} }};");
+        Line($"ulong index = unchecked((ulong)(({shape.UnderlyingKeyword})value{offset}));");
+        Line($"if (index < {lengths.Length}{(lengths.Contains(0) ? " && lengths[(int)index] != 0" : "")})");
+        Open();
+        Line($"writer.WriteRaw(names.Slice((int)index * {slot}, {slot}), lengths[(int)index]);");
+        Line("return;");
+        Close();
+        return true;
+    }
 
     /// <summary><paramref name="text"/> as a JSON string, quotes included, escaped as the writer escapes strings.</summary>
     private static string JsonString(string text)

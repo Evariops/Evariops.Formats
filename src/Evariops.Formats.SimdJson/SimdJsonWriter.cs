@@ -123,6 +123,26 @@ public ref partial struct SimdJsonWriter
         _position = position + utf8Json.Length;
     }
 
+    /// <summary>Writes the first <paramref name="length"/> raw bytes of <paramref name="utf8Json"/>, without validation or escaping.</summary>
+    /// <remarks>
+    /// For a table of short texts, such as the names of an enum: the copy takes all of <paramref name="utf8Json"/>, so that its size
+    /// may be a constant and there is no branch on the length, which random values would mispredict.
+    /// </remarks>
+    /// <param name="utf8Json">The text, and what fills it up to its constant size.</param>
+    /// <param name="length">The bytes of the text.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteRaw(scoped ReadOnlySpan<byte> utf8Json, int length)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)length, (uint)utf8Json.Length, nameof(length));
+        int position = _position;
+        if (utf8Json.Length > _buffer.Length - position)
+        {
+            position = Grow(utf8Json.Length);
+        }
+        utf8Json.CopyTo(_buffer.Slice(position));
+        _position = position + length;
+    }
+
     /// <summary>Writes <c>{</c>.</summary>
     /// <exception cref="SimdJsonException">The depth exceeds the maximum (<see cref="SimdJsonError.DepthExceeded"/>): often a cycle.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -136,7 +156,7 @@ public ref partial struct SimdJsonWriter
     }
 
     /// <summary>
-    /// Writes <c>{</c> and raw bytes in one step: those of <see cref="WriteRaw"/>, such as the <c>"name":</c> literal of a first property
+    /// Writes <c>{</c> and raw bytes in one step: those of <see cref="WriteRaw(ReadOnlySpan{byte})"/>, such as the <c>"name":</c> literal of a first property
     /// in generated code.
     /// </summary>
     /// <param name="utf8Json">What follows the <c>{</c>, without validation or escaping.</param>
