@@ -31,10 +31,6 @@ internal static class Iso8601
     private static readonly bool EndOfDayIsNextMidnight = Environment.Version.Major >= 11;
 #endif
 
-    private static ReadOnlySpan<int> DaysToMonth365 => [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
-
-    private static ReadOnlySpan<int> DaysToMonth366 => [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366];
-
     private struct Parts
     {
         public int Year, Month, Day, Hour, Minute, Second, Fraction, OffsetHours, OffsetMinutes;
@@ -278,8 +274,11 @@ internal static class Iso8601
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int DayNumber(int year, int month, int day)
     {
-        int years = year - 1;
-        return (years * 365) + (years / 4) - (years / 100) + (years / 400) + (DateTime.IsLeapYear(year) ? DaysToMonth366 : DaysToMonth365)[month - 1] + day - 1;
+        // Years start in March, so that the leap day ends them: 0001-01-01 is the day 306 of the year 0. (979m - 2919) / 32 gives
+        // the days before each month from March, 3, to February, 14 (C. Neri, L. Schneider, Euclidean affine functions, 2022).
+        int early = month < 3 ? 1 : 0;
+        uint years = (uint)(year - early), months = (uint)(month + (12 * early)), centuries = years / 100;
+        return (int)((1461 * years / 4) - centuries + (centuries / 4) + (((979 * months) - 2919) / 32)) + day - 307;
     }
 
     private static ReadOnlySpan<uint> PowersOfTen => [1, 10, 100, 1000, 10_000, 100_000, 1_000_000];

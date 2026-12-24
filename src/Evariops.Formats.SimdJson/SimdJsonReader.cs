@@ -606,8 +606,9 @@ public ref partial struct SimdJsonReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool TryGetBoolean(out bool value)
     {
-        value = _tokenType == SimdJsonTokenType.True;
-        return value || _tokenType == SimdJsonTokenType.False;
+        SimdJsonTokenType type = _tokenType;
+        value = type == SimdJsonTokenType.True;
+        return (uint)type - (uint)SimdJsonTokenType.True <= SimdJsonTokenType.False - SimdJsonTokenType.True;   // one test for both
     }
 
     // ------------------------------------------------------------------ containers

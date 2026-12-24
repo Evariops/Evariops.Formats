@@ -422,9 +422,9 @@ public ref partial struct SimdJsonReader
     {
         if (type != SimdJsonTokenType.None)
         {
-            // The four last characters: of "false", "alse".
+            // The four last characters: of "false", "alse". No branch on which of the three it is, since Booleans look random.
             int skip = type == SimdJsonTokenType.False ? 1 : 0;
-            uint word = type == SimdJsonTokenType.True ? 0x65757274u : type == SimdJsonTokenType.Null ? 0x6C6C756Eu : 0x65736C61u;
+            uint word = LiteralWords[(int)type];
             ReadOnlySpan<byte> text = _input.Slice(_at + skip);
             if (text.Length > 4 && BinaryPrimitives.ReadUInt32LittleEndian(text) == word && CharTables.IsStructuralOrWhitespace(text[4]))
             {
@@ -719,6 +719,9 @@ public ref partial struct SimdJsonReader
         raw = 0;
         return false;
     }
+
+    /// <summary>The characters to look for in a literal, by token.</summary>
+    private static ReadOnlySpan<uint> LiteralWords => [0, 0, 0, 0, 0, 0, 0, 0, 0x65757274, 0x65736C61, 0x6C6C756E];
 
     /// <summary>The first byte of a value to its token, which its other bytes may contradict; <see cref="SimdJsonTokenType.None"/> for the others.</summary>
     private static ReadOnlySpan<byte> ValueTable =>
