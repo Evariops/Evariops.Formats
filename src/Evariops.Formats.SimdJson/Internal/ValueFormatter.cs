@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Buffers.Text;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
@@ -125,6 +126,64 @@ internal static class ValueFormatter
         ulong digits = DoubleFormatter.EightDigits((hours * 1000) + minutes - (hours * 60)) >> 24 << 8;
         BinaryPrimitives.WriteUInt64LittleEndian(destination.Slice(length), digits | (offset < 0 ? '-' : (ulong)'+') | ((ulong)(':' ^ '0') << 24));
         return length + 6;
+    }
+
+    /// <summary>From 13 digits on, integers are written sixteen digits at a time; .NET is as fast for the shorter ones.</summary>
+    public const ulong LongInteger = 1_000_000_000_000;
+
+    /// <summary>Writes an integer, the fastest from <see cref="LongInteger"/> on.</summary>
+    /// <param name="value">The integer.</param>
+    /// <param name="destination">Where to write it: 20 bytes at least.</param>
+    /// <returns>The bytes written.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int WriteLong(long value, Span<byte> destination)
+    {
+        ulong magnitude = value < 0 ? 0 - (ulong)value : (ulong)value;
+        if (!Ssse3.IsSupported || magnitude < LongInteger)
+        {
+            Utf8Formatter.TryFormat(value, destination, out int written);
+            return written;
+        }
+        destination[0] = (byte)'-';   // written over when there is no sign
+        int sign = (int)((ulong)value >> 63);
+        return sign + WriteDigits(magnitude, destination.Slice(sign));
+    }
+
+    /// <summary>Writes an integer, as <see cref="WriteLong(long, Span{byte})"/> does.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int WriteLong(ulong value, Span<byte> destination)
+    {
+        if (!Ssse3.IsSupported)
+        {
+            Utf8Formatter.TryFormat(value, destination, out int written);
+            return written;
+        }
+        return WriteDigits(value, destination);
+    }
+
+    /// <summary>Writes an integer of 9 digits or more.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int WriteDigits(ulong value, Span<byte> destination)
+    {
+        const ulong Sixteen = 10_000_000_000_000_000;
+        ulong top = 0;
+        if (value >= Sixteen)
+        {
+            top = value / Sixteen;
+            value -= top * Sixteen;
+        }
+        ulong high = value / 100_000_000;
+        Vector128<byte> digits = DoubleFormatter.SixteenDigits((uint)high, (uint)(value - (high * 100_000_000)));
+        if (top != 0)
+        {
+            int count = WriteInteger(top, destination);
+            digits.CopyTo(destination.Slice(count));
+            return count + 16;
+        }
+        // The zeros in front are shifted out.
+        int zeros = 8 - DoubleFormatter.DigitCount(high);
+        Vector128.ShuffleNative(digits, Vector128<byte>.Indices + Vector128.Create((byte)zeros)).CopyTo(destination);
+        return 16 - zeros;
     }
 
     /// <summary>Writes an integer, and up to 7 bytes past the end it returns.</summary>

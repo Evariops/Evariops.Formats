@@ -193,6 +193,36 @@ public sealed class DoubleFormatterTests : IDisposable
     }
 
     [Fact]
+    public void Numbers_of_few_decimals_and_their_neighbours()
+    {
+        // Up to 10 decimals, of every size up to the limits of the short way: each number, then those that only look like it.
+        var random = new Random(2034);
+        for (int i = 0; i < 300_000; i++)
+        {
+            int decimals = i % 11;
+            long digits = random.NextInt64((long)Math.Pow(10, random.Next(1, 18)));
+            double value = digits / Math.Pow(10, decimals);
+            AssertSame(value);
+            AssertSame(-Math.BitIncrement(value));
+            AssertSame(Math.BitDecrement(value));
+            float single = (float)(digits % 10_000_000 / Math.Pow(10, decimals));
+            AssertSame(-single);
+            AssertSame(MathF.BitIncrement(single));
+            AssertSame(MathF.BitDecrement(single));
+        }
+        for (int tenThousandths = -200; tenThousandths <= 200; tenThousandths++)
+        {
+            foreach (double edge in (ReadOnlySpan<double>)[1e7, 1 << 20, 1e-4, 0])
+            {
+                AssertSame(edge + (tenThousandths / 1e4));
+                AssertSame(edge + (tenThousandths / 1e8));
+                AssertSame((float)(edge + (tenThousandths / 1e4)));
+                AssertSame((float)(edge + (tenThousandths / 1e8)));
+            }
+        }
+    }
+
+    [Fact]
     public void Random_bit_patterns()
     {
         var random = new Random(2026);

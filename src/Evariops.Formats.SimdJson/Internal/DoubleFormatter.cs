@@ -21,6 +21,11 @@ namespace Evariops.Formats.SimdJson.Internal;
 /// PLDI 2018) for doubles, and to .NET for floats.
 /// </para>
 /// <para>
+/// Most numbers have few decimals, and need none of this. Below 10^7 two doubles are less than 10^-8 apart: one multiple of
+/// 10^-8 at most reads as the number, and when there is one, it is the shortest form. A division, which is exact to the
+/// nearest double, tells. For floats, the number of decimals follows the size of the number.
+/// </para>
+/// <para>
 /// The layout is .NET's "R" / default "G" format: with n digits and the decimal point after the s-th one
 /// (value = 0.d1...dn x 10^s), plain notation when -3 &lt;= s &lt;= 17, or 9 for a float (on .NET 10 and 11: 1E+16 is
 /// written in full, 1E+17 is not), otherwise <c>d1.d2...dnE+XX</c> (an exponent of at least two digits, with its sign).
@@ -53,22 +58,43 @@ internal static partial class DoubleFormatter
     public static int Format(double value, Span<byte> destination)
     {
         ulong bits = BitConverter.DoubleToUInt64Bits(value);
-        ulong mantissa = bits & ((1UL << MantissaBits) - 1);
-        int exponent = (int)(bits >> MantissaBits) & 0x7FF;
         int sign = (int)(bits >> 63);
         destination[0] = (byte)'-'; // written over when there is no sign
         destination = destination.Slice(sign);
+        value = Math.Abs(value);
+        if (Ssse3.IsSupported && value < 1e7)
+        {
+            int whole = double.ConvertToIntegerNative<int>(value);
+            if (whole == value)
+            {
+                return sign + ValueFormatter.WriteInteger((uint)whole, destination);
+            }
+            // Eight decimals or fewer, as most numbers have? Rounded to that many, it must be the same number.
+            long scaled = double.ConvertToIntegerNative<long>((value * 1e8) + 0.5);
+            if (scaled / 1e8 == value && scaled >= 10_000)
+            {
+                return sign + LayoutDecimals((ulong)scaled, destination);
+            }
+        }
+        return sign + FormatAnyDouble(bits, destination);
+    }
 
+    /// <summary>Writes the absolute value of any finite double, from its <paramref name="bits"/>.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int FormatAnyDouble(ulong bits, Span<byte> destination)
+    {
+        ulong mantissa = bits & ((1UL << MantissaBits) - 1);
+        int exponent = (int)(bits >> MantissaBits) & 0x7FF;
         ulong significand = (1UL << MantissaBits) | mantissa;
         int q = exponent - Bias - MantissaBits; // value = significand x 2^q
         if ((uint)-q <= MantissaBits && (significand & ((1UL << -q) - 1)) == 0)
         {
             // An integer in [1, 2^53): its own digits are the shortest (the spacing of doubles is at most 1 there).
-            return sign + ValueFormatter.WriteInteger(significand >> -q, destination);
+            return ValueFormatter.WriteInteger(significand >> -q, destination);
         }
         if (exponent == 0 || !TryShortest(significand, q, mantissa == 0, out ulong tens, out ulong last, out int k))
         {
-            return sign + FormatWithRyu(mantissa, (uint)exponent, destination);
+            return FormatWithRyu(mantissa, (uint)exponent, destination);
         }
 
         // 16 or 17 digits, zeros at the end included: 16 in a register, and the last one. Without a branch: which of the
@@ -78,7 +104,7 @@ internal static partial class DoubleFormatter
         last &= isShort - 1;
         int scale = k + 17 - (int)isShort; // value = 0.d1d2... x 10^scale
         ulong high = tens / 100_000_000;
-        return sign + Layout(SixteenDigits((uint)high, (uint)(tens - (high * 100_000_000))), (uint)last, scale, LargestScale, destination);
+        return Layout(SixteenDigits((uint)high, (uint)(tens - (high * 100_000_000))), (uint)last, scale, LargestScale, destination);
     }
 
     /// <summary>Formats <paramref name="value"/> (finite) into <paramref name="destination"/> (at least <see cref="BufferLength"/> bytes).</summary>
@@ -86,22 +112,50 @@ internal static partial class DoubleFormatter
     public static int Format(float value, Span<byte> destination)
     {
         uint bits = BitConverter.SingleToUInt32Bits(value);
-        uint mantissa = bits & ((1u << FloatMantissaBits) - 1);
-        int exponent = (int)(bits >> FloatMantissaBits) & 0xFF;
         int sign = (int)(bits >> 31);
         destination[0] = (byte)'-'; // written over when there is no sign
         destination = destination.Slice(sign);
+        value = Math.Abs(value);
+        if (Ssse3.IsSupported && value < 1 << 20)
+        {
+            int whole = float.ConvertToIntegerNative<int>(value);
+            if (whole == value)
+            {
+                return sign + ValueFormatter.WriteInteger((uint)whole, destination);
+            }
+            // Smaller numbers go with those of 2^-14.
+            uint size = Math.Max((bits >> FloatMantissaBits) & 0xFF, FloatBias - 14) - (FloatBias - 14);
+            // As for a double, but with fewer decimals when the number is larger, so that no two of them give the same float.
+            float unit = Units[(int)size];
+            int scaled = float.ConvertToIntegerNative<int>((value * unit) + 0.5f);
+            if (scaled / unit == value)
+            {
+                ulong decimals = (ulong)scaled * ToEightDecimals[(int)size];
+                if (decimals >= 10_000)
+                {
+                    return sign + LayoutDecimals(decimals, destination);
+                }
+            }
+        }
+        return sign + FormatAnyFloat(bits, destination);
+    }
 
+    /// <summary>Writes the absolute value of any finite float, from its <paramref name="bits"/>.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int FormatAnyFloat(uint bits, Span<byte> destination)
+    {
+        uint mantissa = bits & ((1u << FloatMantissaBits) - 1);
+        int exponent = (int)(bits >> FloatMantissaBits) & 0xFF;
         uint significand = (1u << FloatMantissaBits) | mantissa;
         int q = exponent - FloatBias - FloatMantissaBits; // value = significand x 2^q
         if ((uint)-q <= FloatMantissaBits && (significand & ((1u << -q) - 1)) == 0)
         {
             // An integer in [1, 2^24), as for a double.
-            return sign + ValueFormatter.WriteInteger(significand >> -q, destination);
+            return ValueFormatter.WriteInteger(significand >> -q, destination);
         }
         if (exponent == 0 || !TryShortest(significand, q, mantissa == 0, out ulong tens, out ulong last, out int k))
         {
-            return sign + FormatWithNet(value, destination);
+            return FormatWithNet(BitConverter.UInt32BitsToSingle(bits), destination);
         }
 
         // 7 to 9 digits, moved to the front: the first eight, and the last one.
@@ -112,7 +166,7 @@ internal static partial class DoubleFormatter
         digits += digits * 9 & (0 - isShorter);
         int scale = k + 9 - (int)(isShort + isShorter);
         uint high = digits / 10;
-        return sign + Layout(SixteenDigits(high, (digits - (high * 10)) * 10_000_000), 0, scale, LargestFloatScale, destination);
+        return Layout(SixteenDigits(high, (digits - (high * 10)) * 10_000_000), 0, scale, LargestFloatScale, destination);
     }
 
     /// <summary>
@@ -163,9 +217,14 @@ internal static partial class DoubleFormatter
         ulong high = power[1];
         ulong scaled = c << shift;
         ulong integer = Math.BigMul(scaled, high, out ulong fraction);
-        ulong carry = Math.BigMul(scaled, power[0], out _);
-        fraction += carry;
-        integer += fraction < carry ? 1UL : 0UL;
+        ulong low = power[0];
+        if (low != 0)
+        {
+            // Powers of five up to 5^26, those of the numbers from 0.0001 to 2^53, have no more than 61 bits.
+            ulong carry = Math.BigMul(scaled, low, out _);
+            fraction += carry;
+            integer += fraction < carry ? 1UL : 0UL;
+        }
 
         tens = integer / 10;
         ulong digit = integer - (tens * 10);
@@ -182,6 +241,38 @@ internal static partial class DoubleFormatter
         return !((above - halfBelow + Near <= 2 * Near)
             | (above + half - Ten + Near <= 2 * Near)
             | (toInteger & (isPowerOfTwo | (fraction - (1UL << 63) + (Near << 4) <= 2 * Near << 4))));
+    }
+
+    /// <summary>10^p for the floats from 2^-14 to 2^20, by exponent: p is the most decimals, 8 at most, for which two floats are closer than 10^-p.</summary>
+    private static ReadOnlySpan<float> Units =>
+    [
+        1e8f, 1e8f, 1e8f, 1e8f, 1e8f, 1e8f, 1e8f, 1e8f, 1e8f, 1e8f, 1e8f, 1e7f, 1e7f, 1e7f, 1e6f, 1e6f, 1e6f, 1e6f,
+        1e5f, 1e5f, 1e5f, 1e4f, 1e4f, 1e4f, 1e3f, 1e3f, 1e3f, 1e3f, 1e2f, 1e2f, 1e2f, 1e1f, 1e1f, 1e1f,
+    ];
+
+    /// <summary>10^(8 - p), for the same p.</summary>
+    private static ReadOnlySpan<uint> ToEightDecimals =>
+    [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 10, 10, 10, 100, 100, 100, 100, 1_000, 1_000, 1_000, 10_000, 10_000, 10_000,
+        100_000, 100_000, 100_000, 100_000, 1_000_000, 1_000_000, 1_000_000, 10_000_000, 10_000_000, 10_000_000,
+    ];
+
+    /// <summary>Writes <paramref name="scaled"/> / 10^8, less than 10^7 and not an integer, without the zeros at both ends.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int LayoutDecimals(ulong scaled, Span<byte> destination)
+    {
+        // Eight digits before the point, the first of them always 0, and eight after it.
+        ulong whole = scaled / 100_000_000;
+        Vector128<byte> digits = SixteenDigits((uint)whole, (uint)(scaled - (whole * 100_000_000)));
+        // The digit before the point is written whatever it is, the others from the first to the last that is not 0.
+        uint kept = ~Vector128.Equals(digits, Vector128.Create((byte)'0')).ExtractMostSignificantBits() & 0xFFFF | 0x80;
+        int first = BitOperations.TrailingZeroCount(kept);
+        int end = 32 - BitOperations.LeadingZeroCount(kept);
+        // The point takes the place of the first digit, and goes after the last one before it.
+        digits ^= Vector128.CreateScalar((byte)('0' ^ '.'));
+        ReadOnlySpan<byte> order = [0, 1, 2, 3, 4, 5, 6, 7, 0, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0];
+        Vector128.ShuffleNative(digits, Vector128.Create(order.Slice(first, 16))).CopyTo(destination);
+        return end - first + 1;
     }
 
     /// <summary>
@@ -480,7 +571,7 @@ internal static partial class DoubleFormatter
     /// steps of <see cref="EightDigits"/> for both at once, where the CPU multiplies 16-bit lanes and keeps the high halves.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<byte> SixteenDigits(uint high, uint low)
+    internal static Vector128<byte> SixteenDigits(uint high, uint low)
     {
         if (AdvSimd.IsSupported)
         {

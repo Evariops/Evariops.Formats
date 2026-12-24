@@ -4,6 +4,7 @@ using System.Buffers.Text;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics.X86;
 using System.Text.Unicode;
 using Evariops.Formats.SimdJson.Internal;
 
@@ -271,6 +272,12 @@ public ref partial struct SimdJsonWriter
         {
             position = Grow(20);
         }
+        if (Ssse3.IsSupported && (ulong)value >= ValueFormatter.LongInteger)
+        {
+            // Identifiers and timestamps; negative numbers too, once cast.
+            _position = position + ValueFormatter.WriteLong(value, _buffer.Slice(position));
+            return;
+        }
         Utf8Formatter.TryFormat(value, _buffer.Slice(position), out int written);
         _position = position + written;
     }
@@ -283,6 +290,12 @@ public ref partial struct SimdJsonWriter
         if (_buffer.Length - position < 20)
         {
             position = Grow(20);
+        }
+        if (Ssse3.IsSupported && value >= ValueFormatter.LongInteger)
+        {
+            // Identifiers and timestamps.
+            _position = position + ValueFormatter.WriteLong(value, _buffer.Slice(position));
+            return;
         }
         Utf8Formatter.TryFormat(value, _buffer.Slice(position), out int written);
         _position = position + written;

@@ -86,6 +86,41 @@ public partial class NumberArrayTests
     }
 
     [Fact]
+    public void Integers_alone_of_every_number_of_digits()
+    {
+        // As a value and in a document, on an output with room to spare and on one without.
+        var random = new Random(2035);
+        for (int digits = 1; digits <= 20; digits++)
+        {
+            UInt128 power = UInt128.Parse("1" + new string('0', digits - 1), CultureInfo.InvariantCulture);
+            UInt128[] values = [power, power + 1, (power * 10) - 1, .. Enumerable.Range(0, 100).Select(_ => power + ((UInt128)random.NextInt64(long.MaxValue) * (uint)random.Next() % (power * 9)))];
+            foreach (ulong value in values.Where(v => v <= ulong.MaxValue).Select(v => (ulong)v))
+            {
+                Same(value.ToString(CultureInfo.InvariantCulture), (ref SimdJsonWriter writer) => writer.WriteNumber(value));
+                foreach (long signed in value <= long.MaxValue ? [(long)value, -(long)value] : (ReadOnlySpan<long>)[long.MinValue])
+                {
+                    Same(signed.ToString(CultureInfo.InvariantCulture), (ref SimdJsonWriter writer) => writer.WriteNumber(signed));
+                }
+            }
+        }
+
+        static void Same(string expected, Write write)
+        {
+            foreach (IBufferWriter<byte> output in (IBufferWriter<byte>[])[new ArrayBufferWriter<byte>(64), new ExactBufferWriter()])
+            {
+                var writer = new SimdJsonWriter(output);
+                write(ref writer);
+                writer.Flush();
+                ReadOnlySpan<byte> written = output is ArrayBufferWriter<byte> array ? array.WrittenSpan : ((ExactBufferWriter)output).Written;
+                Assert.Equal(expected, Encoding.UTF8.GetString(written));
+            }
+            Assert.Equal($"[{expected}]", new SimdJsonParser().Parse(Encoding.UTF8.GetBytes($"[{expected}]")).ToJsonString());
+        }
+    }
+
+    private delegate void Write(ref SimdJsonWriter writer);
+
+    [Fact]
     public void Arrays_of_pairs_and_of_other_lengths()
     {
         var random = new Random(2032);

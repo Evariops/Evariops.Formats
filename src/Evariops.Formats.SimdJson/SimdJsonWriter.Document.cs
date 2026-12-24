@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson;
@@ -102,13 +103,19 @@ public ref partial struct SimdJsonWriter
                     i++;
                     break;
                 case TapeType.Int64:
-                    Utf8Formatter.TryFormat((long)tape[i + 1], buffer.Slice(position), out int digits);
-                    position += digits;
+                    long signed = (long)tape[i + 1];
                     i += 2;
+                    if (Ssse3.IsSupported && (ulong)signed >= ValueFormatter.LongInteger)
+                    {
+                        // Identifiers and timestamps; negative numbers too, once cast.
+                        position += ValueFormatter.WriteLong(signed, buffer.Slice(position));
+                        break;
+                    }
+                    Utf8Formatter.TryFormat(signed, buffer.Slice(position), out int digits);
+                    position += digits;
                     break;
                 case TapeType.UInt64:
-                    Utf8Formatter.TryFormat(tape[i + 1], buffer.Slice(position), out digits);
-                    position += digits;
+                    position += ValueFormatter.WriteLong(tape[i + 1], buffer.Slice(position));   // more than 2^63
                     i += 2;
                     break;
                 case TapeType.Double:
