@@ -6,7 +6,7 @@ using System.Runtime.Intrinsics.X86;
 
 namespace Evariops.Formats.SimdJson.Internal;
 
-/// <summary>Writes the numbers of an array eight at a time, each after a comma, with AVX-512.</summary>
+/// <summary>Writes the numbers of an array eight at a time, each after a comma, with AVX-512, or four at a time with AVX2.</summary>
 /// <remarks>
 /// <para>
 /// The text is the one of <see cref="DoubleFormatter"/> and <see cref="ValueFormatter"/>. The digits of the eight numbers come
@@ -33,8 +33,11 @@ internal static partial class NumberArrayFormatter
     private const ulong ZeroDouble = 21 * 2 * 2;
     private const ulong ZeroFloat = 13 * 3 * 2;
 
-    /// <summary>Whether <see cref="Format{T}"/> can run.</summary>
-    public static bool IsSupported => Avx512Vbmi.VL.IsSupported && Avx512DQ.IsSupported && Avx512CD.IsSupported;
+    /// <summary>Whether <see cref="Format{T}"/> can run for doubles and floats.</summary>
+    public static bool IsSupported => Avx2.IsSupported;
+
+    /// <summary>Whether the 512-bit code runs.</summary>
+    private static bool Uses512 => Avx512Vbmi.VL.IsSupported && Avx512DQ.IsSupported && Avx512CD.IsSupported;
 
     /// <summary>The fewest numbers to give to <see cref="Format{T}"/>: with less, one at a time is faster.</summary>
     /// <typeparam name="T">The type of the numbers.</typeparam>
@@ -52,9 +55,9 @@ internal static partial class NumberArrayFormatter
         }
         if (typeof(T) == typeof(float))
         {
-            return 3;
+            return Uses512 ? 3 : 4;
         }
-        return typeof(T) == typeof(long) || typeof(T) == typeof(ulong) ? 8 : int.MaxValue;
+        return Uses512 && (typeof(T) == typeof(long) || typeof(T) == typeof(ulong)) ? 8 : int.MaxValue;
     }
 
     /// <summary>The characters of eight numbers, 32 bytes each, and for each one the place of its layout and its length, a byte each.</summary>
@@ -74,11 +77,11 @@ internal static partial class NumberArrayFormatter
     {
         if (typeof(T) == typeof(double))
         {
-            return FormatDoubles(values, destination);
+            return Uses512 ? FormatDoubles(values, destination) : FormatDoubles256(values, destination);
         }
         if (typeof(T) == typeof(float))
         {
-            return FormatFloats(values, destination);
+            return Uses512 ? FormatFloats(values, destination) : FormatFloats256(values, destination);
         }
         return FormatLongs(values, destination);
     }
@@ -121,16 +124,21 @@ internal static partial class NumberArrayFormatter
     /// <param name="destination">The room for the text: at least <see cref="Room"/> bytes.</param>
     /// <param name="read">The arrays written: up to the first four that are not all of two numbers, or to the end of the room.</param>
     /// <returns>The bytes written, or -1 if a number is not finite.</returns>
-    [MethodImpl(MethodImplOptions.NoInlining)]
     public static int FormatPairs<TArrays>(TArrays arrays, int start, Span<byte> destination, out int read)
+        where TArrays : struct, INumberArrays
+        => Uses512 ? FormatPairs512(arrays, start, destination, out read) : FormatPairs256(arrays, start, destination, out read);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int FormatPairs512<TArrays>(TArrays arrays, int start, Span<byte> destination, out int read)
         where TArrays : struct, INumberArrays
     {
         // The first number of a pair comes after a bracket.
         Vector512<ulong> others = Vector512.Create(Others) ^ Vector512.Create(FirstOfPair, 0, FirstOfPair, 0, FirstOfPair, 0, FirstOfPair, 0);
         int written = 0;
         read = 0;
-        while (destination.Length - written >= Room && arrays.TryGetPairs(start + read, out Vector512<double> pairs))
+        while (destination.Length - written >= Room && arrays.TryGetPairs(start + read, out Vector256<double> two, out Vector256<double> next))
         {
+            Vector512<double> pairs = Vector512.Create(two, next);
             uint good = Convert(pairs.AsUInt64(), others, out Vector512<byte> n02, out Vector512<byte> n13, out Vector512<byte> n46, out Vector512<byte> n57, out ulong layouts, out ulong lengths);
             if (good == 0xFF)
             {
@@ -403,12 +411,14 @@ internal static partial class NumberArrayFormatter
         Put(n57.GetUpper(), table, layouts >> 56, destination.Slice(at));
         at += (int)(lengths >> 56);
         return at + (isPairs ? Close(destination.Slice(at)) : 0);
+    }
 
-        static int Close(Span<byte> destination)
-        {
-            BinaryPrimitives.WriteUInt16LittleEndian(destination, ']' | (',' << 8));
-            return 2;
-        }
+    /// <summary>Writes the end of a pair.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Close(Span<byte> destination)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(destination, ']' | (',' << 8));
+        return 2;
     }
 
     /// <summary>The same with characters of 16 bytes each.</summary>

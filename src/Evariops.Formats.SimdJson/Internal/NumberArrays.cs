@@ -12,8 +12,8 @@ internal interface INumberArrays
     /// <summary>Whether an array has two numbers.</summary>
     bool IsPair(int index);
 
-    /// <summary>The next four arrays, if they are there and have two numbers each.</summary>
-    bool TryGetPairs(int start, out Vector512<double> pairs);
+    /// <summary>The next four arrays, two in each vector, if they are there and have two numbers each.</summary>
+    bool TryGetPairs(int start, out Vector256<double> two, out Vector256<double> next);
 
     /// <summary>Writes one of the arrays, or <c>null</c>.</summary>
     void Write(ref SimdJsonWriter writer, int index);
@@ -27,15 +27,16 @@ internal readonly struct ArrayOfArrays(double[]?[] arrays) : INumberArrays
     public bool IsPair(int index) => arrays[index] is { Length: 2 };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetPairs(int start, out Vector512<double> pairs)
+    public bool TryGetPairs(int start, out Vector256<double> two, out Vector256<double> next)
     {
-        ReadOnlySpan<double[]?> next = arrays.AsSpan(start);
-        if (next.Length >= 4 && next[0] is { Length: 2 } a && next[1] is { Length: 2 } b && next[2] is { Length: 2 } c && next[3] is { Length: 2 } d)
+        ReadOnlySpan<double[]?> some = arrays.AsSpan(start);
+        if (some.Length >= 4 && some[0] is { Length: 2 } a && some[1] is { Length: 2 } b && some[2] is { Length: 2 } c && some[3] is { Length: 2 } d)
         {
-            pairs = Vector512.Create(Vector256.Create(Vector128.Create(a), Vector128.Create(b)), Vector256.Create(Vector128.Create(c), Vector128.Create(d)));
+            two = Vector256.Create(Vector128.Create(a), Vector128.Create(b));
+            next = Vector256.Create(Vector128.Create(c), Vector128.Create(d));
             return true;
         }
-        pairs = default;
+        two = next = default;
         return false;
     }
 
@@ -50,14 +51,15 @@ internal readonly struct ListOfArrays(List<double[]?> arrays) : INumberArrays
     public bool IsPair(int index) => arrays[index] is { Length: 2 };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetPairs(int start, out Vector512<double> pairs)
+    public bool TryGetPairs(int start, out Vector256<double> two, out Vector256<double> next)
     {
         if (arrays.Count - start >= 4 && arrays[start] is { Length: 2 } a && arrays[start + 1] is { Length: 2 } b && arrays[start + 2] is { Length: 2 } c && arrays[start + 3] is { Length: 2 } d)
         {
-            pairs = Vector512.Create(Vector256.Create(Vector128.Create(a), Vector128.Create(b)), Vector256.Create(Vector128.Create(c), Vector128.Create(d)));
+            two = Vector256.Create(Vector128.Create(a), Vector128.Create(b));
+            next = Vector256.Create(Vector128.Create(c), Vector128.Create(d));
             return true;
         }
-        pairs = default;
+        two = next = default;
         return false;
     }
 
@@ -72,14 +74,15 @@ internal readonly struct ListOfLists(List<List<double>?> arrays) : INumberArrays
     public bool IsPair(int index) => arrays[index] is { Count: 2 };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetPairs(int start, out Vector512<double> pairs)
+    public bool TryGetPairs(int start, out Vector256<double> two, out Vector256<double> next)
     {
         if (arrays.Count - start >= 4 && arrays[start] is { Count: 2 } a && arrays[start + 1] is { Count: 2 } b && arrays[start + 2] is { Count: 2 } c && arrays[start + 3] is { Count: 2 } d)
         {
-            pairs = Vector512.Create(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]);
+            two = Vector256.Create(a[0], a[1], b[0], b[1]);
+            next = Vector256.Create(c[0], c[1], d[0], d[1]);
             return true;
         }
-        pairs = default;
+        two = next = default;
         return false;
     }
 
