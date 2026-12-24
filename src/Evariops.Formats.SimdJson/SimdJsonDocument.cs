@@ -42,8 +42,11 @@ internal sealed class SimdJsonDocument
     }
 
     /// <summary>A new string of <paramref name="utf8"/>, a string of this document. Several threads may call it at once.</summary>
-    internal string NewString(ReadOnlySpan<byte> utf8)
-        => Ascii.IsValid(utf8) ? Encoding.Latin1.GetString(utf8) : Text.NewStringShared(Strings, utf8);
+    internal string NewString(ReadOnlySpan<byte> utf8) => NewString(Strings, utf8);
+
+    /// <summary>A new string of <paramref name="utf8"/>, valid text that is a part of <paramref name="around"/>.</summary>
+    internal string NewString(ReadOnlySpan<byte> around, ReadOnlySpan<byte> utf8)
+        => Ascii.IsValid(utf8) ? Encoding.Latin1.GetString(utf8) : Text.NewStringShared(around, utf8);
 
     internal void EnsureStrings(int bytes)
     {

@@ -596,7 +596,7 @@ public readonly struct SimdJsonElement
         ArgumentNullException.ThrowIfNull(writer);
         SimdJsonDocument doc = CheckedDocument();
         var json = new SimdJsonWriter(writer);
-        TapeJsonWriter.Write(doc, _index, ref json);
+        json.WriteTape(doc.Tape, doc.Strings, _index);
         json.Flush();
     }
 
@@ -604,16 +604,11 @@ public readonly struct SimdJsonElement
     public void WriteTo(ref SimdJsonWriter writer)
     {
         SimdJsonDocument doc = CheckedDocument();
-        TapeJsonWriter.Write(doc, _index, ref writer);
+        writer.WriteTape(doc.Tape, doc.Strings, _index);
     }
 
     /// <summary>This value as minified JSON (allocates).</summary>
-    public string ToJsonString()
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        WriteTo(buffer);
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
-    }
+    public string ToJsonString() => SimdJsonSerializer.WriteToString(CheckedDocument(), _index);
 
     /// <summary>The string value for strings, the minified JSON otherwise (allocates).</summary>
     public override string ToString()

@@ -206,6 +206,27 @@ public sealed class SimdJsonSerializer
         }
     }
 
+    /// <summary>Writes a value of a parsed document as JSON, into a new string.</summary>
+    internal static string WriteToString(SimdJsonDocument document, int index)
+    {
+        SimdJsonSerializer serializer = RentSerializer(out int home);
+        try
+        {
+            // What Utf8Text needs around the text: 3 bytes before it and 32 after.
+            var writer = new SimdJsonWriter(serializer, serializer.Buffer(), DefaultMaxDepth, escapeHtml: false);
+            writer.WriteRaw("   "u8);
+            writer.WriteTape(document.Tape, document.Strings, index);
+            int length = writer.BytesPending - 3;
+            writer.WriteRaw("                                "u8);
+            ReadOnlySpan<byte> written = writer.Written;
+            return document.NewString(written, written.Slice(3, length));
+        }
+        finally
+        {
+            ReturnSerializer(serializer, home);
+        }
+    }
+
     /// <summary>Reads a value of type <typeparamref name="T"/> from UTF-8 JSON (see <see cref="SimdJsonParser.Deserialize{T}"/>).</summary>
     /// <exception cref="SimdJsonException">The input is not valid JSON, or does not fit <typeparamref name="T"/> (<see cref="SimdJsonException.Path"/> says where).</exception>
     /// <remarks>
