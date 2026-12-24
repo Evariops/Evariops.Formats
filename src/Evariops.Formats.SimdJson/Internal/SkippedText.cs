@@ -1,0 +1,373 @@
+using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+
+namespace Evariops.Formats.SimdJson.Internal;
+
+/// <summary>
+/// Goes over an array or an object that nobody reads: checks it as the tape builder does, since a document has to be valid as
+/// a whole, and finds its end, without a look at each token.
+/// </summary>
+/// <remarks>
+/// The first characters of 32 tokens are put side by side in a register. What may follow each of them is a set of eight kinds
+/// of tokens, a bit each, that two shuffles give: one test then checks 32 pairs. Two things depend on more than a pair: a
+/// comma is followed by a name in an object and by a value in an array, and a bracket closes one of its kind. The brackets,
+/// taken one by one, tell where each container starts and ends, and a mask checks the commas between two of them at once.
+/// </remarks>
+internal static class SkippedText
+{
+    /// <summary>The tokens checked at once.</summary>
+    private const int Block = 32;
+
+    /// <summary>The properties or elements looked at one by one before that.</summary>
+    private const int OneByOne = 4;
+
+    /// <summary>The containers open at once, a bit each.</summary>
+    private const int MaxOpen = 64;
+
+    // The kinds of tokens.
+    private const byte Quote = 1, Colon = 2, Comma = 4, OpenArray = 8, OpenObject = 16, CloseArray = 32, CloseObject = 64, Scalar = 128;
+
+    // What may follow them.
+    private const byte Values = Quote | Scalar | OpenArray | OpenObject, Ends = Comma | CloseArray | CloseObject;
+
+    /// <summary>Whether this CPU has the instructions; not measured on ARM64.</summary>
+    public static bool IsSupported
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Avx2.IsSupported;
+    }
+
+    /// <summary>Finds the end of the array or object that <paramref name="index"/> starts with.</summary>
+    /// <param name="input">The text.</param>
+    /// <param name="index">The offsets of the structurals, from the opening bracket to the last one of the text.</param>
+    /// <param name="maxDepth">The containers that may be open at once, this one included.</param>
+    /// <param name="mayEscape">Whether the text may have a backslash.</param>
+    /// <param name="end">The structural of the closing bracket, in <paramref name="index"/>.</param>
+    /// <returns>false when the value is not valid, or too deep to tell.</returns>
+    public static bool TryFindEnd(ReadOnlySpan<byte> input, ReadOnlySpan<uint> index, int maxDepth, bool mayEscape, out int end)
+    {
+        int room = Math.Min(maxDepth, MaxOpen);
+        if (room <= 0)
+        {
+            end = 0;
+            return false;
+        }
+        bool isArray = input[(int)index[0]] == (byte)'[';
+        int start = isArray ? SkipElements(input, index, out bool ended) : SkipProperties(input, index, out ended);
+        if (ended)
+        {
+            end = start;
+            return start > 0 && (!mayEscape || HasValidEscapes(input.Slice(0, (int)index[start]), (int)index[0]));
+        }
+        ulong arrays = isArray ? 1UL : 0;   // the containers open, one bit each: whether it is an array
+        int open = 1;
+        for (; start < index.Length; start += Block)
+        {
+            ReadOnlySpan<uint> tokens = index.Slice(start);
+            Vector256<byte> characters;
+            uint after = 0;
+            if (tokens.Length >= Block + 2)
+            {
+                tokens = tokens.Slice(0, Block + 2);
+                characters = Vector256.Create(
+                    Eight(input, tokens.Slice(0, 8)), Eight(input, tokens.Slice(8, 8)), Eight(input, tokens.Slice(16, 8)), Eight(input, tokens.Slice(24, 8))).AsByte();
+                after = input[(int)tokens[Block]] | ((uint)input[(int)tokens[Block + 1]] << 8);
+            }
+            else
+            {
+                characters = Vector256.Create(UpToEight(input, tokens, 0), UpToEight(input, tokens, 8), UpToEight(input, tokens, 16), UpToEight(input, tokens, 24)).AsByte();
+                after = (uint)UpToEight(input, tokens, Block);
+            }
+            int last = CheckBlock(input, tokens, characters, Vector256.CreateScalar(after).AsByte(), ref arrays, ref open, room);
+            if (last != Block)
+            {
+                end = start + last;
+                return last >= 0 && (!mayEscape || HasValidEscapes(input.Slice(0, (int)index[end]), (int)index[0]));
+            }
+        }
+        end = 0;
+        return false;
+    }
+
+    /// <summary>Skips the first properties of an object, one by one: many objects have few, and no container in them.</summary>
+    /// <param name="input">The text.</param>
+    /// <param name="index">The offsets of the structurals, from the opening bracket.</param>
+    /// <param name="ended">Whether the object is over.</param>
+    /// <returns>The structural where it ends, 0 if it is not valid, or the one to go on from.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int SkipProperties(ReadOnlySpan<byte> input, ReadOnlySpan<uint> index, out bool ended)
+    {
+        ended = true;
+        if (index.Length > 1 && input[(int)index[1]] == (byte)'}')
+        {
+            return 1;
+        }
+        int at = 0;
+        for (; at < 4 * OneByOne && at + 5 <= index.Length; at += 4)
+        {
+            ReadOnlySpan<uint> tokens = index.Slice(at + 1, 4);
+            if (input[(int)tokens[0]] != (byte)'"' || input[(int)tokens[1]] != (byte)':')
+            {
+                return 0;
+            }
+            byte first = input[(int)tokens[2]];
+            if (first is (byte)'{' or (byte)'[')
+            {
+                at += 3;
+                break;
+            }
+            if (first != (byte)'"' && !IsScalar(input, (int)tokens[2]))
+            {
+                return 0;
+            }
+            byte separator = input[(int)tokens[3]];
+            if (separator != (byte)',')
+            {
+                return separator == (byte)'}' ? at + 4 : 0;
+            }
+        }
+        ended = at == 0;   // too few structurals for a value and an end
+        return at;
+    }
+
+    /// <summary>Skips the first elements of an array, as <see cref="SkipProperties"/> does for an object.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int SkipElements(ReadOnlySpan<byte> input, ReadOnlySpan<uint> index, out bool ended)
+    {
+        ended = true;
+        if (index.Length > 1 && input[(int)index[1]] == (byte)']')
+        {
+            return 1;
+        }
+        int at = 0;
+        for (; at < 2 * OneByOne && at + 3 <= index.Length; at += 2)
+        {
+            ReadOnlySpan<uint> tokens = index.Slice(at + 1, 2);
+            byte first = input[(int)tokens[0]];
+            if (first is (byte)'{' or (byte)'[')
+            {
+                at++;
+                break;
+            }
+            if (first != (byte)'"' && !IsScalar(input, (int)tokens[0]))
+            {
+                return 0;
+            }
+            byte separator = input[(int)tokens[1]];
+            if (separator != (byte)',')
+            {
+                return separator == (byte)']' ? at + 2 : 0;
+            }
+        }
+        ended = at == 0;   // too few structurals for a value and an end
+        return at;
+    }
+
+    /// <summary>The first characters of eight tokens.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Eight(ReadOnlySpan<byte> input, ReadOnlySpan<uint> tokens)
+    {
+        uint low = input[(int)tokens[0]] | ((uint)input[(int)tokens[1]] << 8) | ((uint)input[(int)tokens[2]] << 16) | ((uint)input[(int)tokens[3]] << 24);
+        uint high = input[(int)tokens[4]] | ((uint)input[(int)tokens[5]] << 8) | ((uint)input[(int)tokens[6]] << 16) | ((uint)input[(int)tokens[7]] << 24);
+        return low | ((ulong)high << 32);
+    }
+
+    /// <summary>The first characters of the eight tokens from <paramref name="start"/>, and zeros after the last token.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong UpToEight(ReadOnlySpan<byte> input, ReadOnlySpan<uint> tokens, int start)
+    {
+        ulong characters = 0;
+        for (int i = Math.Min(start + 8, tokens.Length) - 1; i >= start; i--)
+        {
+            characters = (characters << 8) | input[(int)tokens[i]];
+        }
+        return characters;
+    }
+
+    /// <summary>Checks 32 tokens.</summary>
+    /// <remarks>Zeros follow the last tokens of a text: scalars, which are not valid if the value goes on up to them.</remarks>
+    /// <returns>The place of the bracket that closes the value, 32 when it is further, or -1 when the value is not valid.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CheckBlock(ReadOnlySpan<byte> input, ReadOnlySpan<uint> tokens, Vector256<byte> characters, Vector256<byte> after, ref ulong openArrays, ref int openCount, int room)
+    {
+        ulong arrays = openArrays;
+        int open = openCount;
+        Vector256<byte> seam = Avx2.Permute2x128(characters, after, 0x21);
+        Vector256<byte> kinds = Kinds(characters), next = Kinds(Avx2.AlignRight(seam, characters, 1));
+        Vector256<byte> isComma = Vector256.Equals(kinds, Vector256.Create(Comma));
+        // The colon after the next token makes it a name: always in the first place of an object, never but there and after a comma.
+        Vector256<byte> beforeName = Vector256.Equals(Avx2.AlignRight(seam, characters, 2), Vector256.Create((byte)':'));
+        Vector256<byte> firstName = Vector256.Equals(kinds, Vector256.Create(OpenObject)) & Vector256.Equals(next, Vector256.Create(Quote));
+        Vector256<byte> wrong = Vector256.Equals(MayFollow(kinds) & next, Vector256<byte>.Zero) | Vector256.AndNot(beforeName ^ firstName, isComma);
+
+        uint openingArrays = Mask(kinds, 4), openingObjects = Mask(kinds, 3), closingArrays = Mask(kinds, 2), closingObjects = Mask(kinds, 1);
+        uint opening = openingArrays | openingObjects, ofArrays = openingArrays | closingArrays, brackets = opening | closingArrays | closingObjects;
+        uint commas = isComma.ExtractMostSignificantBits(), names = beforeName.ExtractMostSignificantBits();
+        uint inObjects = commas & names, inArrays = commas & ~names;
+
+        // The commas up to each bracket belong to the container open before it.
+        uint before = 0, bad = 0;
+        int last = Block, deepest = open;
+        for (; brackets != 0; brackets &= brackets - 1)
+        {
+            int i = BitOperations.TrailingZeroCount(brackets);
+            uint upTo = (1u << i) - 1;
+            bad |= (upTo & ~before) & ((arrays & 1) != 0 ? inObjects : inArrays);
+            before = upTo;
+            uint ofArray = (ofArrays >> i) & 1;
+            if (((opening >> i) & 1) != 0)
+            {
+                arrays = (arrays << 1) | ofArray;
+                open++;
+                deepest = Math.Max(deepest, open);
+            }
+            else
+            {
+                bad |= ((uint)arrays ^ ofArray) & 1;
+                arrays >>= 1;
+                if (--open == 0)
+                {
+                    last = i;
+                    break;
+                }
+            }
+        }
+        // What follows the end is not of this value.
+        uint inside = uint.MaxValue;
+        if (last != Block)
+        {
+            inside = (1u << last) - 1;
+        }
+        else
+        {
+            bad |= ~before & ((arrays & 1) != 0 ? inObjects : inArrays);
+        }
+        if ((bad | (wrong.ExtractMostSignificantBits() & inside)) != 0 || deepest > room)
+        {
+            return -1;
+        }
+        for (uint scalars = kinds.ExtractMostSignificantBits() & inside; scalars != 0; scalars &= scalars - 1)
+        {
+            if (!IsScalar(input, (int)tokens[BitOperations.TrailingZeroCount(scalars)]))
+            {
+                return -1;
+            }
+        }
+        openArrays = arrays;
+        openCount = open;
+        return last;
+    }
+
+    /// <summary>The kind of each token, from its first character: <see cref="Scalar"/> for all that are not of the others.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<byte> Kinds(Vector256<byte> characters)
+    {
+        // By the two halves of the character: 22 is a quote, 3A a colon, 2C a comma, 5B and 5D, 7B and 7D the brackets.
+        Vector256<byte> low = Avx2.Shuffle(
+            Vector256.Create(Vector128.Create(0, 0, Quote, 0, 0, 0, 0, 0, 0, 0, Colon, OpenArray | OpenObject, Comma, CloseArray | CloseObject, 0, 0)), characters);
+        Vector256<byte> high = Avx2.Shuffle(
+            Vector256.Create(Vector128.Create(0, 0, Quote | Comma, Colon, 0, OpenArray | CloseArray, 0, OpenObject | CloseObject, 0, 0, 0, 0, 0, 0, 0, 0)),
+            (characters.AsUInt16() >>> 4).AsByte() & Vector256.Create((byte)0x0F));
+        Vector256<byte> kinds = low & high;
+        return kinds | (Vector256.Equals(kinds, Vector256<byte>.Zero) & Vector256.Create(Scalar));
+    }
+
+    /// <summary>The kinds of tokens that may follow each token.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<byte> MayFollow(Vector256<byte> kinds)
+    {
+        Vector256<byte> four = Vector256.Create((byte)0x0F);
+        return Avx2.Shuffle(Vector256.Create(Vector128.Create(0, Colon | Ends, Values, 0, Values, 0, 0, 0, Values | CloseArray, 0, 0, 0, 0, 0, 0, 0)), kinds & four)
+            | Avx2.Shuffle(Vector256.Create(Vector128.Create(0, Quote | CloseObject, Ends, 0, Ends, 0, 0, 0, Ends, 0, 0, 0, 0, 0, 0, 0)), (kinds.AsUInt16() >>> 4).AsByte() & four);
+    }
+
+    /// <summary>The tokens of the kind whose bit <paramref name="shift"/> brings to the top of the byte.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Mask(Vector256<byte> kinds, [ConstantExpected] int shift) => (kinds.AsUInt16() << shift).AsByte().ExtractMostSignificantBits();
+
+    /// <summary>Whether a number or a literal starts at <paramref name="at"/>, and what may follow a value comes after it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsScalar(ReadOnlySpan<byte> input, int at)
+    {
+        if ((ulong)(uint)at + 32 > (ulong)(uint)input.Length)
+        {
+            return IsOtherScalar(input, at);
+        }
+        ReadOnlySpan<byte> text = input.Slice(at, 32);
+        if (text[0] >= (byte)'a')
+        {
+            uint word = BinaryPrimitives.ReadUInt32LittleEndian(text);
+            return word == 0x736C6166   // fals
+                ? text[4] == (byte)'e' && CharTables.IsStructuralOrWhitespace(text[5])
+                : word is 0x65757274 or 0x6C6C756E && CharTables.IsStructuralOrWhitespace(text[4]);   // true, null
+        }
+        Vector256<byte> bytes = Vector256.Create(text);
+        uint digits = Vector256.LessThan(bytes - Vector256.Create((byte)'0'), Vector256.Create((byte)10)).ExtractMostSignificantBits();
+        uint periods = Vector256.Equals(bytes, Vector256.Create((byte)'.')).ExtractMostSignificantBits();
+        int sign = text[0] == (byte)'-' ? 1 : 0;
+        int length = BitOperations.TrailingZeroCount(~(digits | periods | (uint)sign) | 0x80000000);
+        // One period at most, a digit before it and one after it, and no zero in front of other digits. Without an exponent, no
+        // number this short is out of range: an integer beyond 64 bits is a double.
+        periods &= (1u << length) - 1;
+        int whole = BitOperations.TrailingZeroCount(periods | (1u << length));
+        return ((periods & (periods - 1)) == 0 && whole > sign && whole != length - 1
+            && !(text[sign] == (byte)'0' && whole - sign > 1) && CharTables.IsStructuralOrWhitespace(text[length])) || IsOtherScalar(input, at);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsOtherScalar(ReadOnlySpan<byte> input, int at)
+    {
+        ReadOnlySpan<byte> text = input.Slice(at);
+        byte first = text[0];
+        if (first == (byte)'-' || (uint)(first - '0') <= 9)
+        {
+            return NumberParser.Parse(input, at, out _, out _) == SimdJsonError.None;
+        }
+        int length = text.StartsWith("false"u8) ? 5 : text.StartsWith("true"u8) || text.StartsWith("null"u8) ? 4 : 0;
+        return length != 0 && text.Length > length && CharTables.IsStructuralOrWhitespace(text[length]);
+    }
+
+    /// <summary>Whether the escapes of the text from <paramref name="start"/> are valid.</summary>
+    private static bool HasValidEscapes(ReadOnlySpan<byte> input, int start)
+    {
+        int lowSurrogate = -1;   // where the high one before asks for it
+        while (true)
+        {
+            int next = input.Slice(start).IndexOf((byte)'\\');
+            if (next < 0)
+            {
+                return lowSurrogate < 0;
+            }
+            start += next;
+            if (start + 1 >= input.Length)
+            {
+                return false;
+            }
+            if (CharTables.Unescape(input[start + 1]) != 0)
+            {
+                if (lowSurrogate >= 0)
+                {
+                    return false;
+                }
+                start += 2;
+                continue;
+            }
+            if (input[start + 1] != (byte)'u' || input.Length - start < 6)
+            {
+                return false;
+            }
+            int code = CharTables.HexToInt(input.Slice(start + 2, 4));
+            bool isLow = (uint)(code - 0xDC00) < 0x400;
+            if (code < 0 || isLow != (lowSurrogate >= 0) || (isLow && lowSurrogate != start))
+            {
+                return false;
+            }
+            start += 6;
+            lowSurrogate = (uint)(code - 0xD800) < 0x400 ? start : -1;
+        }
+    }
+}

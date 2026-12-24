@@ -484,6 +484,20 @@ public ref partial struct SimdJsonReader
     /// </summary>
     private void SkipText()
     {
+        if (SkippedText.IsSupported && _tokenType is SimdJsonTokenType.StartObject or SimdJsonTokenType.StartArray)
+        {
+            if (SkippedText.TryFindEnd(_input, _index.AsSpan(_position, _count - _position), _maxDepth - _depth, _mayEscape, out int end))
+            {
+                _position += end;
+                _at = (int)_index![_position];
+                _tokenType = _tokenType == SimdJsonTokenType.StartObject ? SimdJsonTokenType.EndObject : SimdJsonTokenType.EndArray;
+            }
+            else
+            {
+                Stop();
+            }
+            return;
+        }
         ulong arrays = 0;   // the containers open, one bit each: whether it is an array
         int open = 0;
         while (true)
