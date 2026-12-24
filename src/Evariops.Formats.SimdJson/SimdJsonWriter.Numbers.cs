@@ -21,6 +21,7 @@ public ref partial struct SimdJsonWriter
     /// <param name="values">The numbers.</param>
     /// <exception cref="ArgumentException">A number is NaN or infinite, which JSON cannot represent.</exception>
     /// <exception cref="SimdJsonException">The depth of the array exceeds the maximum (<see cref="SimdJsonError.DepthExceeded"/>).</exception>
+    [MethodImpl(MethodImplOptions.NoInlining)] // inlined, its loop would be left with calls
     public void WriteNumbers<T>(scoped ReadOnlySpan<T> values)
         where T : unmanaged, INumber<T>
     {
@@ -141,6 +142,7 @@ public ref partial struct SimdJsonWriter
     /// <param name="values">The numbers.</param>
     /// <exception cref="ArgumentException">A number is NaN or infinite, which JSON cannot represent.</exception>
     /// <exception cref="SimdJsonException">The depth of the array exceeds the maximum (<see cref="SimdJsonError.DepthExceeded"/>).</exception>
+    [MethodImpl(MethodImplOptions.NoInlining)] // inlined, its loop would be left with calls
     public void WriteNumbers<T>(List<T> values)
         where T : unmanaged, INumber<T>
     {
