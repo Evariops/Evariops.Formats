@@ -120,11 +120,12 @@ internal static class ValueFormatter
     public static int Write(DateTimeOffset value, Span<byte> destination)
     {
         int length = Write(value.DateTime, destination);   // without a kind: nothing after the time
-        int offset = value.TotalOffsetMinutes;
-        uint minutes = (uint)Math.Abs(offset), hours = minutes / 60;
+        // Without a branch on the sign, which looks random.
+        int offset = value.TotalOffsetMinutes, negative = offset >> 31;
+        uint minutes = (uint)((offset ^ negative) - negative), hours = minutes / 60;
         // hh0mm: the five last digits, after the sign, with a colon in place of the zero.
         ulong digits = DoubleFormatter.EightDigits((hours * 1000) + minutes - (hours * 60)) >> 24 << 8;
-        BinaryPrimitives.WriteUInt64LittleEndian(destination.Slice(length), digits | (offset < 0 ? '-' : (ulong)'+') | ((ulong)(':' ^ '0') << 24));
+        BinaryPrimitives.WriteUInt64LittleEndian(destination.Slice(length), digits | (uint)('+' + (negative & ('-' - '+'))) | ((ulong)(':' ^ '0') << 24));
         return length + 6;
     }
 

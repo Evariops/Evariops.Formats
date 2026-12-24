@@ -204,7 +204,7 @@ internal static class Iso8601
             token = (byte)'Z';
             end--;
         }
-        else if (end >= 25 && source[end - 6] is (byte)'+' or (byte)'-' && source[end - 3] == (byte)':')
+        else if (end >= 25 && ((source[end - 6] - '+') & ~('-' - '+')) == 0 && source[end - 3] == (byte)':')
         {
             if (!TwoDigits(source, end - 5, out int hours) || !TwoDigits(source, end - 2, out int minutes) || minutes > 59
                 || (hours * 60) + minutes > MaxOffsetHours * 60)
@@ -213,7 +213,8 @@ internal static class Iso8601
             }
             end -= 6;
             token = source[end];
-            offset = token == (byte)'-' ? -((hours * 60) + minutes) : (hours * 60) + minutes;
+            int negative = -((token >> 2) & 1);   // of '+' and '-'; without a branch, since the sign looks random
+            offset = (((hours * 60) + minutes) ^ negative) - negative;
         }
 
         uint fraction = 0;
