@@ -288,7 +288,7 @@ On one core of an AMD Ryzen 9 7950X, under Linux:
 - **Typed reads** run 2.3 to 4.9 times as fast as System.Text.Json's source generator, and allocate less.
 - **Typed writes** run 1.9 to 2.4 times as fast.
 
-On an Apple M4 Pro, whose vectors have 128 bits, parsing runs at 1.8 to 6.4 GB/s, level with simdjson to 50 % faster depending on the file. Typed reads run 3.1 to 5.8 times as fast as System.Text.Json's source generator, typed writes 1.9 to 4.9 times.
+On an Apple M4 Pro, whose vectors have 128 bits, parsing runs at 1.8 to 6.5 GB/s, level with simdjson to 49 % faster depending on the file. Typed reads run 3.2 to 6.3 times as fast as System.Text.Json's source generator, typed writes 2.1 to 6.2 times.
 
 Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson/performance.md](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/performance.md).
 
