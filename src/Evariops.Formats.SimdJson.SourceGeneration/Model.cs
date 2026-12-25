@@ -62,7 +62,31 @@ internal sealed record TypeShape(
     TypeShape? Element,
     string? ConstructName,
     EnumShape? Enum,
-    bool DirectCall);
+    bool DirectCall)
+{
+    /// <summary>
+    /// Whether the strings read for the type itself, a string or the keys of a dictionary, go through the table of repeated ones.
+    /// Set by <see cref="WithRepeatedStrings"/> only.
+    /// </summary>
+    public bool Repeated { get; init; }
+
+    /// <summary>Whether a value holds strings that <c>[SimdJsonRepeated]</c> can be about: itself, or through collections.</summary>
+    public bool HoldsStrings => Kind switch
+    {
+        ShapeKind.String or ShapeKind.Dictionary => true,
+        ShapeKind.Array or ShapeKind.List => Element!.HoldsStrings,
+        _ => false,
+    };
+
+    /// <summary>The shape as a member marked <c>[SimdJsonRepeated]</c> is read. It is written as before.</summary>
+    public TypeShape WithRepeatedStrings() => Kind switch
+    {
+        ShapeKind.String => this with { Repeated = true },
+        ShapeKind.Dictionary => this with { Repeated = true, Element = Element!.WithRepeatedStrings() },
+        ShapeKind.Array or ShapeKind.List => this with { Element = Element!.WithRepeatedStrings() },
+        _ => this,
+    };
+}
 
 /// <summary>An enum.</summary>
 /// <param name="Underlying">The kind of its underlying integer type.</param>
@@ -111,6 +135,8 @@ internal enum WriteCondition
 /// <param name="GenericInit">For an <c>init</c> member of a generic base class: the generic form of its accessor.</param>
 /// <param name="IsRequired">C# <c>required</c> or <c>[JsonRequired]</c>: missing in the JSON is an error.</param>
 /// <param name="Condition">When it is written.</param>
+/// <param name="Repeated"><c>[SimdJsonRepeated]</c>: its strings come from the table of repeated ones when they are there.</param>
+/// <param name="Skippable"><c>[SimdJsonSkippable]</c>: skipped when the parser says so.</param>
 /// <remarks>No source location: a line added above the type would make the model differ and its code be generated again.</remarks>
 internal sealed record MemberModel(
     string Name,
@@ -124,7 +150,9 @@ internal sealed record MemberModel(
     bool Hidden,
     GenericAccessor? GenericInit,
     bool IsRequired,
-    WriteCondition Condition);
+    WriteCondition Condition,
+    bool Repeated,
+    bool Skippable);
 
 /// <summary>
 /// The <c>UnsafeAccessor</c> of an <c>init</c> accessor declared in a generic class, which the runtime resolves only in a

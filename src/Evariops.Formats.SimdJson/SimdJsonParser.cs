@@ -134,6 +134,17 @@ public sealed partial class SimdJsonParser
     public int DeserializeMaxDepth => _deserializeMaxDepth;
 
     /// <summary>
+    /// Whether typed reads skip the members marked <see cref="SimdJsonSkippableAttribute"/>, as if the JSON did not have them.
+    /// False by default: they are read like the others.
+    /// </summary>
+    /// <remarks>Set when the parser is created, once and for all: whoever is given the parser reads objects of one kind.</remarks>
+    public bool SkipSkippableMembers
+    {
+        get => _document.SkipSkippableMembers;
+        init => _document.SkipSkippableMembers = value;
+    }
+
+    /// <summary>
     /// The depth limit of a parse: <see cref="DeserializeMaxDepth"/> for typed reads, which are the parses that keep the
     /// number offsets, <see cref="MaxDepth"/> otherwise. Folded by the JIT, so that plain parses read <c>_maxDepth</c> as before.
     /// </summary>

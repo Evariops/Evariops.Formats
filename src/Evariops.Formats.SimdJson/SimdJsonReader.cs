@@ -48,6 +48,11 @@ public ref partial struct SimdJsonReader
     private int _current;
     private ulong _word;
     private SimdJsonTokenType _tokenType;
+    private readonly bool _skipSkippable;
+
+    // For the raw values read from a tape: a token of it, and where it starts in the input (see FindText).
+    private int _textAt;
+    private int _textIndex;
 
     // The first error of a typed read (see Fail): code, tape index, and what the message names.
     private SimdJsonError _error;
@@ -67,11 +72,17 @@ public ref partial struct SimdJsonReader
     private bool _needsTape;
 
     internal SimdJsonReader(SimdJsonDocument doc, int start, int end, int generation)
-        : this(doc, start, end, generation, default)
+        : this(doc, start, end, generation, default, 0)
     {
     }
 
-    internal SimdJsonReader(SimdJsonDocument doc, int start, int end, int generation, ReadOnlySpan<byte> input)
+    /// <param name="doc">The document.</param>
+    /// <param name="start">The tape index of the value to read.</param>
+    /// <param name="end">The tape index after it.</param>
+    /// <param name="generation">The generation of the document.</param>
+    /// <param name="input">The text that the document was parsed from, empty when it is not known.</param>
+    /// <param name="inputStart">Where the value starts in it, or the whitespace before.</param>
+    internal SimdJsonReader(SimdJsonDocument doc, int start, int end, int generation, ReadOnlySpan<byte> input, int inputStart)
     {
         _doc = doc;
         _tape = doc.Tape.AsSpan(0, end);
@@ -80,10 +91,19 @@ public ref partial struct SimdJsonReader
         _generation = generation;
         _next = start;
         _current = -1;
+        _skipSkippable = doc.SkipSkippableMembers;
+        _textAt = inputStart;
+        _textIndex = start;
     }
 
     /// <summary>The token the reader is positioned on.</summary>
     public readonly SimdJsonTokenType TokenType => _tokenType;
+
+    /// <summary>
+    /// Whether to <see cref="Skip"/> the members marked <see cref="SimdJsonSkippableAttribute"/>: what the parser says
+    /// (<see cref="SimdJsonParser.SkipSkippableMembers"/>). The generated code follows it; so may an implementation by hand.
+    /// </summary>
+    public readonly bool SkipSkippableMembers => _skipSkippable;
 
     /// <summary>Advances to the next token.</summary>
     /// <returns>false when the value has been read entirely, and for a <c>default</c> reader.</returns>
@@ -187,8 +207,24 @@ public ref partial struct SimdJsonReader
         return true;
     }
 
+    /// <summary>
+    /// The current string, for a value that comes again and again: the <see cref="string"/> of the last time if it is still
+    /// known, otherwise a new one (see <see cref="SimdJsonRepeatedAttribute"/>, which says when to use it). False if the token
+    /// is not a string.
+    /// </summary>
+    public readonly bool TryGetRepeatedString([NotNullWhen(true)] out string? value)
+    {
+        if (TryGetStringBytes(out ReadOnlySpan<byte> utf8))
+        {
+            value = RepeatedStrings.Get(utf8);
+            return true;
+        }
+        value = null;
+        return false;
+    }
+
     /// <summary>Most strings are ASCII, which Latin-1 only widens; UTF-8 would be validated again, which the parser has done.</summary>
-    private static string NewString(ReadOnlySpan<byte> utf8) =>
+    internal static string NewString(ReadOnlySpan<byte> utf8) =>
         Ascii.IsValid(utf8) ? Encoding.Latin1.GetString(utf8) : Encoding.UTF8.GetString(utf8);
 
     /// <summary>Whether the current string or property name equals <paramref name="utf8Text"/>.</summary>

@@ -108,6 +108,17 @@ if (kind.ValueEquals("circle"u8))
 
 ## Raw values
 
-A member whose shape the model does not know can be kept as JSON, and passed on or read later. [RawValue.cs](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/RawValue.cs) copies the value with `GetElement().WriteTo` and writes it back with `WriteRaw`.
+A member whose shape the model does not know can be kept as JSON, and passed on or read later. [RawValue.cs](../../samples/Evariops.Formats.SimdJson.Recipes/Recipes/RawValue.cs) copies its text with `TryReadRawValue` and writes it back with `WriteRaw`:
 
-The copy is written from the parsed values, not from the input's text: whitespace goes, and numbers come back in their shortest form (`0.10` as `0.1`, `1e2` as `100.0`). The value is the same, the bytes may not be.
+```csharp
+if (!reader.TryReadRawValue(out ReadOnlySpan<byte> json))
+{
+    value = null;
+    return false;               // not valid JSON: the parser says why
+}
+value = new RawValue(json.ToArray());
+```
+
+The text is the document's own, byte for byte: whitespace, escapes, and numbers as they were written (`0.10`, `1e2`, more digits than a `double` keeps). It has been validated like the rest. It points into the input, so copy it to keep it.
+
+A value kept this way does not send the types that hold it back to the tape, as `GetElement` does: the type says so with `ReadsWithoutTape`. The one case without the text is a reader made by `SimdJsonElement.CreateReader`, which knows the parsed values only: it writes them again, without whitespace and with the shortest form of each number.

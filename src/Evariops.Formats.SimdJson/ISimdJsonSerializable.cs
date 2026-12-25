@@ -36,7 +36,8 @@ public interface ISimdJsonSerializable<TSelf>
     /// <item>move with <see cref="SimdJsonReader.ReadProperty(out ReadOnlySpan{byte})"/>, <see cref="SimdJsonReader.ReadElement"/> and
     /// <see cref="SimdJsonReader.TryReadValue{T}"/>, never with <see cref="SimdJsonReader.Read"/>;</item>
     /// <item>read each value that it moves to, with a <c>TryGet</c> method that returns true or with those methods up to the end of
-    /// the container, or <see cref="SimdJsonReader.Skip"/> it: a value left aside would not be validated;</item>
+    /// the container, or <see cref="SimdJsonReader.Skip"/> it, or keep its text with <see cref="SimdJsonReader.TryReadRawValue"/>: a
+    /// value left aside would not be validated;</item>
     /// <item>not ask for <see cref="SimdJsonReader.GetElement"/>, <see cref="SimdJsonReader.GetArrayLength"/> or
     /// <see cref="SimdJsonReader.GetPropertyCount"/>, but for <see cref="SimdJsonReader.GetCountHint"/>.</item>
     /// </list>
