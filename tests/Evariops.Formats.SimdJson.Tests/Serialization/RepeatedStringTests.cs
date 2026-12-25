@@ -44,6 +44,8 @@ public sealed partial class NotRepeated
 /// </summary>
 public class RepeatedStringTests
 {
+    private static readonly JsonSerializerOptions s_unescaped = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     private static readonly SimdJsonParser[] Parsers =
         [.. Kernels.Supported.SelectMany(k => new[] { true, false }.Select(text => new SimdJsonParser(k) { WithoutTape = text }))];
 
@@ -95,6 +97,21 @@ public class RepeatedStringTests
                 RepeatedRecord a = parser.Deserialize<RepeatedRecord>(json)!, b = parser.Deserialize<RepeatedRecord>(json)!;
                 Assert.Equal(("rep-unit", "none", "rep-init"), (a.Unit, a.Zone, a.Kind));
                 return ReferenceEquals(a.Unit, b.Unit) && ReferenceEquals(a.Kind, b.Kind);
+            });
+        }
+    }
+
+    [Fact]
+    public void Large_types_take_them_too()
+    {
+        // Read in groups of members, by a method each: P3 is in the first one, the others in the second.
+        byte[] json = """{"P3":"rep-large","P5":5,"P7":"rep-author","P10":["rep-tag"]}"""u8.ToArray();
+        foreach (SimdJsonParser parser in Parsers)
+        {
+            Retry(() =>
+            {
+                LargeReport a = parser.Deserialize<LargeReport>(json)!, b = parser.Deserialize<LargeReport>(json)!;
+                return ReferenceEquals(a.P3, b.P3) && ReferenceEquals(a.P7, b.P7) && ReferenceEquals(a.P10![0], b.P10![0]);
             });
         }
     }
@@ -161,15 +178,16 @@ public class RepeatedStringTests
                 }
             });
             byte[] utf8 = Encoding.UTF8.GetBytes(text);
-            Assert.Equal(text, RepeatedStrings.Get(utf8));
-            Assert.Equal(text, RepeatedStrings.Get(utf8));
+            bool kept = length is > 0 and <= RepeatedStrings.MaxLength;
+            Assert.Equal(kept ? text : null, RepeatedStrings.Get(utf8));
+            Assert.Equal(kept ? text : null, RepeatedStrings.Get(utf8));
 
             // One byte differs, wherever it is: never the string of the other.
             for (int i = 0; i < length; i++)
             {
                 byte[] other = (byte[])utf8.Clone();
                 other[i] ^= 1;
-                Assert.Equal(Encoding.UTF8.GetString(other), RepeatedStrings.Get(other));
+                Assert.Equal(kept ? Encoding.UTF8.GetString(other) : null, RepeatedStrings.Get(other));
             }
         }
     }
@@ -180,8 +198,31 @@ public class RepeatedStringTests
         // As many bytes as the ASCII string before it, or as many characters.
         foreach (string text in new[] { "aa", "é", "é1", "aaa", "日", "日本", "aaaaaa", "\u007f", "\u0080", "a\u0000b" })
         {
-            Assert.Equal(text, RepeatedStrings.Get(Encoding.UTF8.GetBytes(text)));
-            Assert.Equal(text, RepeatedStrings.Get(Encoding.UTF8.GetBytes(text)));
+            byte[] utf8 = Encoding.UTF8.GetBytes(text);
+            Assert.Equal(Ascii.IsValid(text) ? text : null, RepeatedStrings.Get(utf8));
+            Assert.Equal(Ascii.IsValid(text) ? text : null, RepeatedStrings.Get(utf8));
+        }
+    }
+
+    [Fact]
+    public void Strings_that_the_table_does_not_keep_are_read_all_the_same()
+    {
+        // Too long, or not ASCII: the reader makes them, from the text or once unescaped, at every length of its blocks.
+        foreach (string piece in new[] { "a", "é", "日", "\U0001F600", "aé日", "\n", "\\é" })
+        {
+            foreach (int count in Enumerable.Range(0, 70).Append(RepeatedStrings.MaxLength).Append(RepeatedStrings.MaxLength + 1).Append(2000))
+            {
+                string text = string.Concat(Enumerable.Repeat(piece, count));
+                string json = JsonSerializer.Serialize(text, s_unescaped);
+                byte[] utf8 = Encoding.UTF8.GetBytes($"{{\"Kind\":{json},\"Names\":[{json}],\"Labels\":{{{json}:{json}}}}}");
+                foreach (SimdJsonParser parser in Parsers)
+                {
+                    Repeated value = parser.Deserialize<Repeated>(utf8)!;
+                    Assert.Equal(text, value.Kind);
+                    Assert.Equal([text], value.Names!);
+                    Assert.Equal(KeyValuePair.Create(text, (string?)text), value.Labels!.Single());
+                }
+            }
         }
     }
 

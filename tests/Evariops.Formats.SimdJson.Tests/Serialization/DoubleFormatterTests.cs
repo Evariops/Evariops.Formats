@@ -4,10 +4,69 @@ using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson.Tests.Serialization;
 
-/// <summary>The double and float formatter against <c>TryFormat</c>: the same bytes for every number tried.</summary>
-public class DoubleFormatterTests
+/// <summary>
+/// The double and float formatter against <c>TryFormat</c>: the same bytes for every number tried, alone and among eight
+/// where the CPU writes them together.
+/// </summary>
+public sealed class DoubleFormatterTests : IDisposable
 {
-    private static void AssertSame(double value)
+    private readonly double[] _doubles = new double[8];
+    private readonly float[] _floats = new float[8];
+    private int _doubleCount;
+    private int _floatCount;
+
+    /// <summary>The last numbers: fewer than eight.</summary>
+    public void Dispose()
+    {
+        AssertSameTogether(_doubles.AsSpan(0, _doubleCount));
+        AssertSameTogether(_floats.AsSpan(0, _floatCount));
+    }
+
+    private static void AssertSameTogether(ReadOnlySpan<double> values)
+    {
+        if (!NumberArrayFormatter.IsSupported || values.IsEmpty)
+        {
+            return;
+        }
+        Span<byte> expected = stackalloc byte[256];
+        Span<byte> actual = stackalloc byte[NumberArrayFormatter.Room];
+        int length = 0;
+        foreach (double value in values)
+        {
+            expected[length++] = (byte)',';
+            value.TryFormat(expected.Slice(length), out int written, default, CultureInfo.InvariantCulture);
+            length += written;
+        }
+        int actualLength = NumberArrayFormatter.Format(values, actual);
+        if (!expected.Slice(0, length).SequenceEqual(actual.Slice(0, Math.Max(actualLength, 0))))
+        {
+            Assert.Fail($"expected {Encoding.UTF8.GetString(expected.Slice(0, length))}, got {Encoding.UTF8.GetString(actual.Slice(0, Math.Max(actualLength, 0)))}");
+        }
+    }
+
+    private static void AssertSameTogether(ReadOnlySpan<float> values)
+    {
+        if (!NumberArrayFormatter.IsSupported || values.IsEmpty)
+        {
+            return;
+        }
+        Span<byte> expected = stackalloc byte[256];
+        Span<byte> actual = stackalloc byte[NumberArrayFormatter.Room];
+        int length = 0;
+        foreach (float value in values)
+        {
+            expected[length++] = (byte)',';
+            value.TryFormat(expected.Slice(length), out int written, default, CultureInfo.InvariantCulture);
+            length += written;
+        }
+        int actualLength = NumberArrayFormatter.Format(values, actual);
+        if (!expected.Slice(0, length).SequenceEqual(actual.Slice(0, Math.Max(actualLength, 0))))
+        {
+            Assert.Fail($"expected {Encoding.UTF8.GetString(expected.Slice(0, length))}, got {Encoding.UTF8.GetString(actual.Slice(0, Math.Max(actualLength, 0)))}");
+        }
+    }
+
+    private void AssertSame(double value)
     {
         Span<byte> expected = stackalloc byte[64];
         Span<byte> actual = stackalloc byte[DoubleFormatter.BufferLength];
@@ -17,9 +76,15 @@ public class DoubleFormatterTests
         {
             Assert.Fail($"{BitConverter.DoubleToInt64Bits(value):X16}: expected {Encoding.UTF8.GetString(expected.Slice(0, expectedLength))}, got {Encoding.UTF8.GetString(actual.Slice(0, actualLength))}");
         }
+        _doubles[_doubleCount++] = value;
+        if (_doubleCount == _doubles.Length)
+        {
+            AssertSameTogether(_doubles);
+            _doubleCount = 0;
+        }
     }
 
-    private static void AssertSame(float value)
+    private void AssertSame(float value)
     {
         Span<byte> expected = stackalloc byte[64];
         Span<byte> actual = stackalloc byte[DoubleFormatter.BufferLength];
@@ -28,6 +93,12 @@ public class DoubleFormatterTests
         if (!actual.Slice(0, actualLength).SequenceEqual(expected.Slice(0, expectedLength)))
         {
             Assert.Fail($"{BitConverter.SingleToInt32Bits(value):X8}: expected {Encoding.UTF8.GetString(expected.Slice(0, expectedLength))}, got {Encoding.UTF8.GetString(actual.Slice(0, actualLength))}");
+        }
+        _floats[_floatCount++] = value;
+        if (_floatCount == _floats.Length)
+        {
+            AssertSameTogether(_floats);
+            _floatCount = 0;
         }
     }
 
@@ -118,6 +189,36 @@ public class DoubleFormatterTests
             AssertSame(Math.BitIncrement(power));
             AssertSame(Math.BitDecrement(power));
             AssertSame(-power);
+        }
+    }
+
+    [Fact]
+    public void Numbers_of_few_decimals_and_their_neighbours()
+    {
+        // Up to 10 decimals, of every size up to the limits of the short way: each number, then those that only look like it.
+        var random = new Random(2034);
+        for (int i = 0; i < 300_000; i++)
+        {
+            int decimals = i % 11;
+            long digits = random.NextInt64((long)Math.Pow(10, random.Next(1, 18)));
+            double value = digits / Math.Pow(10, decimals);
+            AssertSame(value);
+            AssertSame(-Math.BitIncrement(value));
+            AssertSame(Math.BitDecrement(value));
+            float single = (float)(digits % 10_000_000 / Math.Pow(10, decimals));
+            AssertSame(-single);
+            AssertSame(MathF.BitIncrement(single));
+            AssertSame(MathF.BitDecrement(single));
+        }
+        for (int tenThousandths = -200; tenThousandths <= 200; tenThousandths++)
+        {
+            foreach (double edge in (ReadOnlySpan<double>)[1e7, 1 << 20, 1e-4, 0])
+            {
+                AssertSame(edge + (tenThousandths / 1e4));
+                AssertSame(edge + (tenThousandths / 1e8));
+                AssertSame((float)(edge + (tenThousandths / 1e4)));
+                AssertSame((float)(edge + (tenThousandths / 1e8)));
+            }
         }
     }
 

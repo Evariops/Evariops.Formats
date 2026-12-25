@@ -247,7 +247,7 @@ public readonly struct SimdJsonElement
     public string GetString()
     {
         ReadOnlySpan<byte> utf8 = GetUtf8String();
-        return utf8.IsEmpty ? string.Empty : Encoding.UTF8.GetString(utf8);
+        return CheckedDocument().NewString(utf8);
     }
 
     /// <summary>Transcodes a string into <paramref name="destination"/> (UTF-16) without allocating.</summary>
@@ -435,7 +435,20 @@ public readonly struct SimdJsonElement
     /// <exception cref="InvalidOperationException">The value is not an object.</exception>
     public bool TryGetProperty(ReadOnlySpan<char> propertyName, out SimdJsonElement value)
     {
-        // Short names: transcode once to UTF-8 on the stack, then compare bytes.
+        // Once to UTF-8, then bytes are compared. Most names are short and ASCII: few bytes to clear, and one pass.
+        var buffer = default(SixtyFourBytes);
+        int quoted = JsonStringWriter.TryWriteAscii<MinimalEscapes>(propertyName, buffer);
+        if (quoted != 0)
+        {
+            return TryGetProperty(((ReadOnlySpan<byte>)buffer).Slice(1, quoted - 2), out value);
+        }
+        return TryGetOtherProperty(propertyName, out value);
+    }
+
+    /// <summary>Looks up a property by a name that is long, or has characters that <see cref="JsonStringWriter"/> does not take.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryGetOtherProperty(ReadOnlySpan<char> propertyName, out SimdJsonElement value)
+    {
         if (propertyName.Length <= 128)
         {
             Span<byte> utf8 = stackalloc byte[128 * 3];
@@ -596,7 +609,7 @@ public readonly struct SimdJsonElement
         ArgumentNullException.ThrowIfNull(writer);
         SimdJsonDocument doc = CheckedDocument();
         var json = new SimdJsonWriter(writer);
-        TapeJsonWriter.Write(doc, _index, ref json);
+        json.WriteTape(doc.Tape, doc.Strings, _index);
         json.Flush();
     }
 
@@ -604,16 +617,11 @@ public readonly struct SimdJsonElement
     public void WriteTo(ref SimdJsonWriter writer)
     {
         SimdJsonDocument doc = CheckedDocument();
-        TapeJsonWriter.Write(doc, _index, ref writer);
+        writer.WriteTape(doc.Tape, doc.Strings, _index);
     }
 
     /// <summary>This value as minified JSON (allocates).</summary>
-    public string ToJsonString()
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        WriteTo(buffer);
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
-    }
+    public string ToJsonString() => SimdJsonSerializer.WriteToString(CheckedDocument(), _index);
 
     /// <summary>The string value for strings, the minified JSON otherwise (allocates).</summary>
     public override string ToString()

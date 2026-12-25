@@ -1,3 +1,6 @@
+using System.Text;
+using Evariops.Formats.SimdJson.Internal;
+
 namespace Evariops.Formats.SimdJson;
 
 /// <summary>
@@ -11,6 +14,8 @@ internal sealed class SimdJsonDocument
 {
     internal ulong[] Tape = [];
     internal byte[] Strings = [];
+    /// <summary>Makes the strings of the text.</summary>
+    internal readonly Utf8Text Text = new();
     /// <summary>The tape words of the last single-document parse (tests); not kept for the documents of a stream.</summary>
     internal int TapeLength;
     internal int Generation;
@@ -37,6 +42,13 @@ internal sealed class SimdJsonDocument
             Tape = GC.AllocateUninitializedArray<ulong>(length);
         }
     }
+
+    /// <summary>A new string of <paramref name="utf8"/>, a string of this document. Several threads may call it at once.</summary>
+    internal string NewString(ReadOnlySpan<byte> utf8) => NewString(Strings, utf8);
+
+    /// <summary>A new string of <paramref name="utf8"/>, valid text that is a part of <paramref name="around"/>.</summary>
+    internal string NewString(ReadOnlySpan<byte> around, ReadOnlySpan<byte> utf8)
+        => Ascii.IsValid(utf8) ? Encoding.Latin1.GetString(utf8) : Text.NewStringShared(around, utf8);
 
     internal void EnsureStrings(int bytes)
     {

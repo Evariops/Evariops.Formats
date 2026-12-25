@@ -243,6 +243,51 @@ public class ConformanceTests
             };
     }
 
+    /// <summary>
+    /// The end of the text, less than a block, is read in a way of its own: spaces after it, up to a whole number of blocks,
+    /// change nothing.
+    /// </summary>
+    [Fact]
+    public void The_end_of_the_text_is_read_as_a_whole_block()
+    {
+        var random = new Random(78);
+        byte[][] alphabets =
+        [
+            "\\\\\"\"\" {}[]:,ab1"u8.ToArray(), "{}[]:,"u8.ToArray(), "\"abc : 1"u8.ToArray(), "\"\"  a,\n\u0001"u8.ToArray(),
+            [.. "\"\\,aaaaaaaaaaaa"u8, 0xC3, 0xA9], [.. "\"a"u8, 0xE2, 0x82, 0xAC, 0xF0, 0x9F],
+        ];
+        for (int length = 1; length <= 200; length++)
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                byte[] alphabet = alphabets[i % alphabets.Length];
+                byte[] input = [.. Enumerable.Range(0, length).Select(_ => alphabet[random.Next(alphabet.Length)])];
+                byte[] padded = [.. input, .. Enumerable.Repeat((byte)' ', 64 - (length % 64))];
+                foreach (SimdJsonImplementation kernel in Kernels.Supported)
+                {
+                    (SimdJsonError error, uint[] indices) = Run(kernel, input);
+                    (SimdJsonError expectedError, uint[] expected) = Run(kernel, padded);
+                    Assert.True(error == expectedError && indices.AsSpan().SequenceEqual(expected),
+                        $"{kernel}, {error} and {expectedError}: {Convert.ToHexString(input)}");
+                }
+            }
+        }
+
+        static (SimdJsonError Error, uint[] Indices) Run(SimdJsonImplementation kernel, byte[] input)
+        {
+            uint[] indices = new uint[input.Length + Stage1.IndexSlack];
+            int count;
+            SimdJsonError error = kernel switch
+            {
+                SimdJsonImplementation.Avx512 => Stage1.Run<Avx512Classifier>(input, indices, out count),
+                SimdJsonImplementation.Avx2 => Stage1.Run<Avx2Classifier>(input, indices, out count),
+                SimdJsonImplementation.Vector128 => Stage1.Run<Vector128Classifier>(input, indices, out count),
+                _ => Stage1.Run<ScalarClassifier>(input, indices, out count),
+            };
+            return (error, indices[..count]);
+        }
+    }
+
     /// <summary>The SIMD UTF-8 validation agrees with <see cref="Utf8.IsValid"/>.</summary>
     [Fact]
     public void Utf8_validation_matches_the_BCL()

@@ -23,6 +23,9 @@ public ref partial struct SimdJsonReader
     /// <summary>The structurals that <see cref="GetCountHint"/> looks at.</summary>
     private const int CountWindow = 64;
 
+    /// <summary>Where <see cref="Unescape"/> writes: <see cref="Utf8Text"/> looks at the 3 bytes before a text.</summary>
+    private const int UnescapeStart = 3;
+
     /// <summary>A reader without a tape, on the array or object at structural <paramref name="start"/>.</summary>
     /// <param name="input">The text.</param>
     /// <param name="index">The structurals of <paramref name="input"/>, ended by <see cref="EndIndex"/>.</param>
@@ -31,9 +34,10 @@ public ref partial struct SimdJsonReader
     /// <param name="strings">Room to unescape a string: as many bytes as the text, and the slack of <see cref="StringParser"/>.</param>
     /// <param name="maxDepth">The largest depth accepted.</param>
     /// <param name="mayEscape">Whether the text may have a backslash: false spares a look at each string.</param>
+    /// <param name="text">What makes the strings; this reader alone uses it.</param>
     /// <param name="numbers">The buffers to parse arrays of numbers eight at a time; <c>null</c> when the CPU cannot.</param>
     /// <param name="skipSkippable">What <see cref="SkipSkippableMembers"/> is.</param>
-    internal SimdJsonReader(ReadOnlySpan<byte> input, uint[] index, int start, int count, byte[] strings, int maxDepth, bool mayEscape, NumberScratch? numbers, bool skipSkippable)
+    internal SimdJsonReader(ReadOnlySpan<byte> input, uint[] index, int start, int count, byte[] strings, int maxDepth, bool mayEscape, Utf8Text text, NumberScratch? numbers, bool skipSkippable)
     {
         _doc = null!;
         _strings = strings;
@@ -42,6 +46,7 @@ public ref partial struct SimdJsonReader
         _count = count;
         _maxDepth = maxDepth;
         _mayEscape = mayEscape;
+        _text = text;
         _numbers = numbers;
         _skipSkippable = skipSkippable;
         _position = start;
@@ -59,8 +64,11 @@ public ref partial struct SimdJsonReader
     /// <summary>Whether the reader has no tape: its value is read once, in order.</summary>
     internal readonly bool IsWithoutTape => _index is not null;
 
-    /// <summary>The structural of the current token, for a reader without a tape.</summary>
-    internal readonly int Position => _position;
+    /// <summary>
+    /// Where the reader is in a typed read that goes through the text once: its value at the start of an array is what
+    /// <see cref="GrowList"/> and <see cref="GrowArray"/> ask for.
+    /// </summary>
+    public readonly int Position => _position;
 
     /// <summary>Whether the read stopped at a type that reads only from a tape (<see cref="ISimdJsonSerializable{TSelf}.ReadsWithoutTape"/>).</summary>
     internal readonly bool NeedsTape => _needsTape;
@@ -167,7 +175,7 @@ public ref partial struct SimdJsonReader
     {
         if (ReadProperty(out ReadOnlySpan<byte> name))
         {
-            key = RepeatedStrings.Get(name);
+            key = NewRepeatedString(name);
             return true;
         }
         key = null;
@@ -267,7 +275,7 @@ public ref partial struct SimdJsonReader
 
     /// <summary>
     /// Reads the current value as JSON, whatever it is: to keep a value whose shape is not known, pass it on
-    /// (<see cref="SimdJsonWriter.WriteRaw"/>) or read it later.
+    /// (<see cref="SimdJsonWriter.WriteRaw(ReadOnlySpan{byte})"/>) or read it later.
     /// </summary>
     /// <param name="utf8Json">
     /// The value as the document has it, with its whitespace, its escapes and every digit of its numbers. It points into the text
@@ -350,17 +358,75 @@ public ref partial struct SimdJsonReader
     }
 
     /// <summary>
-    /// Makes room for more elements in an array that is full, for those whose length <see cref="GetCountHint"/> does not know:
-    /// the elements go to an array of the shared pool, twice as large, until <see cref="TrimArray"/>.
+    /// Makes room in a list that is full, whose length <see cref="GetCountHint"/> did not know: for all the elements of the
+    /// array when they are made like those read, for as many as the text is likely to hold otherwise.
     /// </summary>
-    /// <param name="array">A new array, or the one of the call before.</param>
+    /// <param name="list">The elements read before the current one, which the reader is at the end of.</param>
+    /// <param name="start">The <see cref="Position"/> of the start of the array.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public static void GrowArray<T>(ref T[] array)
+    public readonly void GrowList<T>(List<T> list, int start) => list.Capacity = GetCapacity(list.Count, start, out _);
+
+    /// <summary>
+    /// Makes room in an array that is full, as <see cref="GrowList"/> does, until <see cref="TrimArray"/>. Unless the number of
+    /// elements is found, they go to an array of the shared pool.
+    /// </summary>
+    /// <param name="array">A new array, or the one of the call before, full of the elements read before the current one.</param>
+    /// <param name="start">The <see cref="Position"/> of the start of the array.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public readonly void GrowArray<T>(ref T[] array, int start)
     {
-        T[] larger = ArrayPool<T>.Shared.Rent(Math.Max(16, 2 * array.Length));
+        int capacity = GetCapacity(array.Length, start, out bool exact);
+        T[] larger = exact ? new T[capacity] : ArrayPool<T>.Shared.Rent(Math.Max(16, capacity));
         array.CopyTo(larger, 0);
         ReturnArray(array);
         array = larger;
+    }
+
+    /// <summary>The room for an array of which <paramref name="count"/> elements are read, and the current one.</summary>
+    /// <param name="count">The number of elements before the current one, which the reader is at the end of.</param>
+    /// <param name="start">The structural of the start of the array.</param>
+    /// <param name="exact">Whether it is the number of elements: only a hint too, since what follows is not checked yet.</param>
+    /// <returns>More than <paramref name="count"/>.</returns>
+    private readonly int GetCapacity(int count, int start, out bool exact)
+    {
+        exact = false;
+        int doubled = Math.Max(4, 2 * count), known = count + 1;
+        uint[]? index = _index;
+        int stride = (_position + 1 - start) / known;   // the structurals of an element and of the comma after it
+        if (index is null || stride <= 0 || _position >= _count - 1)
+        {
+            return doubled;
+        }
+        // From the end of an element to that of the next, as long as it ends with the same bracket and a separator follows.
+        ReadOnlySpan<uint> left = index.AsSpan(_position, _count - _position);
+        byte last = _input[(int)left[0]];
+        bool brackets = last is (byte)'}' or (byte)']';
+        int more = (left.Length - 2) / stride, end = 1 + (more * stride);
+        if (more <= CountWindow && _input[(int)left[end]] == (byte)']' && (!brackets || _input[(int)left[end - 1]] == last))
+        {
+            exact = true;   // the array goes to the end of the text, but for less than an element
+            return known + more;
+        }
+        for (int i = 1, steps = 0; i < left.Length && steps < CountWindow; i += stride, steps++, known++)
+        {
+            byte c = _input[(int)left[i]];
+            if (brackets && _input[(int)left[i - 1]] != last)
+            {
+                break;
+            }
+            if (c != (byte)',')
+            {
+                exact = c == (byte)']';
+                if (exact)
+                {
+                    return known;
+                }
+                break;
+            }
+        }
+        // They are not all alike, or they are many: as many as the rest of the text has room for, if that is likely.
+        int most = count + 1 + more;
+        return most <= 16 * known ? most + (most / 8) : Math.Max(doubled, known);
     }
 
     /// <summary>Replaces an array that <see cref="GrowArray"/> made larger than its elements by one of their number.</summary>
@@ -502,9 +568,9 @@ public ref partial struct SimdJsonReader
     {
         if (type != SimdJsonTokenType.None)
         {
-            // The four last characters: of "false", "alse".
+            // The four last characters: of "false", "alse". No branch on which of the three it is, since Booleans look random.
             int skip = type == SimdJsonTokenType.False ? 1 : 0;
-            uint word = type == SimdJsonTokenType.True ? 0x65757274u : type == SimdJsonTokenType.Null ? 0x6C6C756Eu : 0x65736C61u;
+            uint word = LiteralWords[(int)type];
             ReadOnlySpan<byte> text = _input.Slice(_at + skip);
             if (text.Length > 4 && BinaryPrimitives.ReadUInt32LittleEndian(text) == word && CharTables.IsStructuralOrWhitespace(text[4]))
             {
@@ -564,6 +630,20 @@ public ref partial struct SimdJsonReader
     /// </summary>
     private void SkipText()
     {
+        if (SkippedText.IsSupported && _tokenType is SimdJsonTokenType.StartObject or SimdJsonTokenType.StartArray)
+        {
+            if (SkippedText.TryFindEnd(_input, _index.AsSpan(_position, _count - _position), _maxDepth - _depth, _mayEscape, out int end))
+            {
+                _position += end;
+                _at = (int)_index![_position];
+                _tokenType = _tokenType == SimdJsonTokenType.StartObject ? SimdJsonTokenType.EndObject : SimdJsonTokenType.EndArray;
+            }
+            else
+            {
+                Stop();
+            }
+            return;
+        }
         ulong arrays = 0;   // the containers open, one bit each: whether it is an array
         int open = 0;
         while (true)
@@ -680,7 +760,11 @@ public ref partial struct SimdJsonReader
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private readonly ReadOnlySpan<byte> Unescape(int start)
-        => _strings.AsSpan(0, Math.Max(StringParser.Parse(_input, start, _strings, 0), 0));
+    {
+        _strings.AsSpan(0, UnescapeStart).Clear();
+        int end = StringParser.Parse(_input, start, _strings, UnescapeStart);
+        return end < 0 ? default : _strings.AsSpan(UnescapeStart, end - UnescapeStart);
+    }
 
     /// <summary>The bytes of the current string, unescaped; false when an escape is invalid.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -721,7 +805,7 @@ public ref partial struct SimdJsonReader
             uint mask = LowBits(text.Length);
             if (!_mayEscape || (Vector256.Equals(bytes, Vector256.Create((byte)'\\')).ExtractMostSignificantBits() & mask) == 0)
             {
-                return (bytes.ExtractMostSignificantBits() & mask) == 0 ? Encoding.Latin1.GetString(text) : Encoding.UTF8.GetString(text);
+                return (bytes.ExtractMostSignificantBits() & mask) == 0 ? Encoding.Latin1.GetString(text) : _text!.NewString(_input, start, text.Length);
             }
         }
         else if (AdvSimd.IsSupported && (uint)(text.Length - 1) < 16 && start + 16 <= _input.Length)
@@ -732,7 +816,7 @@ public ref partial struct SimdJsonReader
             {
                 return (ByteMask.Of(Vector128.GreaterThanOrEqual(bytes, Vector128.Create((byte)0x80))) & mask) == 0
                     ? Encoding.Latin1.GetString(text)
-                    : Encoding.UTF8.GetString(text);
+                    : _text!.NewString(_input, start, text.Length);
             }
         }
         else if (!_mayEscape || !ContainsBackslash(text))
@@ -743,15 +827,38 @@ public ref partial struct SimdJsonReader
         return text.IsEmpty ? null : NewString(text);
     }
 
+    /// <summary>
+    /// A new string of the current string or property name: a string of the document, or, without a tape, a text of the input
+    /// or one that <see cref="Unescape"/> made. ASCII, as most are, is only widened.
+    /// </summary>
+    private readonly string NewString(ReadOnlySpan<byte> text)
+        => Ascii.IsValid(text) ? Encoding.Latin1.GetString(text)
+            : _index is null ? _doc.Text.NewStringShared(_strings, text)
+            : _input.Overlaps(text, out int start) ? _text!.NewString(_input, start, text.Length)
+            : _text!.NewString(_strings, UnescapeStart, text.Length);
+
+    /// <summary>The string of <paramref name="text"/> that the table of repeated ones has, or takes; a new one if it does not keep such a text.</summary>
+    private readonly string NewRepeatedString(ReadOnlySpan<byte> text) => RepeatedStrings.Get(text) ?? NewString(text);
+
     // ------------------------------------------------------------------ numbers
 
     /// <summary>Parses the current number into what the tape would hold: its type and its value; false when it is invalid.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private readonly bool TryParseNumber(out byte type, out ulong raw)
     {
+        if (TryGetNext(out int next) && NumberParser.TryParseShort(_input, _at, next, out ulong word, out raw))
+        {
+            type = SimdJsonElement.TypeOf(word);
+            return true;
+        }
+        return TryParseOtherNumber(out type, out raw);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly bool TryParseOtherNumber(out byte type, out ulong raw)
+    {
         if (TryGetNext(out int next)
-            && (NumberParser.TryParseShort(_input, _at, next, out ulong word, out raw)
-                || NumberParser.TryParseLong(_input, _at, next, out word, out raw)
+            && (NumberParser.TryParseLong(_input, _at, next, out ulong word, out raw)
                 || NumberParser.Parse(_input, _at, out word, out raw) == SimdJsonError.None))
         {
             type = SimdJsonElement.TypeOf(word);
@@ -761,6 +868,9 @@ public ref partial struct SimdJsonReader
         raw = 0;
         return false;
     }
+
+    /// <summary>The characters to look for in a literal, by token.</summary>
+    private static ReadOnlySpan<uint> LiteralWords => [0, 0, 0, 0, 0, 0, 0, 0, 0x65757274, 0x65736C61, 0x6C6C756E];
 
     /// <summary>The first byte of a value to its token, which its other bytes may contradict; <see cref="SimdJsonTokenType.None"/> for the others.</summary>
     private static ReadOnlySpan<byte> ValueTable =>

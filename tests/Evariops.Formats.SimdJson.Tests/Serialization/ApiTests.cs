@@ -434,4 +434,28 @@ public class ApiTests
         Assert.Equal(0, failures);
         Assert.Equal(200, sum);
     }
+
+    [Fact]
+    public void The_first_bytes_of_a_raw_text_are_written()
+    {
+        // On an output with room to spare, and on one that gives no more than what is asked: the ends of its buffers come at
+        // every place of the text.
+        foreach (IBufferWriter<byte> output in (IBufferWriter<byte>[])[new ArrayBufferWriter<byte>(), new ExactBufferWriter()])
+        {
+            var expected = new StringBuilder("[1");
+            var writer = new SimdJsonWriter(output);
+            writer.WriteRaw("[1, 2, 3]       "u8, 2);
+            for (int i = 0; i < 20_000; i++)
+            {
+                writer.WriteRaw(",23456789"u8, i % 10);
+                expected.Append(",23456789", 0, i % 10);
+            }
+            writer.Flush();
+            ReadOnlySpan<byte> written = output is ArrayBufferWriter<byte> array ? array.WrittenSpan : ((ExactBufferWriter)output).Written;
+            Assert.Equal(expected.ToString(), Encoding.UTF8.GetString(written));
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SimdJsonWriter(new ArrayBufferWriter<byte>()).WriteRaw("[]"u8, 3));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SimdJsonWriter(new ArrayBufferWriter<byte>()).WriteRaw("[]"u8, -1));
+    }
 }

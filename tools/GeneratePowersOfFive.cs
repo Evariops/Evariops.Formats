@@ -1,5 +1,5 @@
-// Generates src/Evariops.Formats.SimdJson/Internal/PowersOfFive.g.cs.
-// Usage (from the repository root): dotnet run tools/GeneratePowersOfFive.cs
+// Generates PowersOfFive.g.cs, which the library's build compiles (see SimdJsonTables.proj).
+// Usage: dotnet run tools/GeneratePowersOfFive.cs <directory>
 //
 // For every q in [-342, 308] the table stores the 128-bit normalized, truncated value of 5^q
 // (most significant 64 bits first), as required by the Eisel-Lemire algorithm
@@ -80,6 +80,6 @@ for (int q = 0; q <= LargestPower; q++)
 sb.AppendLine("    ];");
 sb.AppendLine("}");
 
-string output = Path.Combine("src", "Evariops.Formats.SimdJson", "Internal", "PowersOfFive.g.cs");
+string output = Path.Combine(args[0], "PowersOfFive.g.cs");
 File.WriteAllText(output, sb.ToString().ReplaceLineEndings("\n"));
 Console.WriteLine($"Wrote {output}");

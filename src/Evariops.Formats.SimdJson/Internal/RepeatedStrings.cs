@@ -12,6 +12,7 @@ namespace Evariops.Formats.SimdJson.Internal;
 /// <para>
 /// A table where each string has one place, given by its bytes, and takes it from the one that was there. What it holds is
 /// bounded, nothing has to be cleaned, and a string that is not found is created as it would be without the table.
+/// Those it never keeps, long or not ASCII, are left to the reader, which has a transcoder for them.
 /// </para>
 /// <para>
 /// No lock: a place is read once and written once, and a string is immutable. Two threads that miss the same one at the same
@@ -27,12 +28,15 @@ internal static class RepeatedStrings
 
     private static readonly string?[] s_strings = new string?[1 << IndexBits];
 
-    /// <summary>The string whose UTF-8 bytes are <paramref name="utf8"/>, which are valid.</summary>
-    public static string Get(ReadOnlySpan<byte> utf8)
+    /// <summary>
+    /// The string whose UTF-8 bytes are <paramref name="utf8"/>, which are valid; <c>null</c> for one that the table does not
+    /// keep: empty, longer than <see cref="MaxLength"/>, or not all ASCII.
+    /// </summary>
+    public static string? Get(ReadOnlySpan<byte> utf8)
     {
         if ((uint)(utf8.Length - 1) >= MaxLength)
         {
-            return SimdJsonReader.NewString(utf8);
+            return null;
         }
         ref string? place = ref s_strings[Index(utf8)];
         string? last = place;
@@ -43,7 +47,7 @@ internal static class RepeatedStrings
         }
         if (!Ascii.IsValid(utf8))
         {
-            return Encoding.UTF8.GetString(utf8);
+            return null;
         }
         string value = Encoding.Latin1.GetString(utf8);
         place = value;

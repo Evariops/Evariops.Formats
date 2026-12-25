@@ -83,7 +83,7 @@ internal static class ValueParser
         }
         // In the order of a Guid's fields, little-endian ones: the constructor then copies 16 bytes at once, and so does the
         // caller. Field by field, the copy of the whole would wait for each of them to reach the cache.
-        Span<byte> bytes = stackalloc byte[16];
+        var bytes = default(SixteenBytes);
         Vector128.Shuffle(Vector128.Narrow(high, low), Vector128.Create(3, 2, 1, 0, 5, 4, 7, 6, (byte)8, 9, 10, 11, 12, 13, 14, 15)).CopyTo(bytes);
         value = new Guid(bytes, bigEndian: false);
         return true;

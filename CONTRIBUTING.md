@@ -52,4 +52,4 @@ Each merged pull request updates the draft release of every library whose files 
 | `bench/Evariops.Formats.SimdJson.Kestrel` | request and response bodies behind Kestrel, against System.Text.Json, loaded with wrk |
 | `bench/compare` | the other side of each comparison: a harness for simdjson, a DOM build of D. Lemire's demo, ClickHouse and DataFusion on JSONBench's files |
 | `docs/simdjson` | how SimdJson works, its performance, its tests |
-| `tools/` | the list of the test data and what downloads it, the download of JSONBench's files, the generators of the number tables, and what keeps internal members out of the packages' documentation |
+| `tools/` | the list of the test data and what downloads it, the download of JSONBench's files, the programs that write the tables of numbers and text when the library is built, and what keeps internal members out of the packages' documentation |

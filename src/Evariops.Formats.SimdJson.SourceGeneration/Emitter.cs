@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -27,6 +29,8 @@ internal sealed class Emitter
     private readonly Dictionary<TypeShape, int> _readHelpers = [];
     private readonly Dictionary<TypeShape, int> _writeHelpers = [];
     private readonly Queue<(TypeShape Shape, bool Read, int Index)> _pending = new();
+    private readonly bool _writesStringsApart;
+    private readonly List<System.Action> _groupMethods = [];
     private bool _genericWrite;
     private int _indent;
 
@@ -34,6 +38,8 @@ internal sealed class Emitter
     {
         _type = type;
         _jsonNames = [.. type.Members.Select(m => m.JsonName)];
+        // Inlined once, a string takes the registers and the locals of the members around it: worth it for one or two.
+        _writesStringsApart = type.Members.Count(m => m.Write && m.Shape.Kind == ShapeKind.String) > 2;
     }
 
     /// <summary>The generated part of <paramref name="type"/>: its implementation, or a part that throws when it has errors.</summary>
@@ -108,6 +114,26 @@ internal sealed class Emitter
         }
     }
 
+    /// <summary>
+    /// The members in groups of <see cref="MembersPerMethod"/> at most. The JIT follows 1024 locals in a method, those of the
+    /// methods it inlines included, and past them it inlines nothing: every access to the reader, to the writer and to the type
+    /// itself is a call. A type with more members than a group is read, and written, by one method for each group.
+    /// </summary>
+    private static int[][] Groups(int[] members)
+    {
+        int groups = (members.Length + MembersPerMethod - 1) / MembersPerMethod;
+        int[][] result = new int[groups][];
+        for (int g = 0, from = 0; g < groups; g++)
+        {
+            int to = members.Length * (g + 1) / groups;
+            result[g] = [.. members.Skip(from).Take(to - from)];
+            from = to;
+        }
+        return result;
+    }
+
+    private const int MembersPerMethod = 12;
+
     // ------------------------------------------------------------------ read
 
     private void EmitRead()
@@ -131,6 +157,8 @@ internal sealed class Emitter
         }
 
         MemberModel[] members = [.. _type.Members];
+        int[] readable = [.. Enumerable.Range(0, members.Length).Where(i => members[i].Setter != SetterKind.None)];
+        int[][] groups = Groups(readable);
         bool withConstructor = _type.Parameters.Length > 0;
         int words = (members.Length + 63) / 64;
         bool needPresence = withConstructor || members.Any(m => m.IsRequired && m.Setter != SetterKind.None);
@@ -143,11 +171,20 @@ internal sealed class Emitter
             {
                 defaults[parameter.Member] = parameter.DefaultValue;
             }
-            for (int i = 0; i < members.Length; i++)
+            if (groups.Length > 1)
             {
-                if (members[i].Setter != SetterKind.None)
+                Line("var values = default(SimdJsonValues);");
+            }
+            foreach (int i in readable)
+            {
+                bool hasDefault = defaults.TryGetValue(i, out string? d);
+                if (groups.Length == 1)
                 {
-                    Line($"{members[i].Shape.TypeName} m{i} = {(defaults.TryGetValue(i, out string? d) ? d : "default")};");
+                    Line($"{members[i].Shape.TypeName} m{i} = {(hasDefault ? d : "default")};");
+                }
+                else if (hasDefault && d != "default")
+                {
+                    Line($"values.m{i} = {d};");
                 }
             }
         }
@@ -165,8 +202,22 @@ internal sealed class Emitter
 
         Line("while (reader.ReadProperty(out global::System.ReadOnlySpan<byte> name))");
         Open();
-        int[] readable = [.. Enumerable.Range(0, members.Length).Where(i => members[i].Setter != SetterKind.None)];
-        var names = readable.Select(i => (Encoding.UTF8.GetBytes(_jsonNames[i]), (System.Action)(() => Line($"goto Member{i};")))).ToList();
+        if (groups.Length > 1)
+        {
+            Line("int member;");
+        }
+        var names = readable.Select(i => (Encoding.UTF8.GetBytes(_jsonNames[i]), (System.Action)(() =>
+        {
+            if (groups.Length > 1)
+            {
+                Line($"member = {i};");
+                Line("goto Found;");
+            }
+            else
+            {
+                Line($"goto Member{i};");
+            }
+        }))).ToList();
         if (_type.DisallowUnmapped)
         {
             // The names that the type knows but does not read, those it writes from a property without a setter for
@@ -193,26 +244,18 @@ internal sealed class Emitter
         }
         // The members in the order in which they are written, each one followed by the next: a document in that order, as
         // most are, goes from one to the other without the switch.
-        for (int k = 0; k < readable.Length; k++)
+        if (groups.Length > 1)
         {
-            int i = readable[k];
-            Line($"Member{i}:");
-            if (members[i].Skippable)
+            EmitReadGroups(groups, withConstructor, needPresence ? words : 0);
+        }
+        else
+        {
+            for (int k = 0; k < readable.Length; k++)
             {
-                Line("if (reader.SkipSkippableMembers) reader.Skip();");
-                Line("else");
+                Line($"Member{readable[k]}:");
+                EmitReadMember(readable[k], withConstructor ? "m" : null, needPresence);
+                Line(k + 1 < readable.Length ? $"if (!{TryReadProperty(readable[k + 1])}) continue;" : "continue;");
             }
-            Open();
-            EmitReadValue(members[i].Repeated ? members[i].Shape.WithRepeatedStrings() : members[i].Shape, "v");
-            Line(withConstructor ? $"m{i} = v;" : Assignment(members[i], i, "v"));
-            if (needPresence)
-            {
-                Line($"present{i / 64} |= {Bit(i)};");
-            }
-            Close();
-            Line(k + 1 < readable.Length
-                ? $"if (!reader.TryReadProperty({Utf8Literal(JsonString(_jsonNames[readable[k + 1]]) + ":")})) continue;"
-                : "continue;");
         }
         Close();
         Line(NotAtEnd("EndObject"));
@@ -228,19 +271,115 @@ internal sealed class Emitter
 
         if (withConstructor)
         {
-            string arguments = string.Join(", ", _type.Parameters.Select(p => p.Member >= 0 ? "m" + p.Member.ToString(CultureInfo.InvariantCulture) : p.DefaultValue));
+            string local = groups.Length > 1 ? "values.m" : "m";
+            string arguments = string.Join(", ", _type.Parameters.Select(p => p.Member >= 0 ? local + p.Member.ToString(CultureInfo.InvariantCulture) : p.DefaultValue));
             Line($"{t} result = {Creation(arguments)};");
             for (int i = 0; i < members.Length; i++)
             {
                 if (members[i].Setter is SetterKind.Assignment or SetterKind.Init)
                 {
-                    Line($"if ((present{i / 64} & {Bit(i)}) != 0) {Assignment(members[i], i, $"m{i}")}");
+                    Line($"if ((present{i / 64} & {Bit(i)}) != 0) {Assignment(members[i], i, $"{local}{i}")}");
                 }
             }
         }
         Line("value = result;");
         Line("return true;");
         Close();
+    }
+
+    private string TryReadProperty(int member) => $"reader.TryReadProperty({Utf8Literal(JsonString(_jsonNames[member]) + ":")})";
+
+    /// <summary>Reads the value of a member, into the object or into the local, <paramref name="local"/> and its number, that waits for the constructor.</summary>
+    private void EmitReadMember(int i, string? local, bool needPresence)
+    {
+        MemberModel member = _type.Members[i];
+        if (member.Skippable)
+        {
+            Line("if (reader.SkipSkippableMembers) reader.Skip();");
+            Line("else");
+        }
+        Open();
+        EmitReadValue(member.Repeated ? member.Shape.WithRepeatedStrings() : member.Shape, "v");
+        Line(local is not null ? $"{local}{i} = v;" : Assignment(member, i, "v"));
+        if (needPresence)
+        {
+            Line($"present{i / 64} |= {Bit(i)};");
+        }
+        Close();
+    }
+
+    /// <summary>
+    /// The call of the method that reads the group of a member, which goes on with the members that follow it, until one is not
+    /// the next: <c>member</c> is then the one whose value comes, in another group, or -1 for the name to be looked up.
+    /// </summary>
+    private void EmitReadGroups(int[][] groups, bool withConstructor, int presenceWords)
+    {
+        string presence = string.Concat(Enumerable.Range(0, presenceWords).Select(w => $", ref present{w}"));
+        string target = withConstructor ? ", ref values" : _type.IsValueType ? ", ref result" : ", result";
+        Line("Found:");
+        Line("do");
+        Open();
+        for (int g = 0; g < groups.Length; g++)
+        {
+            string test = g == 0 ? $"if (member <= {groups[g][groups[g].Length - 1]})" : g + 1 < groups.Length ? $"else if (member <= {groups[g][groups[g].Length - 1]})" : "else";
+            Line(test);
+            Open();
+            Line($"if (!SimdJsonReadMembers{g}(ref reader, ref member{target}{presence})) return false;");
+            Close();
+            string parameters = (withConstructor ? ", ref SimdJsonValues values" : $", {(_type.IsValueType ? "ref " : "")}{_type.FullName} result")
+                + string.Concat(Enumerable.Range(0, presenceWords).Select(w => $", ref ulong present{w}"));
+            int group = g;
+            _groupMethods.Add(() =>
+            {
+                Line($"private static bool SimdJsonReadMembers{group}(ref {Reader} reader, ref int member{parameters})");
+                Open();
+                Line("switch (member)");
+                Open();
+                int[] members = groups[group];
+                for (int k = 0; k < members.Length; k++)
+                {
+                    Line($"case {members[k]}:");
+                    _indent++;
+                    EmitReadMember(members[k], withConstructor ? "values.m" : null, presenceWords > 0);
+                    if (k + 1 < members.Length)
+                    {
+                        Line($"if (!{TryReadProperty(members[k + 1])}) break;");
+                        Line($"goto case {members[k + 1]};");
+                    }
+                    else if (group + 1 < groups.Length)
+                    {
+                        Line($"if (!{TryReadProperty(groups[group + 1][0])}) break;");
+                        Line($"member = {groups[group + 1][0]};");
+                        Line("return true;");
+                    }
+                    else
+                    {
+                        Line("break;");
+                    }
+                    _indent--;
+                }
+                Close();
+                Line("member = -1;");
+                Line("return true;");
+                Close();
+            });
+        }
+        Close();
+        Line("while (member >= 0);");
+        if (withConstructor)
+        {
+            _groupMethods.Add(() =>
+            {
+                Line("/// <summary>The values read, for the constructor.</summary>");
+                Line("private struct SimdJsonValues");
+                Open();
+                foreach (int i in groups.SelectMany(g => g))
+                {
+                    Line($"public {_type.Members[i].Shape.TypeName} m{i};");
+                }
+                Close();
+            });
+        }
     }
 
     /// <summary>After a loop over a container: it also ends where the text is invalid, for a reader without a tape.</summary>
@@ -343,8 +482,13 @@ internal sealed class Emitter
             Line("return;");
             Close();
         }
-        Line("writer.WriteStartObject();");
         MemberModel[] members = [.. _type.Members];
+        // The brace goes with the name of the first member when it is always written: one step instead of two.
+        bool startsWithName = members.FirstOrDefault(m => m.Write)?.Condition == WriteCondition.Always;
+        if (!startsWithName)
+        {
+            Line("writer.WriteStartObject();");
+        }
         // Whether a member is written at a point where only the run time knows if another one came before it.
         bool anyConditional = NeedsCommaFlag(members);
         if (anyConditional)
@@ -353,57 +497,74 @@ internal sealed class Emitter
         }
         // 0: nothing written yet, 1: something written for sure, 2: known at run time only (comma).
         int state = 0;
-        for (int i = 0; i < members.Length; i++)
+        int[][] groups = Groups([.. Enumerable.Range(0, members.Length).Where(i => members[i].Write)]);
+        if (groups.Length <= 1)
         {
-            MemberModel member = members[i];
-            if (!member.Write)
+            foreach (int i in groups.SelectMany(g => g))
             {
-                continue;
+                state = EmitWriteMember(i, state, startsWithName, anyConditional);
             }
-            string expression = Access("value", member);
-            string withComma = Utf8Literal("," + JsonString(_jsonNames[i]) + ":");
-            string withoutComma = Utf8Literal(JsonString(_jsonNames[i]) + ":");
-            string prefix = state switch
+        }
+        for (int g = 0; g < groups.Length && groups.Length > 1; g++)
+        {
+            int group = g;
+            Line($"SimdJsonWriteMembers{g}(ref writer, {(_type.IsValueType ? "ref " : "")}value{(anyConditional ? ", ref comma" : "")});");
+            _groupMethods.Add(() =>
             {
-                0 => $"writer.WriteRaw({withoutComma});",
-                1 => $"writer.WriteRaw({withComma});",
-                _ => $"writer.WriteRaw(comma ? {withComma} : {withoutComma});",
-            };
-            if (member.Condition == WriteCondition.Always)
-            {
-                Line(prefix);
-                EmitWriteValue(member.Shape, expression);
-                if (anyConditional && state != 1)
+                Line($"private static void SimdJsonWriteMembers{group}(ref {Writer} writer, {(_type.IsValueType ? "ref " : "")}{_type.FullName} value{(anyConditional ? ", ref bool comma" : "")})");
+                Open();
+                foreach (int i in groups[group])
                 {
-                    Line("comma = true;");
+                    state = EmitWriteMember(i, state, startsWithName, anyConditional);
                 }
-                state = 1;
-                continue;
-            }
-            // The getter runs once, as in System.Text.Json: its value is tested, then written.
-            string local = "w" + i.ToString(CultureInfo.InvariantCulture);
-            string test = member.Condition == WriteCondition.WhenNotNull
-                ? (member.Shape.Kind == ShapeKind.Nullable ? $"{local}.HasValue" : $"{local} is not null")
-                : $"!global::System.Collections.Generic.EqualityComparer<{member.Shape.TypeName}>.Default.Equals({local}, default)";
-            Open();
-            Line($"{member.Shape.TypeName} {local} = {expression};");
-            Line($"if ({test})");
-            Open();
+                Close();
+            });
+        }
+        Line("writer.WriteEndObject();");
+        Close();
+    }
+
+    /// <summary>Writes a member after others, which leave it in <paramref name="state"/>, and returns the state it leaves.</summary>
+    private int EmitWriteMember(int i, int state, bool startsWithName, bool anyConditional)
+    {
+        MemberModel member = _type.Members[i];
+        string expression = Access("value", member);
+        string withComma = Utf8Literal("," + JsonString(_jsonNames[i]) + ":");
+        string withoutComma = Utf8Literal(JsonString(_jsonNames[i]) + ":");
+        string prefix = state switch
+        {
+            0 => $"writer.{(startsWithName ? "WriteStartObjectRaw" : "WriteRaw")}({withoutComma});",
+            1 => $"writer.WriteRaw({withComma});",
+            _ => $"writer.WriteRaw(comma ? {withComma} : {withoutComma});",
+        };
+        if (member.Condition == WriteCondition.Always)
+        {
             Line(prefix);
-            EmitWriteValue(member.Shape, local);
+            EmitWriteValue(member.Shape, expression);
             if (anyConditional && state != 1)
             {
                 Line("comma = true;");
             }
-            Close();
-            Close();
-            if (state != 1)
-            {
-                state = 2;
-            }
+            return 1;
         }
-        Line("writer.WriteEndObject();");
+        // The getter runs once, as in System.Text.Json: its value is tested, then written.
+        string local = "w" + i.ToString(CultureInfo.InvariantCulture);
+        string test = member.Condition == WriteCondition.WhenNotNull
+            ? (member.Shape.Kind == ShapeKind.Nullable ? $"{local}.HasValue" : $"{local} is not null")
+            : $"!global::System.Collections.Generic.EqualityComparer<{member.Shape.TypeName}>.Default.Equals({local}, default)";
+        Open();
+        Line($"{member.Shape.TypeName} {local} = {expression};");
+        Line($"if ({test})");
+        Open();
+        Line(prefix);
+        EmitWriteValue(member.Shape, local);
+        if (anyConditional && state != 1)
+        {
+            Line("comma = true;");
+        }
         Close();
+        Close();
+        return state == 1 ? 1 : 2;
     }
 
     /// <summary>Whether the comma before some member depends on members written conditionally before it.</summary>
@@ -451,6 +612,9 @@ internal sealed class Emitter
             case ShapeKind.Double:
             case ShapeKind.Decimal:
                 Line($"writer.WriteNumber({expression});");
+                break;
+            case ShapeKind.String when _writesStringsApart:
+                Line($"SimdJsonWriteString(ref writer, {expression});");
                 break;
             case ShapeKind.Char:
             case ShapeKind.String:
@@ -502,6 +666,11 @@ internal sealed class Emitter
 
     private void EmitHelpers()
     {
+        foreach (System.Action emit in _groupMethods)
+        {
+            Line();
+            emit();
+        }
         while (_pending.Count > 0)
         {
             (TypeShape shape, bool read, int index) = _pending.Dequeue();
@@ -514,6 +683,16 @@ internal sealed class Emitter
             {
                 EmitWriteHelper(shape, index);
             }
+        }
+        if (_writesStringsApart)
+        {
+            Line();
+            // The method that takes a span is never inlined.
+            Line($"private static void SimdJsonWriteString(ref {Writer} writer, string value)");
+            Open();
+            Line("if (value is null) writer.WriteNull();");
+            Line("else writer.WriteString(global::System.MemoryExtensions.AsSpan(value));");
+            Close();
         }
         if (_genericWrite)
         {
@@ -557,7 +736,7 @@ internal sealed class Emitter
                 Line($"if (reader.TokenType == {Token}.String)");
                 Open();
                 Line("if (!reader.TryGetUtf8String(out global::System.ReadOnlySpan<byte> s)) return false;");
-                if (e.Members.Length > 0)
+                if (e.Members.Length > 0 && !TryEmitReadNameByHash(shape.TypeName, e))
                 {
                     EmitNameSwitch("s", [.. e.Members.Select(m => (Encoding.UTF8.GetBytes(m.JsonName), (System.Action)(() =>
                     {
@@ -593,21 +772,21 @@ internal sealed class Emitter
                 break;
             }
 
-            case ShapeKind.Array or ShapeKind.List when shape.Element!.Kind is >= ShapeKind.Byte and <= ShapeKind.Decimal:
-                Line($"if (!reader.TryReadNumbers({display}, {Literal(shape.Element.DisplayName)}, out {shape.ConstructName ?? shape.TypeName} numbers)) return false;");
+            case ShapeKind.Array or ShapeKind.List when IsNumber(shape.Element!):
+                Line($"if (!reader.TryReadNumbers({display}, {Literal(shape.Element!.DisplayName)}, out {shape.ConstructName ?? shape.TypeName} numbers)) return false;");
                 Line("value = numbers;");
                 Line("return true;");
                 break;
 
             case ShapeKind.Array:
                 Line($"if (reader.TokenType != {Token}.StartArray) return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Array, {display});");
-                Line("int length = reader.GetCountHint();");
+                Line("int start = reader.Position, length = reader.GetCountHint();");
                 Line($"{shape.TypeName} array = length == 0 ? global::System.Array.Empty<{shape.Element!.TypeName}>() : {NewArray(shape.Element!, "length")};");
                 Line("int i = 0;");
                 Line("while (reader.ReadElement())");
                 Open();
-                Line($"if (i == array.Length) {Reader}.GrowArray(ref array);");
                 EmitReadValue(shape.Element!, "v");
+                Line("if (i == array.Length) reader.GrowArray(ref array, start);");
                 Line("array[i++] = v;");
                 Close();
                 Line(NotAtEnd("EndArray"));
@@ -618,15 +797,17 @@ internal sealed class Emitter
 
             case ShapeKind.List:
                 Line($"if (reader.TokenType != {Token}.StartArray) return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Array, {display});");
+                Line("int start = reader.Position;");
                 Line($"var list = new {shape.ConstructName}(reader.GetCountHint());");
                 Line("while (reader.ReadElement())");
                 Open();
                 EmitReadValue(shape.Element!, "v");
+                Line("if (list.Count == list.Capacity) reader.GrowList(list, start);");
                 Line("list.Add(v);");
                 Close();
                 Line(NotAtEnd("EndArray"));
-                // Of its exact size from a tape, and grown otherwise: a short one is not worth the copy.
-                Line("if (list.Count > 64) list.TrimExcess();");
+                // Of its exact size most often: a short one is not worth the copy, unless GrowList was far too large.
+                Line("if (list.Count > 64 || list.Capacity > 4 * list.Count) list.TrimExcess();");
                 Line("value = list;");
                 Line("return true;");
                 break;
@@ -647,8 +828,45 @@ internal sealed class Emitter
         Close();
     }
 
+    /// <summary>The numbers of an array are read in one call.</summary>
+    private static bool IsNumber(TypeShape shape) => shape.Kind is >= ShapeKind.Byte and <= ShapeKind.Decimal;
+
+    /// <summary>The numbers of an array that one call writes faster than a loop here: the others take a few cycles each.</summary>
+    private static bool IsWrittenInBatches(TypeShape shape) => shape.Kind is ShapeKind.Double or ShapeKind.Single or ShapeKind.Int64 or ShapeKind.UInt64;
+
+    /// <summary>
+    /// Arrays of doubles in an array or a list, or lists of them in a list: four pairs, such as those of GeoJSON, are written at once.
+    /// </summary>
+    private static bool IsArrayOfPairs(TypeShape shape)
+        => shape.Element is { Kind: ShapeKind.Array, Element.Kind: ShapeKind.Double } && (shape.Kind == ShapeKind.Array || IsList(shape))
+            || shape.Element is { Kind: ShapeKind.List, Element.Kind: ShapeKind.Double } && IsList(shape) && IsList(shape.Element);
+
+    /// <summary>Whether the type is <c>List&lt;T&gt;</c> itself, and not an interface or another collection.</summary>
+    private static bool IsList(TypeShape shape)
+        => shape.Kind == ShapeKind.List && shape.TypeName == shape.ConstructName
+            && shape.TypeName.StartsWith("global::System.Collections.Generic.List<", System.StringComparison.Ordinal);
+
+    private void EmitEmptyArray(string count)
+    {
+        Line($"if ({count} == 0)");
+        Open();
+        Line("writer.WriteEmptyArray();");
+        Line("return;");
+        Close();
+    }
+
+    /// <summary>Whether the write helper of the type loops over the elements, one call or more to the writer for each.</summary>
+    private static bool IsWrittenByElement(TypeShape shape)
+        => shape.Kind is ShapeKind.Array or ShapeKind.List && !IsWrittenInBatches(shape.Element!) && !IsArrayOfPairs(shape);
+
     private void EmitWriteHelper(TypeShape shape, int index)
     {
+        if (IsWrittenByElement(shape))
+        {
+            // The JIT gives each method a budget for what it inlines. A caller that inlined this one would have spent its own when
+            // it comes to the loop, and would be left with calls there, for each comma too.
+            Line("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
+        }
         Line($"private static void SimdJsonWrite{index}(ref {Writer} writer, {shape.TypeName} value)");
         Open();
         switch (shape.Kind)
@@ -673,21 +891,32 @@ internal sealed class Emitter
                 if (e.AsString)
                 {
                     // The first name of each value, as System.Text.Json writes it; undefined values as numbers.
-                    Line($"switch (({e.UnderlyingKeyword})value)");
-                    Open();
                     var written = new HashSet<string>();
-                    foreach (EnumMember member in e.Members)
+                    (string Value, string Name)[] names = [.. e.Members.Where(m => written.Add(m.Value)).Select(m => (m.Value, JsonString(m.JsonName)))];
+                    if (!TryEmitWriteNameByValue(e, names))
                     {
-                        if (written.Add(member.Value))
+                        Line($"switch (({e.UnderlyingKeyword})value)");
+                        Open();
+                        foreach ((string value, string name) in names)
                         {
-                            Line($"case {member.Value}: writer.WriteRaw({Utf8Literal(JsonString(member.JsonName))}); return;");
+                            Line($"case {value}: writer.WriteRaw({Utf8Literal(name)}); return;");
                         }
+                        Close();
                     }
-                    Close();
                 }
                 Line($"writer.WriteNumber(({e.UnderlyingKeyword})value);");
                 break;
             }
+
+            case ShapeKind.Array or ShapeKind.List when IsArrayOfPairs(shape):
+                Line("if (value is null) writer.WriteNull();");
+                Line("else writer.WriteNumberArrays(value);");
+                break;
+
+            case ShapeKind.Array when IsWrittenInBatches(shape.Element!):
+                Line("if (value is null) writer.WriteNull();");
+                Line($"else writer.WriteNumbers<{shape.Element!.TypeName}>(value);");
+                break;
 
             case ShapeKind.Array:
                 Line("if (value is null)");
@@ -695,6 +924,7 @@ internal sealed class Emitter
                 Line("writer.WriteNull();");
                 Line("return;");
                 Close();
+                EmitEmptyArray("value.Length");
                 Line("writer.WriteStartArray();");
                 Line("for (int i = 0; i < value.Length; i++)");
                 Open();
@@ -711,8 +941,32 @@ internal sealed class Emitter
                 Line("writer.WriteNull();");
                 Line("return;");
                 Close();
+                bool isList = IsList(shape);
+                if (IsWrittenInBatches(shape.Element!) && (isList || shape.TypeName != shape.ConstructName))
+                {
+                    if (isList)
+                    {
+                        Line($"writer.WriteNumbers<{shape.Element!.TypeName}>(value);");
+                        break;
+                    }
+                    // Declared as an interface: any other collection is enumerated.
+                    Line($"if (value is {shape.ConstructName} list)");
+                    Open();
+                    Line($"writer.WriteNumbers<{shape.Element!.TypeName}>(list);");
+                    Line("return;");
+                    Close();
+                    Line($"if (value is {shape.Element!.TypeName}[] array)");
+                    Open();
+                    Line($"writer.WriteNumbers<{shape.Element!.TypeName}>(array);");
+                    Line("return;");
+                    Close();
+                }
+                else if (isList)
+                {
+                    EmitEmptyArray("value.Count");
+                }
                 Line("writer.WriteStartArray();");
-                if (shape.TypeName != shape.ConstructName)
+                if (shape.TypeName != shape.ConstructName && !IsWrittenInBatches(shape.Element!))
                 {
                     // Declared as an interface: a list or an array is written by index, where foreach would box the
                     // enumerator (an allocation per write).
@@ -978,6 +1232,113 @@ internal sealed class Emitter
     private static string Literal(string text) => SymbolDisplay.FormatLiteral(text, quote: true);
 
     private static string Utf8Literal(string text) => Literal(text) + "u8";
+
+    /// <summary>
+    /// Reads the name of an enum's value by a hash of its length and of three of its bytes that gives each name a place of its own,
+    /// then one comparison, where a switch would mispredict values that look random.
+    /// </summary>
+    private bool TryEmitReadNameByHash(string typeName, EnumShape shape)
+    {
+        var known = new HashSet<string>();
+        EnumMember[] members = [.. shape.Members.Where(m => known.Add(m.JsonName))];
+        byte[][] names = [.. members.Select(m => Encoding.UTF8.GetBytes(m.JsonName))];
+        if (members.Length is < 2 or > 64 || names.Any(n => n.Length is 0 or > 32))
+        {
+            return false;
+        }
+        uint[] keys = [.. names.Select(n => n[0] | ((uint)n[n.Length >> 1] << 8) | ((uint)n[n.Length - 1] << 16) | ((uint)n.Length << 24))];
+        if (keys.Distinct().Count() != keys.Length)
+        {
+            return false;
+        }
+        int bits = 1;
+        while (1 << bits < members.Length)
+        {
+            bits++;
+        }
+        for (int most = bits + 3; bits <= most; bits++)
+        {
+            uint factor = 0x9E3779B1;
+            for (int attempt = 0; attempt < 1000; attempt++, factor = unchecked((factor * 1664525) + 1013904223) | 1)
+            {
+                int[] places = [.. keys.Select(k => (int)(unchecked(k * factor) >> (32 - bits)))];
+                if (places.Distinct().Count() != places.Length)
+                {
+                    continue;
+                }
+
+                int slot = names.Max(n => n.Length) <= 16 ? 16 : 32;
+                var table = new StringBuilder();
+                var lengths = new int[1 << bits];
+                var values = new string[1 << bits];
+                for (int place = 0; place < lengths.Length; place++)
+                {
+                    int member = Array.IndexOf(places, place);
+                    lengths[place] = member < 0 ? 0 : names[member].Length;
+                    values[place] = member < 0 ? "0" : members[member].Value;
+                    table.Append(member < 0 ? "" : members[member].JsonName).Append(' ', slot - lengths[place]);
+                }
+                Line("if (!s.IsEmpty)");
+                Open();
+                Line($"// A hash that gives each name a place of its own, {slot} bytes long.");
+                Line("uint key = s[0] | ((uint)s[s.Length >> 1] << 8) | ((uint)s[s.Length - 1] << 16) | ((uint)s.Length << 24);");
+                Line($"int place = (int)(unchecked(key * 0x{factor:X8}U) >> {32 - bits});");
+                Line($"global::System.ReadOnlySpan<byte> names = {Utf8Literal(table.ToString())};");
+                Line($"global::System.ReadOnlySpan<byte> lengths = new byte[] {{ {string.Join(", ", lengths)} }};");
+                Line("if (global::System.MemoryExtensions.SequenceEqual(s, names.Slice(place * " + slot + ", lengths[place])))");
+                Open();
+                Line($"global::System.ReadOnlySpan<{shape.UnderlyingKeyword}> values = new {shape.UnderlyingKeyword}[] {{ {string.Join(", ", values)} }};");
+                Line($"value = ({typeName})values[place];");
+                Line("return true;");
+                Close();
+                Close();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Writes the name of an enum's value from a table, where a switch would mispredict values that look random. For values that
+    /// follow each other, or nearly, and names of 32 bytes at most with their quotes: most enums.
+    /// </summary>
+    private bool TryEmitWriteNameByValue(EnumShape shape, (string Value, string Name)[] names)
+    {
+        if (names.Length < 2)
+        {
+            return false;
+        }
+        BigInteger[] values = [.. names.Select(n => BigInteger.Parse(n.Value.TrimEnd('U', 'L'), CultureInfo.InvariantCulture))];
+        BigInteger least = values.Min();
+        BigInteger range = values.Max() - least + 1;
+        int longest = names.Max(n => Encoding.UTF8.GetByteCount(n.Name));
+        if (range > Math.Max(8, 2 * names.Length) || longest > 32)
+        {
+            return false;
+        }
+
+        int slot = longest <= 16 ? 16 : 32;
+        var table = new StringBuilder();
+        var lengths = new int[(int)range];
+        for (int i = 0; i < lengths.Length; i++)
+        {
+            int member = Array.IndexOf(values, least + i);
+            string name = member < 0 ? "" : names[member].Name;
+            lengths[i] = Encoding.UTF8.GetByteCount(name);
+            table.Append(name).Append(' ', slot - lengths[i]);
+        }
+        string offset = least.IsZero ? "" : $" - ({names[Array.IndexOf(values, least)].Value})";
+        Line($"// The names by value, {slot} bytes each.");
+        Line($"global::System.ReadOnlySpan<byte> names = {Utf8Literal(table.ToString())};");
+        Line($"global::System.ReadOnlySpan<byte> lengths = new byte[] {{ {string.Join(", ", lengths)} }};");
+        Line($"ulong index = unchecked((ulong)(({shape.UnderlyingKeyword})value{offset}));");
+        Line($"if (index < {lengths.Length}{(lengths.Contains(0) ? " && lengths[(int)index] != 0" : "")})");
+        Open();
+        Line($"writer.WriteRaw(names.Slice((int)index * {slot}, {slot}), lengths[(int)index]);");
+        Line("return;");
+        Close();
+        return true;
+    }
 
     /// <summary><paramref name="text"/> as a JSON string, quotes included, escaped as the writer escapes strings.</summary>
     private static string JsonString(string text)

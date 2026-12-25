@@ -480,25 +480,100 @@ public class WithoutTapeTests
         }
     }
 
+    /// <summary>The elements of an array, whatever its length, what they are and what is around it, and the room made for them.</summary>
     [Fact]
-    public void GrowArray_and_TrimArray_keep_the_elements()
+    public void GrowList_and_GrowArray_keep_the_elements_and_make_no_more_room_than_they_say()
     {
-        string[] array = [];
-        for (int i = 0; i < 1000; i++)
+        Func<int, string>[] elements =
+        [
+            i => $"{{\"a\":{i},\"b\":[1,2]}}",                                                            // all alike
+            i => $"[{i}]",
+            i => $"\"{i}\"",
+            i => i % 3 == 0 ? $"{{\"a\":{i}}}" : $"{{\"a\":{i},\"b\":[{{}},{{}}]}}",                         // of various sizes
+            i => i == 0 ? "{\"a\":[" + string.Join(",", Enumerable.Repeat("{}", 50)) + "]}" : "{}",       // the first unlike the others
+            i => i % 2 == 0 ? $"{i}" : "[[],[]]",
+            i => i < 5 ? "{}" : "[1,2,3,4,5,6,7,8,9]",
+        ];
+        foreach (Func<int, string> element in elements)
         {
-            if (i == array.Length)
+            foreach (int count in (ReadOnlySpan<int>)[1, 2, 3, 4, 5, 8, 9, 16, 17, 20, 31, 33, 63, 64, 65, 100, 1000])
             {
-                SimdJsonReader.GrowArray(ref array);
+                foreach (string after in (ReadOnlySpan<string>)["", ",{},[],{}", "," + string.Join(",", Enumerable.Repeat("{\"c\":[[1]]}", 3000))])
+                {
+                    string[] expected = [.. Enumerable.Range(0, count).Select(element)];
+                    string json = "[[" + string.Join(",", expected) + "]" + after + "]";
+                    foreach (bool mode in Modes)
+                    {
+                        Assert.Equal(SimdJsonError.None, ReadProbe(mode, json, (ref SimdJsonReader reader) => Elements(ref reader, expected, array: false), out bool textRead));
+                        Assert.Equal(mode, textRead);
+                        Assert.Equal(SimdJsonError.None, ReadProbe(mode, json, (ref SimdJsonReader reader) => Elements(ref reader, expected, array: true), out textRead));
+                        Assert.Equal(mode, textRead);
+                    }
+                }
             }
-            array[i] = i.ToString(CultureInfo.InvariantCulture);
         }
-        Assert.True(array.Length >= 1000);
-        SimdJsonReader.TrimArray(ref array, 1000);
-        Assert.Equal(Enumerable.Range(0, 1000).Select(i => i.ToString(CultureInfo.InvariantCulture)), array);
-
         // What the pool gives next holds nothing of it.
-        string[] next = System.Buffers.ArrayPool<string>.Shared.Rent(16);
-        Assert.All(next, Assert.Null);
+        Assert.All(System.Buffers.ArrayPool<string>.Shared.Rent(16), Assert.Null);
+
+        static bool Elements(ref SimdJsonReader reader, string[] expected, bool array)
+        {
+            Assert.True(reader.ReadElement());
+            int start = reader.Position, hint = reader.GetCountHint(), count = 0;
+            var list = new List<string>(hint);
+            string[] elements = new string[hint];
+            while (reader.ReadElement())
+            {
+                string value = expected[count];
+                reader.Skip();
+                if (array)
+                {
+                    if (count == elements.Length)
+                    {
+                        reader.GrowArray(ref elements, start);
+                        Assert.InRange(elements.Length, count + 1, 36 * (count + 65));   // the pool rounds up to a power of two
+                    }
+                    elements[count] = value;
+                }
+                else
+                {
+                    if (list.Count == list.Capacity)
+                    {
+                        reader.GrowList(list, start);
+                        Assert.InRange(list.Capacity, count + 1, 18 * (count + 65));
+                        if (expected.Length <= 64 && expected.All(e => e.StartsWith("{\"a\"", StringComparison.Ordinal) && e.EndsWith("2]}", StringComparison.Ordinal)))
+                        {
+                            Assert.Equal(expected.Length, list.Capacity);   // at the first element
+                        }
+                    }
+                    list.Add(value);
+                }
+                count++;
+            }
+            Assert.Equal(SimdJsonTokenType.EndArray, reader.TokenType);
+            if (array && count != elements.Length)
+            {
+                SimdJsonReader.TrimArray(ref elements, count);
+            }
+            Assert.Equal(expected, array ? elements : list);
+            while (reader.ReadElement())
+            {
+                reader.Skip();
+            }
+            return reader.TokenType == SimdJsonTokenType.EndArray;
+        }
+    }
+
+    [Fact]
+    public void Lists_hold_no_more_room_than_their_elements_need()
+    {
+        var parser = new SimdJsonParser();
+        foreach (int count in (ReadOnlySpan<int>)[0, 1, 2, 3, 5, 20, 64, 65, 200, 1000])
+        {
+            byte[] json = Encoding.UTF8.GetBytes("[" + string.Join(",", Enumerable.Range(0, count).Select(i => $"{{\"Value\":\"{i}\"}}")) + "]");
+            List<StringHolder?> list = parser.DeserializeList<StringHolder>(json)!;
+            Assert.Equal(Enumerable.Range(0, count).Select(i => i.ToString(CultureInfo.InvariantCulture)), list.Select(h => h!.Value));
+            Assert.Equal(count, list.Capacity);
+        }
     }
 
     // ------------------------------------------------------------------ types written by hand

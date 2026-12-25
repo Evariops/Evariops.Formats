@@ -1,5 +1,5 @@
-// Generates src/Evariops.Formats.SimdJson/Internal/RyuTables.g.cs.
-// Usage (from the repository root): dotnet run tools/GenerateRyuTables.cs
+// Generates RyuTables.g.cs, which the library's build compiles (see SimdJsonTables.proj).
+// Usage: dotnet run tools/GenerateRyuTables.cs <directory>
 //
 // The two tables of Ryu (U. Adams, "Ryu: fast float-to-string conversion", PLDI 2018), for doubles, built as the
 // reference implementation builds them (d2s_full_table.h):
@@ -47,6 +47,6 @@ for (int i = 0; i < PowerCount; i++)
 sb.AppendLine("    ];");
 sb.AppendLine("}");
 
-string output = Path.Combine("src", "Evariops.Formats.SimdJson", "Internal", "RyuTables.g.cs");
+string output = Path.Combine(args[0], "RyuTables.g.cs");
 File.WriteAllText(output, sb.ToString().ReplaceLineEndings("\n"));
 Console.WriteLine($"Wrote {output}");

@@ -112,17 +112,6 @@ jobs:
       - name: Build
         run: dotnet build Evariops.Formats.slnx -c Release ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
 
-      # The tables of the number parser and formatter are generated, and nobody reads them: what is committed must be what
-      # the generators write.
-      - name: Generated tables
-        run: |
-          dotnet run tools/GeneratePowersOfFive.cs
-          dotnet run tools/GenerateRyuTables.cs
-          if ! git diff --exit-code --stat -- src; then
-            echo "::error::a generated table differs from what its generator in tools/ writes: run it again, and commit"
-            exit 1
-          fi
-
       # The kernels that a run tests are those of its runner: KernelTests writes them in the summary of the run.
       - name: Test
         run: |

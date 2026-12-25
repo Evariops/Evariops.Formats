@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Evariops.Formats.SimdJson.Tests.Serialization;
@@ -18,6 +19,46 @@ public sealed partial class Report
 [SimdJsonSerializable]
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed partial record SkippableRecord(string Name, [property: SimdJsonSkippable] int Size = 3);
+
+/// <summary>More members than one method reads: they go in groups, whose first and last members are skippable here.</summary>
+[SimdJsonSerializable]
+public sealed partial class LargeReport
+{
+    [SimdJsonSkippable] public List<int>? P0 { get; set; } = [9];
+    public int P1 { get; set; }
+    public string? P2 { get; set; }
+    [SimdJsonRepeated] public string? P3 { get; set; }
+    public int P4 { get; set; }
+    public required int P5 { get; set; }
+    [SimdJsonSkippable] public List<Point>? P6 { get; set; }
+    [SimdJsonSkippable, SimdJsonRepeated] public string? P7 { get; set; } = "nobody";
+    public int P8 { get; set; }
+    public int P9 { get; init; }
+    [SimdJsonRepeated] public List<string>? P10 { get; set; }
+    public int P11 { get; set; }
+    public string? P12 { get; set; }
+    [SimdJsonSkippable] public int P13 { get; init; } = 7;
+}
+
+/// <summary>The same members, which wait for a constructor.</summary>
+[SimdJsonSerializable]
+public sealed partial record LargeReportRecord(
+    [property: SimdJsonSkippable] List<int>? P0,
+    int P1,
+    string? P2,
+    [property: SimdJsonRepeated] string? P3,
+    int P4,
+    int P5,
+    [property: SimdJsonSkippable] List<Point>? P6,
+    [property: SimdJsonSkippable, SimdJsonRepeated] string? P7 = "nobody",
+    int P8 = 8,
+    int P9 = 9,
+    [property: SimdJsonRepeated] List<string>? P10 = null,
+    int P11 = 11)
+{
+    public string? P12 { get; set; }
+    [SimdJsonSkippable] public int P13 { get; init; } = 7;
+}
 
 /// <summary>
 /// <see cref="SimdJsonSkippableAttribute"/>: read by default, and as if the JSON did not have it for a parser that skips it.
@@ -84,6 +125,45 @@ public class SkippableMemberTests
         byte[] json = "{\"Size\":5,\"Name\":\"a\"}"u8.ToArray();
         Assert.All(Parsers(skip: false), p => Assert.Equal(new SkippableRecord("a", 5), p.Deserialize<SkippableRecord>(json)));
         Assert.All(Parsers(skip: true), p => Assert.Equal(new SkippableRecord("a", 3), p.Deserialize<SkippableRecord>(json)));
+    }
+
+    [Fact]
+    public void Large_types_skip_them_too()
+    {
+        CheckLarge<LargeReport>();
+        CheckLarge<LargeReportRecord>();
+    }
+
+    /// <summary>In any order, and with some of the members only: what System.Text.Json reads without those that are skipped.</summary>
+    private static void CheckLarge<T>()
+        where T : ISimdJsonSerializable<T>
+    {
+        string[] members =
+        [
+            "\"P0\":[1,2,3]", "\"P1\":1", "\"P2\":\"b\"", "\"P3\":\"large-kind\"", "\"P4\":4", "\"P5\":5", "\"P6\":[{\"X\":1},{\"X\":2}]",
+            "\"P7\":\"large-author\"", "\"P8\":80", "\"P9\":90", "\"P10\":[\"large-tag\",\"é\"]", "\"P11\":110", "\"P12\":\"l\"", "\"P13\":130",
+        ];
+        int[] skippable = [0, 6, 7, 13];
+        var random = new Random(3);
+        for (int round = 0; round < 300; round++)
+        {
+            int[] order = [.. Enumerable.Range(0, members.Length)];
+            if (round % 3 == 1)
+            {
+                random.Shuffle(order);
+            }
+            if (round % 3 != 0)
+            {
+                order = [.. order.Where(i => i == 5 || random.Next(4) != 0)]; // P5 is required
+            }
+            byte[] json = Encoding.UTF8.GetBytes(Object(order));
+            string whenRead = JsonSerializer.Serialize(JsonSerializer.Deserialize<T>(json));
+            string whenSkipped = JsonSerializer.Serialize(JsonSerializer.Deserialize<T>(Object(order.Except(skippable))));
+            Assert.All(Parsers(skip: false), p => Assert.Equal(whenRead, JsonSerializer.Serialize(p.Deserialize<T>(json))));
+            Assert.All(Parsers(skip: true), p => Assert.Equal(whenSkipped, JsonSerializer.Serialize(p.Deserialize<T>(json))));
+        }
+
+        string Object(IEnumerable<int> order) => "{" + string.Join(',', order.Select(i => members[i])) + "}";
     }
 
     [Theory]

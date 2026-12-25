@@ -1,13 +1,15 @@
 #nullable enable
 Evariops.Formats.SimdJson.ISimdJsonSerializable<TSelf>.ReadsWithoutTape.get -> bool
 Evariops.Formats.SimdJson.SimdJsonReader.GetCountHint() -> int
+Evariops.Formats.SimdJson.SimdJsonReader.GrowArray<T>(ref T[]! array, int start) -> void
+Evariops.Formats.SimdJson.SimdJsonReader.GrowList<T>(System.Collections.Generic.List<T>! list, int start) -> void
+Evariops.Formats.SimdJson.SimdJsonReader.Position.get -> int
 Evariops.Formats.SimdJson.SimdJsonReader.ReadElement() -> bool
 Evariops.Formats.SimdJson.SimdJsonReader.ReadProperty(out string? key) -> bool
 Evariops.Formats.SimdJson.SimdJsonReader.ReadProperty(out System.ReadOnlySpan<byte> name) -> bool
 Evariops.Formats.SimdJson.SimdJsonReader.TryGetUtf8String(out System.ReadOnlySpan<byte> utf8) -> bool
 Evariops.Formats.SimdJson.SimdJsonReader.TryReadProperty(System.ReadOnlySpan<byte> nameAndColon) -> bool
 Evariops.Formats.SimdJson.SimdJsonReader.TryReadValue<T>(out T? value) -> bool
-static Evariops.Formats.SimdJson.SimdJsonReader.GrowArray<T>(ref T[]! array) -> void
 static Evariops.Formats.SimdJson.SimdJsonReader.TrimArray<T>(ref T[]! array, int count) -> void
 Evariops.Formats.SimdJson.SimdJsonReader.TryReadNumbers<T>(string! arrayType, string! numberType, out System.Collections.Generic.List<T>? value) -> bool
 Evariops.Formats.SimdJson.SimdJsonReader.TryReadNumbers<T>(string! arrayType, string! numberType, out T[]? value) -> bool
@@ -15,6 +17,14 @@ Evariops.Formats.SimdJson.SimdJsonLines
 static Evariops.Formats.SimdJson.SimdJsonLines.DeserializeAsync<T>(System.ReadOnlyMemory<byte> utf8Lines, int maxDegreeOfParallelism = -1, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T?>!
 static Evariops.Formats.SimdJson.SimdJsonLines.ForEachElementAsync(System.ReadOnlyMemory<byte> utf8Lines, System.Action<Evariops.Formats.SimdJson.SimdJsonElement>! body, int maxDegreeOfParallelism = -1, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Evariops.Formats.SimdJson.SimdJsonLines.ForEachAsync<T>(System.ReadOnlyMemory<byte> utf8Lines, System.Action<T?>! body, int maxDegreeOfParallelism = -1, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteEmptyArray() -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteStartObjectRaw(scoped System.ReadOnlySpan<byte> utf8Json) -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumbers<T>(System.Collections.Generic.List<T>! values) -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumbers<T>(scoped System.ReadOnlySpan<T> values) -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(double[]?[]! values) -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(System.Collections.Generic.List<double[]?>! values) -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(System.Collections.Generic.List<System.Collections.Generic.List<double>?>! values) -> void
+Evariops.Formats.SimdJson.SimdJsonWriter.WriteRaw(scoped System.ReadOnlySpan<byte> utf8Json, int length) -> void
 Evariops.Formats.SimdJson.SimdJsonParser.SkipSkippableMembers.get -> bool
 Evariops.Formats.SimdJson.SimdJsonParser.SkipSkippableMembers.init -> void
 Evariops.Formats.SimdJson.SimdJsonReader.ReadRepeatedProperty(out string? key) -> bool

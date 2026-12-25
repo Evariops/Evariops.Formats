@@ -27,6 +27,7 @@ categories:
         - 'samples/Evariops.Formats.SimdJson.*/**'
         - 'docs/simdjson/**'
         - 'tools/SimdJsonData.*'
+        - 'tools/SimdJsonTables.proj'
         - 'tools/Generate*.cs'
         - 'tools/TrimDocumentation.cs'
         - 'tools/download-bluesky.sh'
