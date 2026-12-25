@@ -208,6 +208,7 @@ The rules and attributes are System.Text.Json's, so one set of annotations serve
 | Construction | the public parameterless constructor, or else the only public one, or the one marked `[JsonConstructor]`, whose parameters match members by name, ignoring case, and take their default value when the JSON lacks them; `init` and `required` members |
 | Attributes | `[JsonPropertyName]`, `[JsonIgnore]` and its conditions, `[JsonInclude]`, `[JsonRequired]`, `[JsonPropertyOrder]`, `[JsonConstructor]`, `[JsonUnmappedMemberHandling(Disallow)]`, enums as names with `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` and `[JsonStringEnumMemberName]` |
 | Naming | camelCase, snake_case and kebab-case, with System.Text.Json's algorithms, set on the type or for a whole assembly (`[assembly: SimdJsonSerializable(...)]`) |
+| Of its own | `[SimdJsonRepeated]` and `[SimdJsonSkippable]`: [below](#large-objects-kept-in-memory) |
 
 A generic type reads and writes the members of its type parameters with the code of the type arguments, so each parameter used by a member needs the constraint that says it has such code:
 
@@ -223,6 +224,28 @@ Page<Tweet>? page = parser.Deserialize<Page<Tweet>>(utf8Json);
 ```
 
 Anything else is a build error that names the member and the reason, never a silent difference: custom converters, on a member, a type or an enum (a class derived from `JsonStringEnumConverter` is one), polymorphism, unions, `[JsonExtensionData]`, `object` members, `[Flags]` enums as names, dictionary keys other than strings, type parameters without that constraint, and types nested in a generic type (`SIMDJSON001` to `SIMDJSON006`). So is any other attribute of System.Text.Json, such as those .NET 11 adds: `[JsonNamingPolicy]`, `[JsonIgnore]` on a type, `[JsonUnion]`. And so is a declaration that System.Text.Json itself refuses at run time, such as a required member marked `[JsonIgnore]`. Polymorphism takes a few lines by hand: [the recipes](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md#polymorphic-types) show how. A type with such an error still gets generated code, which throws, so that the code using it compiles and the build reports that one error. `SIMDJSON007` reports a failure of the generator itself on one type, without losing the others.
+
+### Large objects kept in memory
+
+A cache that holds thousands of objects pays for what they have in common and for what nobody reads. Two attributes, which System.Text.Json ignores, spare both:
+
+```csharp
+[SimdJsonSerializable(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+public sealed partial class Machine
+{
+    public string? Id { get; set; }
+    [SimdJsonRepeated] public string? Region { get; set; }                        // a few regions, thousands of machines
+    [SimdJsonRepeated] public Dictionary<string, string>? Labels { get; set; }    // keys and values
+    [SimdJsonSkippable] public List<Change>? History { get; set; }                // large, and seldom read
+}
+
+var parser = new SimdJsonParser { SkipSkippableMembers = true };                  // History stays null
+```
+
+- **`[SimdJsonRepeated]`** gives the same `string` for the same text, for a `string`, a collection of strings, or the keys and strings of a dictionary. The strings come from a table that the whole process shares: the last ones read, 4,096 at most, ASCII only, up to 128 characters. Do not mark a member that may hold a secret, which would stay in memory, nor one whose values are all different, such as an identifier: it would gain nothing, and push the others out. It saves memory, not time: finding a string costs about as much as creating it, so it gains nothing for objects dropped right after they are read.
+- **`[SimdJsonSkippable]`** changes nothing until a parser is created with `SkipSkippableMembers`. That parser reads the object as if the JSON did not have the member: the member keeps its initial value, or a constructor parameter its default one. The JSON is still validated. A `required` member cannot be skipped: that is a build error.
+
+A member whose shape you do not know can also be [kept as its text](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/recipes.md#raw-values), and read later or passed on as it came.
 
 ### How values convert
 
@@ -255,7 +278,7 @@ The generated code stops at the first error. A failed read inside `TryDeserializ
 
 ### Allocations
 
-Typed reads allocate the objects they return, and nothing else, except for a `List<T>` or a dictionary of objects: its length is not known before it is read, so it grows as one that you fill yourself. Typed writes into a reused buffer allocate nothing, including collections declared as interfaces and root sequences, as long as they hold a `List<T>`, an array or a `Dictionary`; another implementation, such as a `HashSet<T>` or a LINQ query, allocates the enumerator it hands out. Elsewhere, only the methods that return a `string` allocate: `GetString`, `Name`, `ToJsonString` and `ToString`.
+Typed reads allocate the objects they return, less the strings that [`[SimdJsonRepeated]`](#large-objects-kept-in-memory) finds again, and nothing else, except for a `List<T>` or a dictionary of objects: its length is not known before it is read, so it grows as one that you fill yourself. Typed writes into a reused buffer allocate nothing, including collections declared as interfaces and root sequences, as long as they hold a `List<T>`, an array or a `Dictionary`; another implementation, such as a `HashSet<T>` or a LINQ query, allocates the enumerator it hands out. Elsewhere, only the methods that return a `string` allocate: `GetString`, `Name`, `ToJsonString` and `ToString`.
 
 ## Performance
 
@@ -273,16 +296,17 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 
 | Type | What it does |
 |:--|:--|
-| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `RetainedBytes`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `DeserializeArray<T>` and `DeserializeList<T>`, each with its `Try` forms, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default). Both depths are constructor arguments. |
+| `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `RetainedBytes`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `DeserializeArray<T>` and `DeserializeList<T>`, each with its `Try` forms, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default), `SkipSkippableMembers`. Both depths are constructor arguments. |
 | `SimdJsonElement` | A value of the document: `ValueKind`, `NumberType`, `GetInt64` and the other getters with their `TryGet` forms, `GetUtf8String`, `TryCopyString`, `ValueEquals`, indexers by position and by name, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo`, `ToJsonString`. |
 | `SimdJsonProperty` | A property: `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |
 | `SimdJsonDocumentStream`, `SimdJsonDocumentStream<T>` | The documents of `ParseMany` and `DeserializeMany<T>`: `MoveNext`, `TryMoveNext`, `Current`, `CurrentOffset`. |
 | `SimdJsonLines` | One document per line, on several cores: `DeserializeAsync<T>`, in order, `ForEachAsync<T>` and `ForEachElementAsync`. |
-| `SimdJsonReader` | The forward-only reader: `Read`, `TokenType`, `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, the number and Boolean getters, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for hand-written typed reads, `ReadProperty`, `ReadElement`, `TryReadValue<T>`, `TryReadNumbers<T>`, `GetCountHint`, `GrowList<T>`, `GrowArray<T>`, a `TryGet` for every supported type and `Fail`. |
+| `SimdJsonReader` | The forward-only reader: `Read`, `TokenType`, `Skip`, `GetUtf8String`, `GetString`, `ValueEquals`, the number and Boolean getters, `GetElement`, `GetArrayLength`, `GetPropertyCount`; for hand-written typed reads, `ReadProperty`, `ReadElement`, `TryReadValue<T>`, `TryReadNumbers<T>`, `TryReadRawValue`, `GetCountHint`, `GrowList<T>`, `GrowArray<T>`, a `TryGet` for every supported type and `Fail`; what the generated code calls for the two attributes, `ReadRepeatedProperty`, `TryGetRepeatedString` and `SkipSkippableMembers`. |
 | `SimdJsonSerializer` | Writes typed values into a buffer it owns and reuses: `Serialize<T>`, into its buffer or an `IBufferWriter<byte>`, root arrays and sequences, `EnsureCapacity`, `MaxDepth` (64), `EscapeHtml`. Its static methods share a pool of instances with the default settings: `Deserialize<T>`, `TryDeserialize<T>`, `SerializeToUtf8Bytes<T>`, `SerializeToString<T>`. |
 | `SimdJsonWriter` | A writer of minified UTF-8: `WriteStartObject`, `WritePropertyName`, `WriteString`, `WriteNumber`, `WriteNumbers<T>`, `WriteNumberArrays`, `WriteBoolean`, `WriteNull`, `WriteBase64String`, `WriteRaw`, `Flush`, `EscapeHtml`. |
 | `SimdJsonSerializableAttribute`, `ISimdJsonSerializable<TSelf>` | The attribute asks the generator to implement the interface, whose two static methods, `TryReadJson` and `WriteJson`, can also be written by hand. A hand-written read that goes through its value once, in order, may say so with `ReadsWithoutTape`, and the types that hold it are then read faster. The generated implementation is explicit and adds nothing to the public surface of your type. |
+| `SimdJsonRepeatedAttribute`, `SimdJsonSkippableAttribute` | Members whose strings come again and again, and members that a parser may skip ([above](#large-objects-kept-in-memory)). |
 | `SimdJsonError`, `SimdJsonException` | The error codes, and the exception that carries one in `Error`, with the JSON path of the value at fault in `Path` for typed reads. |
 
 Everything else is internal. The public API is listed in `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt`, and the build fails when it changes without them.
@@ -297,7 +321,7 @@ No method reads from a `Stream`: the SIMD passes need the whole document, so rea
 - **Documents up to about 1 GiB** (`int.MaxValue / 2` bytes).
 - **One parser, and one serializer, for each operation in progress**, as with `simdjson::dom::parser`, or the static methods of `SimdJsonSerializer`, which any thread can call.
 - **Typed reads and writes cover a subset** of System.Text.Json, described in [What it supports](#what-it-supports). Root collections need an element type with generated code: `DeserializeArray<Tweet>`, not `Deserialize<List<int>>`.
-- **`decimal` keeps its exact value through `Deserialize`**, which reads the number's text. A reader created with `SimdJsonElement.CreateReader` has no text, and reads a non-integer `decimal` from the shortest form of its `double`.
+- **`decimal` keeps its exact value through `Deserialize`**, which reads the number's text. A reader created with `SimdJsonElement.CreateReader` has no text, and reads a non-integer `decimal` from the shortest form of its `double`; its `TryReadRawValue` gives the value written again, as `WriteTo` does.
 - **Naming policies are applied at build time**, with the casing rules of the runtime that hosts the compiler: .NET Framework inside Visual Studio, .NET on the command line. System.Text.Json applies them at run time. ASCII names come out the same everywhere; a letter added to Unicode recently could be cased differently.
 
 ## Documentation

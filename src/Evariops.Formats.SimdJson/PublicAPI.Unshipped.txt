@@ -25,3 +25,13 @@ Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(double[]?[]! values) 
 Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(System.Collections.Generic.List<double[]?>! values) -> void
 Evariops.Formats.SimdJson.SimdJsonWriter.WriteNumberArrays(System.Collections.Generic.List<System.Collections.Generic.List<double>?>! values) -> void
 Evariops.Formats.SimdJson.SimdJsonWriter.WriteRaw(scoped System.ReadOnlySpan<byte> utf8Json, int length) -> void
+Evariops.Formats.SimdJson.SimdJsonParser.SkipSkippableMembers.get -> bool
+Evariops.Formats.SimdJson.SimdJsonParser.SkipSkippableMembers.init -> void
+Evariops.Formats.SimdJson.SimdJsonReader.ReadRepeatedProperty(out string? key) -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.SkipSkippableMembers.get -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.TryGetRepeatedString(out string? value) -> bool
+Evariops.Formats.SimdJson.SimdJsonReader.TryReadRawValue(out System.ReadOnlySpan<byte> utf8Json) -> bool
+Evariops.Formats.SimdJson.SimdJsonRepeatedAttribute
+Evariops.Formats.SimdJson.SimdJsonRepeatedAttribute.SimdJsonRepeatedAttribute() -> void
+Evariops.Formats.SimdJson.SimdJsonSkippableAttribute
+Evariops.Formats.SimdJson.SimdJsonSkippableAttribute.SimdJsonSkippableAttribute() -> void

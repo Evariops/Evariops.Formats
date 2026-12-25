@@ -17,9 +17,9 @@ public class RawValueTests
     }
 
     [Fact]
-    public void Numbers_and_whitespace_come_back_from_their_value()
+    public void Numbers_and_whitespace_come_back_as_they_were()
     {
         Envelope envelope = new SimdJsonParser().Deserialize<Envelope>("""{"payload": [ 0.10, 1e2, 12345678901234567890123 ]}"""u8)!;
-        Assert.Equal("[0.1,100.0,1.2345678901234568E+22]", Encoding.UTF8.GetString(envelope.Payload!.Utf8));
+        Assert.Equal("[ 0.10, 1e2, 12345678901234567890123 ]", Encoding.UTF8.GetString(envelope.Payload!.Utf8));
     }
 }

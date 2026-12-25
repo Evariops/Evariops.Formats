@@ -293,8 +293,13 @@ internal sealed class Emitter
     private void EmitReadMember(int i, string? local, bool needPresence)
     {
         MemberModel member = _type.Members[i];
+        if (member.Skippable)
+        {
+            Line("if (reader.SkipSkippableMembers) reader.Skip();");
+            Line("else");
+        }
         Open();
-        EmitReadValue(member.Shape, "v");
+        EmitReadValue(member.Repeated ? member.Shape.WithRepeatedStrings() : member.Shape, "v");
         Line(local is not null ? $"{local}{i} = v;" : Assignment(member, i, "v"));
         if (needPresence)
         {
@@ -437,7 +442,7 @@ internal sealed class Emitter
             case ShapeKind.String:
                 Line($"string {local};");
                 Line($"if (reader.TokenType == {Token}.Null) {local} = null;");
-                Line($"else if (!reader.TryGetString(out {local})) {fail("String")}");
+                Line($"else if (!reader.{(shape.Repeated ? "TryGetRepeatedString" : "TryGetString")}(out {local})) {fail("String")}");
                 break;
             case ShapeKind.Uri:
                 Line($"global::System.Uri {local};");
@@ -810,7 +815,7 @@ internal sealed class Emitter
             case ShapeKind.Dictionary:
                 Line($"if (reader.TokenType != {Token}.StartObject) return reader.TokenType == {Token}.Null || reader.Fail({Kind}.Object, {display});");
                 Line($"var dictionary = new {shape.ConstructName}(reader.GetCountHint());");
-                Line("while (reader.ReadProperty(out string key))");
+                Line($"while (reader.{(shape.Repeated ? "ReadRepeatedProperty" : "ReadProperty")}(out string key))");
                 Open();
                 EmitReadValue(shape.Element!, "v");
                 Line("dictionary[key] = v;");

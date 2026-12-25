@@ -215,7 +215,7 @@ public sealed partial class SimdJsonParser
         {
             return error;
         }
-        reader = new SimdJsonReader(_document, 1, SimdJsonElement.NextIndex(_document.Tape, 1), _document.Generation, utf8Json);
+        reader = new SimdJsonReader(_document, 1, SimdJsonElement.NextIndex(_document.Tape, 1), _document.Generation, utf8Json, 0);
         reader.Read();
         read = TRoot.TryRead(ref reader, out value);
         if (!read)
@@ -260,7 +260,7 @@ public sealed partial class SimdJsonParser
         where TRoot : struct, IRoot<TResult>
     {
         int version = _inputVersion;
-        var reader = new SimdJsonReader(utf8Json, _structurals, start, count, _document.Strings, _deserializeMaxDepth, _mayEscape, _document.Text, _numbers);
+        var reader = new SimdJsonReader(utf8Json, _structurals, start, count, _document.Strings, _deserializeMaxDepth, _mayEscape, _document.Text, _numbers, SkipSkippableMembers);
         bool read;
         try
         {

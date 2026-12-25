@@ -19,6 +19,8 @@ internal sealed class SimdJsonDocument
     /// <summary>The tape words of the last single-document parse (tests); not kept for the documents of a stream.</summary>
     internal int TapeLength;
     internal int Generation;
+    /// <summary><see cref="SimdJsonParser.SkipSkippableMembers"/>, for the readers of the document.</summary>
+    internal bool SkipSkippableMembers;
 
     /// <summary>The root value; meaningful only after a successful parse.</summary>
     internal SimdJsonElement Root => new(this, 1, Generation);

@@ -1,12 +1,10 @@
-using System.Buffers;
 using Evariops.Formats.SimdJson;
 
 namespace Evariops.Formats.SimdJson.Recipes;
 
 /// <summary>
 /// A value kept as JSON, to be read later or passed on: a member whose shape the model does not know. It is written
-/// back as it was read, but for its numbers, written from their value (<c>0.10</c> comes back as <c>0.1</c>) and its
-/// whitespace, removed.
+/// back as it was read, byte for byte.
 /// </summary>
 public sealed class RawValue : ISimdJsonSerializable<RawValue>
 {
@@ -23,13 +21,18 @@ public sealed class RawValue : ISimdJsonSerializable<RawValue>
         where T : ISimdJsonSerializable<T>
         => parser.Deserialize<T>(_utf8);
 
+    /// <summary>The value is read once, in order: the types that hold one are read as fast as the others.</summary>
+    public static bool ReadsWithoutTape => true;
+
     /// <inheritdoc/>
     public static bool TryReadJson(ref SimdJsonReader reader, out RawValue? value)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        reader.GetElement().WriteTo(buffer);   // the value from here, whatever its kind
-        reader.Skip();                         // then past it: the contract ends on the value's last token
-        value = new RawValue(buffer.WrittenSpan.ToArray());
+        if (!reader.TryReadRawValue(out ReadOnlySpan<byte> json))
+        {
+            value = null;
+            return false;                      // not valid JSON: the parser says why
+        }
+        value = new RawValue(json.ToArray());  // the text is the caller's: copied to be kept
         return true;
     }
 

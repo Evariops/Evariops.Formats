@@ -65,6 +65,9 @@ public class GeneratorTests
             [JsonInclude] public int Field;
             public required int Required { get; set; }
             public string Init { get; init; } = "x";
+            [SimdJsonRepeated] public string? Kind { get; set; }
+            [SimdJsonRepeated, SimdJsonSkippable] public Dictionary<string, List<string>>? Labels { get; init; }
+            [SimdJsonSkippable, JsonInclude] public int[]? Skipped;
         }
 
         [SimdJsonSerializable]
@@ -176,6 +179,12 @@ public class GeneratorTests
     [InlineData("public enum E { A } [SimdJsonSerializable] public partial class Holder { [JsonConverter(typeof(JsonStringEnumConverter))] public List<E>? Values { get; set; } }", "SIMDJSON003")]
     [InlineData("[SimdJsonSerializable] public partial class Holder { [Obsolete(\"gone\", true)] public int Value { get; set; } }", "SIMDJSON002")]
     [InlineData("[Obsolete(\"gone\", true)] public class Old { } [SimdJsonSerializable] public partial class Holder { [Obsolete(\"uses Old\")] public Old? Value { get; set; } }", "SIMDJSON002")]
+    [InlineData("[SimdJsonSerializable] public partial class Holder { [SimdJsonRepeated] public int Value { get; set; } }", "SIMDJSON003")]
+    [InlineData("[SimdJsonSerializable] public partial class Holder { [SimdJsonRepeated] public Uri? Value { get; set; } }", "SIMDJSON003")]
+    [InlineData("[SimdJsonSerializable] public partial class Holder { [SimdJsonRepeated] public List<int[]>? Values { get; set; } }", "SIMDJSON003")]
+    [InlineData("[SimdJsonSerializable] public partial class Holder { [SimdJsonRepeated] public Holder? Value { get; set; } }", "SIMDJSON003")]
+    [InlineData("[SimdJsonSerializable] public partial class Holder { [SimdJsonSkippable] public required int Value { get; set; } }", "SIMDJSON003")]
+    [InlineData("[SimdJsonSerializable] public partial class Holder { [SimdJsonSkippable, JsonRequired] public int Value { get; set; } }", "SIMDJSON003")]
     public void Reports_what_it_cannot_generate(string code, string id)
     {
         string source = "using System; using System.Collections.Generic; using System.Text.Json.Serialization; using Evariops.Formats.SimdJson;\n" + code;
@@ -191,6 +200,35 @@ public class GeneratorTests
         // code around the type compiles.
         Assert.True(sources.Length <= 1);
         Assert.Empty(GeneratorHarness.Problems(output));
+    }
+
+    [Fact]
+    public void The_attributes_of_the_library_change_the_members_that_have_them_only()
+    {
+        const string Usings = "using System.Collections.Generic; using Evariops.Formats.SimdJson;\n";
+        string plain = Generate("public string? A { get; set; } public string? B { get; set; } public Dictionary<string, string>? C { get; set; } public Dictionary<string, string>? D { get; set; }");
+        string marked = Generate("public string? A { get; set; } [SimdJsonRepeated] public string? B { get; set; } [SimdJsonRepeated] public Dictionary<string, string>? C { get; set; } [SimdJsonSkippable] public Dictionary<string, string>? D { get; set; }");
+        Assert.DoesNotContain("Repeated", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("Skippable", plain, StringComparison.Ordinal);
+        Assert.Equal(2, Count(marked, "reader.TryGetRepeatedString(")); // B, and the values of C
+        Assert.Equal(2, Count(marked, "reader.TryGetString("));         // A, and the values of D
+        Assert.Equal(1, Count(marked, "reader.ReadRepeatedProperty("));
+        Assert.Equal(1, Count(marked, "if (reader.SkipSkippableMembers) reader.Skip();"));
+
+        // What is written does not depend on them, down to the code that writes it.
+        Assert.Equal(Writes(plain), Writes(marked));
+
+        static string Generate(string members)
+        {
+            var (diagnostics, sources, output) = GeneratorHarness.Run(Usings + "[SimdJsonSerializable] public partial class Holder { " + members + " }");
+            Assert.Empty(diagnostics);
+            Assert.Empty(GeneratorHarness.Problems(output));
+            return sources.Single().SourceText.ToString();
+        }
+
+        static int Count(string text, string part) => text.Split(part).Length - 1;
+
+        static string[] Writes(string text) => [.. text.Split('\n').Where(l => l.Contains("writer", StringComparison.Ordinal))];
     }
 
     [Fact]
