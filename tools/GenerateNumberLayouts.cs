@@ -1,5 +1,5 @@
-// Generates src/Evariops.Formats.SimdJson/Internal/NumberArrayFormatter.g.cs.
-// Usage (from the repository root): dotnet run tools/GenerateNumberLayouts.cs
+// Generates NumberArrayFormatter.g.cs, which the library's build compiles (see SimdJsonTables.proj).
+// Usage: dotnet run tools/GenerateNumberLayouts.cs <directory>
 //
 // The shuffles that lay out the numbers of an array, each after a comma. The characters come from a register: the digits, then
 // a few others. A shuffle depends on the sign, on the digits that the number has in front that are zeros, and for a double or a
@@ -26,7 +26,9 @@ Add("FloatLayouts", "power of ten, number of missing digits and sign", 16, Decim
 sb.AppendLine();
 Add("LongLayouts", "number of zeros in front and sign", 32, Integers(16, 19, 20, 32));
 sb.AppendLine("}");
-File.WriteAllText("src/Evariops.Formats.SimdJson/Internal/NumberArrayFormatter.g.cs", sb.ToString().ReplaceLineEndings("\n"));
+string output = Path.Combine(args[0], "NumberArrayFormatter.g.cs");
+File.WriteAllText(output, sb.ToString().ReplaceLineEndings("\n"));
+Console.WriteLine($"Wrote {output}");
 
 static List<byte[]> Decimals(int digits, int powers, int missing, int width)
 {

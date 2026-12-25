@@ -68,7 +68,6 @@ The tests of the ASP.NET Core package talk to a real Kestrel, over HTTP, in mini
 | The tests on Linux x64 and Linux ARM64, with .NET 10 and .NET 11 | a difference on one architecture or one runtime; on ARM64, a bug in the NEON paths |
 | The tests with every kernel the runner supports; the summary of the run lists them, with a warning when AVX-512 is not among them | a kernel that disagrees with the others |
 | The library's tests again on x64, without AVX-512, then without AVX2, then without any SIMD | a bug in the paths that strings and numbers take on lesser processors: they follow the processor, whatever kernel a test asks for |
-| The tables of powers of five and ten, generated again | a table edited by hand, or a generator that no longer writes it |
 | A Native AOT sample, published and run on Linux x64 and Linux ARM64 | a trimming or AOT warning in the generated code (warnings are errors), or a value it reads or writes wrong |
 | The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package, or with the documentation of internal members |
 | The repository's hooks: betterleaks and zizmor | a secret in a commit, an unsafe workflow |

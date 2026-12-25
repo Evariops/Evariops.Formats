@@ -1,5 +1,5 @@
-// Generates src/Evariops.Formats.SimdJson/Internal/Utf8Text.g.cs and Utf16Text.g.cs.
-// Usage (from the repository root): dotnet run tools/GenerateTextTables.cs
+// Generates Utf8Text.g.cs and Utf16Text.g.cs, which the library's build compiles (see SimdJsonTables.proj).
+// Usage: dotnet run tools/GenerateTextTables.cs <directory>
 //
 // The shuffles that squeeze out the unused lanes of a vector of characters, for the CPUs without vpcompress:
 // - Utf8Text.Lanes: for each mask of 8 bits, one per 16-bit lane, the offsets of the first byte of the lanes whose bit is
@@ -66,11 +66,11 @@ static StringBuilder Start(string declaration)
     return sb;
 }
 
-static void Finish(StringBuilder sb, string name)
+void Finish(StringBuilder sb, string name)
 {
     sb.AppendLine("    ];");
     sb.AppendLine("}");
-    string output = Path.Combine("src", "Evariops.Formats.SimdJson", "Internal", name + ".g.cs");
+    string output = Path.Combine(args[0], name + ".g.cs");
     File.WriteAllText(output, sb.ToString().ReplaceLineEndings("\n"));
     Console.WriteLine($"Wrote {output}");
 }

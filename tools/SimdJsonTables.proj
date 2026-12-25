@@ -1,0 +1,28 @@
+<Project>
+
+  <!--
+    The tables of SimdJson's numbers and text, each written in C# by a program of this directory. They are not in the
+    repository: the library's build calls the Generate target, which writes them in the library's obj directory, and
+    compiles the files that it returns.
+
+    A program runs only when a file of its own is missing or older than it. OutputDir is where the files go.
+  -->
+
+  <ItemGroup>
+    <Table Include="PowersOfFive.g.cs" Program="GeneratePowersOfFive.cs" />
+    <Table Include="RyuTables.g.cs" Program="GenerateRyuTables.cs" />
+    <Table Include="Utf8Text.g.cs;Utf16Text.g.cs" Program="GenerateTextTables.cs" />
+    <Table Include="NumberArrayFormatter.g.cs" Program="GenerateNumberLayouts.cs" />
+  </ItemGroup>
+
+  <Target Name="Prepare">
+    <Error Condition="'$(OutputDir)' == ''" Text="SimdJsonTables.proj: OutputDir is not set." />
+    <MakeDir Directories="$(OutputDir)" />
+  </Target>
+
+  <!-- Once for each program. -->
+  <Target Name="Generate" DependsOnTargets="Prepare" Inputs="$(MSBuildThisFileDirectory)%(Table.Program);$(MSBuildThisFileFullPath)" Outputs="@(Table->'$(OutputDir)%(Identity)')" Returns="@(Table->'$(OutputDir)%(Identity)')">
+    <Exec Command="dotnet run --file &quot;$(MSBuildThisFileDirectory)%(Table.Program)&quot; -- &quot;$(OutputDir)&quot;" StandardOutputImportance="low" />
+  </Target>
+
+</Project>

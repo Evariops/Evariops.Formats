@@ -34,6 +34,17 @@
     </ItemGroup>
   </Target>
 
+  <!-- The tables of numbers and text, which programs write in obj: see tools/SimdJsonTables.proj. Once per build for both
+       target frameworks, and before the compiler runs, so that an IDE has them too. -->
+  <Target Name="GenerateTables" BeforeTargets="BeforeCompile;CoreCompile">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\..\tools\SimdJsonTables.proj" Targets="Generate" Properties="OutputDir=$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'tables/'))" RemoveProperties="TargetFramework;RuntimeIdentifier">
+      <Output TaskParameter="TargetOutputs" ItemName="GeneratedTable" />
+    </MSBuild>
+    <ItemGroup>
+      <Compile Include="@(GeneratedTable)" />
+    </ItemGroup>
+  </Target>
+
   <ItemGroup>
     <!-- The library is verifiable code: no unsafe blocks (AllowUnsafeBlocks is off) and none of these APIs,
          but for the one cast of CodeUnits. No state per thread either. -->
