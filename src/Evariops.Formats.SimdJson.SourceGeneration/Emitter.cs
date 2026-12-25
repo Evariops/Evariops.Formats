@@ -850,8 +850,18 @@ internal sealed class Emitter
         Close();
     }
 
+    /// <summary>Whether the write helper of the type loops over the elements, one call or more to the writer for each.</summary>
+    private static bool IsWrittenByElement(TypeShape shape)
+        => shape.Kind is ShapeKind.Array or ShapeKind.List && !IsWrittenInBatches(shape.Element!) && !IsArrayOfPairs(shape);
+
     private void EmitWriteHelper(TypeShape shape, int index)
     {
+        if (IsWrittenByElement(shape))
+        {
+            // The JIT gives each method a budget for what it inlines. A caller that inlined this one would have spent its own when
+            // it comes to the loop, and would be left with calls there, for each comma too.
+            Line("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
+        }
         Line($"private static void SimdJsonWrite{index}(ref {Writer} writer, {shape.TypeName} value)");
         Open();
         switch (shape.Kind)

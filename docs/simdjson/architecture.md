@@ -98,6 +98,8 @@ For each object, the generated code loops over the properties, switches on the l
 
 A type of more than 12 members is read, and written, by several methods of 12 members at most. The JIT follows 1024 locals in a method, those of the methods it inlines included, and stops inlining when it reaches them: in a single method for 40 members, every access to the reader and every assignment after the 14th was a call. Split, such a type is read 1.15 times as fast and written 1.25 times as fast.
 
+The JIT also gives each method a budget for what it inlines, in proportion to its size. The write of an array or a list whose elements go to the writer one by one is therefore a method that it is told not to inline. Inlined in a small caller, which had spent its budget on the way, the loop was left with calls to the writer for each element, and for each comma too. Apart, arrays of `int`, `short` and `char` are written 1.5 to 2 times as fast, and those of small objects 1.3 to 1.7 times.
+
 Nothing is accepted that a parse would refuse. The reader checks the commas, the colons, the closing brackets and the depth as it goes, literals when it reaches them, and what `Skip` passes over as thoroughly as the rest. When anything is wrong, whatever it is, the read does not say why. It is thrown away, stage 2 builds the tape from the same positions, and the generated code runs again on it. So a read that fails takes both ways, and errors, messages and paths come from the tape alone. The generated code is the same for both: `SimdJsonReader` tests which one it is on.
 
 The tape is still the first choice in two cases:

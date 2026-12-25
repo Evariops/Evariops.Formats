@@ -106,6 +106,34 @@ public class GeneratorTests
         }
     }
 
+    /// <summary>
+    /// The write of a collection is a method apart for the JIT when it loops in the generated code, and only then: the others are
+    /// a call to the writer, which a method of their own would make longer.
+    /// </summary>
+    [Theory]
+    [InlineData("int[]", true)]
+    [InlineData("string[]", true)]
+    [InlineData("System.Collections.Generic.List<char>", true)]
+    [InlineData("System.Collections.Generic.IReadOnlyList<int>", true)]
+    [InlineData("System.Collections.Generic.IEnumerable<string>", true)]
+    [InlineData("double[]", false)]
+    [InlineData("System.Collections.Generic.List<long>", false)]
+    [InlineData("double[][]", false)]
+    [InlineData("byte[]", false)]
+    [InlineData("int?", false)]
+    [InlineData("System.Collections.Generic.Dictionary<string, int>", false)]
+    public void Loops_over_the_elements_of_a_collection_are_not_inlined(string type, bool apart)
+    {
+        var (diagnostics, sources, output) = GeneratorHarness.Run(
+            $"[Evariops.Formats.SimdJson.SimdJsonSerializable] public partial class Holder {{ public {type} Value {{ get; set; }} = default!; }}");
+        Assert.Empty(diagnostics);
+        Assert.Empty(GeneratorHarness.Problems(output));
+        string[] lines = sources.Single(s => s.HintName.Contains("Holder", StringComparison.Ordinal)).SourceText.ToString().Split('\n');
+        int write = Array.FindIndex(lines, l => l.Contains("static void SimdJsonWrite0(", StringComparison.Ordinal));
+        Assert.True(write > 0);
+        Assert.Equal(apart, lines[write - 1].Contains("MethodImplOptions.NoInlining", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Generated_members_are_hidden_from_completion()
     {
