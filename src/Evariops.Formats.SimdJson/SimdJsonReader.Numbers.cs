@@ -117,7 +117,14 @@ public ref partial struct SimdJsonReader
             // The words of the numbers, two each, up to the first element that is not a number of the type.
             _next = _current + 1 + Convert<T, TNumbers>(_tape.Slice(_current + 1), ref numbers);
         }
-        else if (_numbers is not null && count >= NumberScratch.Worthwhile && typeof(T) != typeof(decimal) && !TryReadBatches<T, TNumbers>(ref numbers, count))
+        else if (_numbers is not null && count >= NumberScratch.Worthwhile && typeof(T) != typeof(decimal) && HasLongNumbers(count))
+        {
+            if (!TryReadBatches<T, TNumbers>(ref numbers, count))
+            {
+                return false;
+            }
+        }
+        else if (count != 0 && !TryReadOneByOne<T, TNumbers>(ref numbers, count))
         {
             return false;
         }
@@ -130,6 +137,22 @@ public ref partial struct SimdJsonReader
             numbers.Add(number);
         }
         return _tokenType == SimdJsonTokenType.EndArray;
+    }
+
+    /// <summary>
+    /// Whether numbers beyond the vector of <see cref="NumberParser.TryParseShort"/> are two at least of eight, taken along the
+    /// <paramref name="count"/> of the current array: batches read those faster, and all the others slower.
+    /// </summary>
+    private readonly bool HasLongNumbers(int count)
+    {
+        ReadOnlySpan<uint> index = _index.AsSpan(_position + 1, 2 * count);
+        int longer = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            int at = 2 * (int)((long)count * i / 8);
+            longer += index[at + 1] - index[at] > 16 ? 1 : 0;
+        }
+        return longer >= 2;
     }
 
     /// <summary>
@@ -153,13 +176,10 @@ public ref partial struct SimdJsonReader
             {
                 return Stop();
             }
-            _tokenType = SimdJsonTokenType.Number;
             for (int at = 0; (at += Convert<T, TNumbers>(words.Slice(at), ref numbers)) < words.Length; at += 2)
             {
                 // Not one that is of the type as it is: its getter knows.
-                _position = first + at;
-                _at = (int)index[at];
-                if (!TryGetNumberAs(out T number))
+                if (!TryGetNumberAt(first + at, (int)index[at], out T number))
                 {
                     return Stop();
                 }
@@ -167,10 +187,98 @@ public ref partial struct SimdJsonReader
             }
             _position = first + 2 * some - 2;
             _at = (int)index[^1];
+            _tokenType = SimdJsonTokenType.Number;
             first += 2 * some;
             left -= some;
         }
         return true;
+    }
+
+    /// <summary>Reads the <paramref name="count"/> numbers of the current array without a tape, and stops on the last one.</summary>
+    /// <remarks>
+    /// The text, the index and the place of the numbers are in local variables, and the reader does not move from a number to
+    /// the next: in the general loop, each number reads and writes its fields some twenty times.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryReadOneByOne<T, TNumbers>(ref TNumbers numbers, int count)
+        where T : struct, INumber<T>
+        where TNumbers : struct, INumbers<T>
+    {
+        if (!Enter())
+        {
+            return false;
+        }
+        int first = _position + 1;
+        TNumbers to = numbers;
+        ReadOnlySpan<byte> input = _input;
+        ReadOnlySpan<uint> index = _index.AsSpan(first, 2 * count);   // each number, and what follows it
+        for (int i = 0; i + 1 < index.Length; i += 2)
+        {
+            int at = (int)index[i], next = (int)index[i + 1];
+            if (typeof(T) == typeof(decimal))
+            {
+                if (NumberParser.TryParseShortDecimal(input, at, next, out decimal value))
+                {
+                    to.Add((T)(object)value);
+                    continue;
+                }
+            }
+            else if (typeof(T) == typeof(double))
+            {
+                if (NumberParser.TryParseShortDouble(input, at, next, out double value))
+                {
+                    to.Add((T)(object)value);
+                    continue;
+                }
+            }
+            else if (typeof(T) == typeof(float))
+            {
+                // Of so few digits, the number is in the range of a float: only halfway between two would it be rounded twice.
+                if (NumberParser.TryParseShortDouble(input, at, next, out double value) && !IsHalfway(value))
+                {
+                    to.Add((T)(object)(float)value);
+                    continue;
+                }
+            }
+            else if (NumberParser.TryParseShortInteger(input, at, next, out long integer) && TryConvert(TapeType.Int64, (ulong)integer, out T number))
+            {
+                to.Add(number);
+                continue;
+            }
+            if (typeof(T) != typeof(decimal) && NumberParser.TryParseLong(input, at, next, out ulong word, out ulong raw) && TryConvert(SimdJsonElement.TypeOf(word), raw, out T longer))
+            {
+                to.Add(longer);
+                continue;
+            }
+            if (!TryGetNumberAt(first + i, at, out T other))
+            {
+                return Stop();
+            }
+            to.Add(other);
+        }
+        numbers = to;
+        _position = first + index.Length - 2;
+        _at = (int)index[^2];
+        _tokenType = SimdJsonTokenType.Number;
+        return true;
+    }
+
+    /// <summary>Whether a double in the range of a float is halfway between two.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsHalfway(double value) => (uint)BitConverter.DoubleToUInt64Bits(value) << 3 == 0x80000000;
+
+    /// <summary>
+    /// The number at structural <paramref name="position"/> as its getter reads it: for the others, a longer number or one that is
+    /// not of the type as it is. Out of line: in the loop, it would take the registers of the usual ones.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryGetNumberAt<T>(int position, int at, out T number)
+        where T : struct, INumber<T>
+    {
+        _position = position;
+        _at = at;
+        _tokenType = SimdJsonTokenType.Number;
+        return TryGetNumberAs(out number);
     }
 
     /// <summary>

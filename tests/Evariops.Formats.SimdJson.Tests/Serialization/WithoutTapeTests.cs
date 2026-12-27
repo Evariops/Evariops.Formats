@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using Evariops.Formats.SimdJson.Internal;
 
 namespace Evariops.Formats.SimdJson.Tests.Serialization;
 
@@ -147,7 +148,7 @@ public class WithoutTapeTests
     }
 
     [Fact]
-    public void Files_are_read_without_a_tape_unless_they_are_coordinates()
+    public void Files_are_read_without_a_tape_unless_their_numbers_are_long_and_parsed_in_batches()
     {
         TestData.Require();
         foreach ((_, SimdJsonParser parser) in Parsers())
@@ -156,7 +157,7 @@ public class WithoutTapeTests
             Assert.NotNull(parser.Deserialize<CitmCatalog>(File.ReadAllBytes(Path.Combine(TestData.JsonExamples, "citm_catalog.json"))));
             Assert.Equal(2, parser.ReadsWithoutTape);
             Assert.NotNull(parser.Deserialize<FeatureCollection>(File.ReadAllBytes(Path.Combine(TestData.JsonExamples, "canada.json"))));
-            Assert.Equal(2, parser.ReadsWithoutTape);
+            Assert.Equal(parser.Implementation is SimdJsonImplementation.Avx512 or SimdJsonImplementation.Avx2 ? 2 : 3, parser.ReadsWithoutTape);
         }
     }
 
@@ -267,6 +268,17 @@ public class WithoutTapeTests
             Assert.Equal(depth <= 10, Same<Node>(parsers, Encoding.UTF8.GetBytes(nodes)));
             string skipped = "{\"a\":" + new string('[', depth - 1) + new string(']', depth - 1) + (depth == 1 ? "1}" : "}");
             Assert.Equal(depth <= 10, Same<Node>(parsers, Encoding.UTF8.GetBytes(skipped)));
+        }
+
+        // Arrays of numbers, which have loops of their own: one by one, and in batches.
+        for (int maxDepth = 1; maxDepth < 5; maxDepth++)
+        {
+            var limited = Parsers(maxDepth);
+            foreach (string numbers in new[] { "1", "1,2.5", string.Join(',', Enumerable.Repeat("0.12345678901234567", 60)) })
+            {
+                Assert.Equal(maxDepth >= 2, Same<NumberArrays>(limited, Encoding.UTF8.GetBytes($"{{\"Doubles\":[{numbers}]}}")));
+                Assert.Equal(maxDepth >= 3, Same<NumberArrays>(limited, Encoding.UTF8.GetBytes($"{{\"Pairs\":[[{numbers}],[{numbers}]]}}")));
+            }
         }
 
         // Deeper than what a skipped value counts in one word, and than the default limit.
@@ -408,6 +420,41 @@ public class WithoutTapeTests
     }
 
     [Fact]
+    public void Arrays_of_numbers_give_the_same_result_whatever_one_of_them_is()
+    {
+        // Every type, with one element of every form, after numbers that the usual loop reads or that it leaves to batches.
+        var parsers = Parsers();
+        string[] names = ["Bytes", "SBytes", "Shorts", "UShorts", "Ints", "UInts", "Longs", "ULongs", "Floats", "Doubles", "Decimals", "IntList", "FloatList", "DoubleList"];
+        string[] others =
+        [
+            "0", "-0", "0.0", "-0.0", "-0.00", "0e0", "1", "-1", "1.5", "-1.50", "1e1", "1E+2", "-1e-2", "127", "128", "-128", "-129", "255", "256",
+            "32767", "32768", "-32769", "65535", "65536", "2147483647", "2147483648", "-2147483648", "-2147483649", "4294967295", "4294967296",
+            "999999999999999", "9999999999999999", "9007199254740993", "-999999999999999", "99999999999999999", "9223372036854775807",
+            "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "18446744073709551615", "18446744073709551616",
+            "0.000000000000001", "-0.00000000000001", "12345678.1234567", "123456789.123456", "1234567890.123456", "0.1234567890123456789",
+            "79228162514264337593543950335", "79228162514264337593543950336", "3.4e38", "1e400", "16777217", "16777217.0", "1.00000005960464",
+            "01", "-01", "00", "00.5", "-", "+1", ".5", "-.5", "1.", "-1.", "1..5", "1.5.5", "1-5", "1e", "1e+", "1a", "1 2", "0x1", "NaN",
+            "\"1\"", "\"\"", "null", "true", "false", "nul", "[]", "[1]", "{}", "{\"a\":1}", "", " ", " 7", "7 ", "\t7\r\n",
+        ];
+        string[][] fillers = [["1"], ["7", "0", "12"], ["0.12345678901234567", "1"]];
+        int read = 0, rounds = 0;
+        foreach (string name in names)
+        {
+            foreach (string other in others)
+            {
+                foreach ((int length, int place) in new[] { (1, 0), (2, 1), (3, 1), (50, 0), (50, 49), (130, 128) })
+                {
+                    string[] filler = fillers[length < NumberScratch.Worthwhile ? rounds % 2 : (name is "Floats" or "Doubles" or "FloatList" or "DoubleList" ? 2 : rounds % 2)];
+                    string[] numbers = [.. Enumerable.Range(0, length).Select(i => i == place ? other : filler[i % filler.Length])];
+                    read += Same<NumberArrays>(parsers, Encoding.UTF8.GetBytes($"{{\"{name}\":[{string.Join(',', numbers)}]}}")) ? 1 : 0;
+                    rounds++;
+                }
+            }
+        }
+        Assert.InRange(read, rounds / 5, rounds * 4 / 5);
+    }
+
+    [Fact]
     public void Floats_are_rounded_once()
     {
         // Numbers around the middle of two floats, where a double rounded again would give the other one.
@@ -427,6 +474,17 @@ public class WithoutTapeTests
             texts.Add("-" + middle.ToString("R", CultureInfo.InvariantCulture));
             texts.Add(Math.BitDecrement(middle).ToString("R", CultureInfo.InvariantCulture));
         }
+        int twice = 0;
+        for (int i = 0; i < 4000; i++)
+        {
+            // In 16 characters: close enough to the middle for the double to be the middle itself, on the wrong side half the time.
+            float f = 1 + random.NextSingle() * 8;
+            double middle = ((double)f + MathF.BitIncrement(f)) / 2;
+            string text = middle.ToString("F14", CultureInfo.InvariantCulture);
+            texts.Add(text);
+            twice += (float)double.Parse(text, CultureInfo.InvariantCulture) != float.Parse(text, CultureInfo.InvariantCulture) ? 1 : 0;
+        }
+        Assert.True(twice > 10, $"{twice} texts would be rounded twice");
         texts.RemoveAll(t => t.Contains('∞', StringComparison.Ordinal));
         texts.AddRange(["3.4028235e38", "3.4028236e38", "3.5e38", "-1e39", "1e300", "0", "-0", "0.0", "-0.0", "1", "0.5", "16777217", "18446744073709551615", "1e-46", "1e-320"]);
         float[] expected = [.. texts.Select(t => float.Parse(t, NumberStyles.Float, CultureInfo.InvariantCulture))];
@@ -443,7 +501,7 @@ public class WithoutTapeTests
     }
 
     [Fact]
-    public void Coordinates_are_read_from_a_tape_and_give_the_same_values()
+    public void Coordinates_give_the_same_values()
     {
         var random = new Random(15);
         var parsers = Parsers();
@@ -618,6 +676,60 @@ public class WithoutTapeTests
         }
         textRead = parser.ReadsWithoutTape == 1;
         return error;
+    }
+
+    [Fact]
+    public void Names_and_strings_are_read_whole_wherever_their_escape_is()
+    {
+        // Every length around the sizes of the vectors, with one escape or one character beyond ASCII at every place.
+        for (int length = 1; length <= 70; length++)
+        {
+            var expected = new List<string>();
+            var json = new StringBuilder("{");
+            foreach ((string raw, string character) in new[] { ("a", "a"), ("\\n", "\n"), ("\\\\", "\\"), ("\\\"", "\""), ("\u00e9", "\u00e9") })
+            {
+                int size = Encoding.UTF8.GetByteCount(raw);
+                for (int place = 0; place + size <= length; place++)
+                {
+                    string before = Letters(0, place), after = Letters(place + size, length);
+                    json.Append(expected.Count == 0 ? "" : ",").Append($"\"{before}{raw}{after}\":\"{before}{raw}{after}\"");
+                    expected.Add(before + character + after);
+                }
+            }
+            json.Append('}');
+            foreach (bool mode in Modes)
+            {
+                foreach (bool asString in new[] { false, true })
+                {
+                    SimdJsonError error = ReadProbe(mode, json.ToString(), (ref SimdJsonReader reader) =>
+                    {
+                        foreach (string text in expected)
+                        {
+                            if (asString)
+                            {
+                                Assert.True(reader.ReadProperty(out string? key));
+                                Assert.Equal(text, key);
+                                Assert.Equal(text, reader.GetString());
+                                Assert.True(reader.TryGetString(out string? value));
+                                Assert.Equal(text, value);
+                            }
+                            else
+                            {
+                                Assert.True(reader.ReadProperty(out ReadOnlySpan<byte> name));
+                                Assert.Equal(text, Encoding.UTF8.GetString(name));
+                                Assert.True(reader.TryGetUtf8String(out ReadOnlySpan<byte> utf8));
+                                Assert.Equal(text, Encoding.UTF8.GetString(utf8));
+                            }
+                        }
+                        return !reader.ReadProperty(out string? _);
+                    }, out bool textRead);
+                    Assert.Equal(SimdJsonError.None, error);
+                    Assert.Equal(mode, textRead);
+                }
+            }
+        }
+
+        static string Letters(int from, int to) => string.Concat(Enumerable.Range(from, to - from).Select(i => (char)('a' + (i % 26))));
     }
 
     [Fact]

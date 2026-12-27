@@ -223,15 +223,16 @@ public class RawValueTests
     [Fact]
     public void Coordinates_keep_their_text_too()
     {
-        // Enough long numbers for the parser to choose the tape and to parse them eight at a time, which uses up the
-        // positions that it had found.
+        // Enough long numbers for a parser of batches to choose the tape and to parse them eight at a time, which uses up the
+        // positions that it had found. The others read them from the text, unless told to go through a tape.
         string coordinates = string.Join(" , ", Enumerable.Range(0, 400).Select(i => $"[-{i}.0059731000000{i:D3}0, 4{i}.71427780000{i:D3}00]"));
         string json = $"{{\"Kind\":\"line\",\"Payload\":[{coordinates}]}}";
         foreach (SimdJsonParser parser in Parsers)
         {
             int before = parser.ReadsWithoutTape;
             Assert.Equal($"[{coordinates}]", parser.Deserialize<Envelope>(Encoding.UTF8.GetBytes(json))!.Payload!.Text);
-            Assert.Equal(before, parser.ReadsWithoutTape);
+            bool batches = parser.Implementation is SimdJsonImplementation.Avx512 or SimdJsonImplementation.Avx2;
+            Assert.Equal(before + (parser.WithoutTape && !batches ? 1 : 0), parser.ReadsWithoutTape);
         }
     }
 

@@ -198,7 +198,7 @@ public sealed partial class SimdJsonParser
         }
         bool longNumbers = false;
         if (WithoutTape && TRoot.ReadsWithoutTape && !NeedsTape<TRoot>.Value && IsWholeContainer(utf8Json, n)
-            && !(longNumbers = n >= MinBatchStructurals && ManyLongNumbers(utf8Json, _structurals, n)))
+            && !(longNumbers = _numberBatches && n >= MinBatchStructurals && ManyLongNumbers(utf8Json, _structurals, n)))
         {
             SimdJsonReader.EndIndex(_structurals, n, n - 1);
             if (TryReadWithoutTape<TRoot, TResult>(utf8Json, 0, n, out int end, out value) && end == n)
@@ -228,7 +228,8 @@ public sealed partial class SimdJsonParser
     /// <summary>
     /// The bytes from which a number is long: more than the vector of <see cref="NumberParser.TryParseShort"/>. A text with many
     /// of them, coordinates of 17 digits for instance, is read from a tape: parsed eight at a time (<see cref="NumberBatch"/>),
-    /// they gain more than the tape costs. Shorter ones are read faster one by one, as they come.
+    /// they gain more than the tape costs. Shorter ones, and all of them on a CPU without batches, are read faster one by one, as
+    /// they come.
     /// </summary>
     private const int LongNumber = 17;
 
