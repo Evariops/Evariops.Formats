@@ -744,6 +744,12 @@ public ref partial struct SimdJsonReader
             Vector128<byte> bytes = Vector128.Create(_input.Slice(start, 16));
             return (ByteMask.Of(Vector128.Equals(bytes, Vector128.Create((byte)'\\'))) & ByteMask.FirstBytes(text.Length)) != 0;
         }
+        if (AdvSimd.IsSupported && (uint)(text.Length - 16) <= 16)
+        {
+            // The first 16 bytes and the last 16, some of which are in both.
+            Vector128<byte> backslash = Vector128.Create((byte)'\\');
+            return (Vector128.Equals(Vector128.Create(text), backslash) | Vector128.Equals(Vector128.Create(text.Slice(text.Length - 16)), backslash)) != Vector128<byte>.Zero;
+        }
         return ContainsBackslash(text);
     }
 
@@ -817,6 +823,15 @@ public ref partial struct SimdJsonReader
                 return (ByteMask.Of(Vector128.GreaterThanOrEqual(bytes, Vector128.Create((byte)0x80))) & mask) == 0
                     ? Encoding.Latin1.GetString(text)
                     : _text!.NewString(_input, start, text.Length);
+            }
+        }
+        else if (AdvSimd.IsSupported && (uint)(text.Length - 16) <= 16)
+        {
+            // The first 16 bytes and the last 16, some of which are in both.
+            Vector128<byte> first = Vector128.Create(text), last = Vector128.Create(text.Slice(text.Length - 16)), backslash = Vector128.Create((byte)'\\');
+            if (!_mayEscape || (Vector128.Equals(first, backslash) | Vector128.Equals(last, backslash)) == Vector128<byte>.Zero)
+            {
+                return ((first | last) & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero ? Encoding.Latin1.GetString(text) : _text!.NewString(_input, start, text.Length);
             }
         }
         else if (!_mayEscape || !ContainsBackslash(text))

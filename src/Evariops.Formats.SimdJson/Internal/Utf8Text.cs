@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using System.Text;
 
@@ -34,11 +35,8 @@ internal sealed partial class Utf8Text
 
     private char[]? _units;
 
-    /// <summary>
-    /// Whether this class has code of its own for this CPU. ARM64 could run the 128-bit one, but nobody has
-    /// measured it there.
-    /// </summary>
-    public static bool IsSupported => Ssse3.IsSupported;
+    /// <summary>Whether this class has code of its own for this CPU.</summary>
+    public static bool IsSupported => ByteMask.HasShuffle;
 
     /// <summary>Whether the 512-bit code runs.</summary>
     private static bool Uses512 => Avx512Vbmi2.IsSupported && Avx512BW.IsSupported;
@@ -107,7 +105,9 @@ internal sealed partial class Utf8Text
     }
 
     private static string NewString(ReadOnlySpan<byte> input, int start, int length, char[] units)
-        => new(units, 0, Uses512 ? Transcode512(input, start, length, CodeUnits.Of(units.AsSpan())) : Transcode128(input, start, length, CodeUnits.Of(units.AsSpan())));
+        => new(units, 0, Uses512 ? Transcode512(input, start, length, CodeUnits.Of(units.AsSpan()))
+            : AdvSimd.Arm64.IsSupported ? TranscodeNeon(input, start, length, CodeUnits.Of(units.AsSpan()))
+            : Transcode128(input, start, length, CodeUnits.Of(units.AsSpan())));
 
     // ------------------------------------------------------------------ 32 bytes at a time
 
@@ -201,6 +201,57 @@ internal sealed partial class Utf8Text
             written += BitOperations.PopCount(ends & 0xFF);
             Squeeze(second, ends >> 8).CopyTo(units.Slice(written));
             written += BitOperations.PopCount(ends >> 8);
+        }
+        return written;
+    }
+
+    /// <summary>
+    /// <see cref="Transcode128"/> with NEON: the two bytes of each unit are made apart, sixteen units at a time, then zipped.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int TranscodeNeon(ReadOnlySpan<byte> input, int start, int length, Span<ushort> units)
+    {
+        int written = 0;
+        for (int i = 0; i < length; i += 16)
+        {
+            ReadOnlySpan<byte> window = input.Slice(start + i - 3, 3 + 16 + 1);
+            Vector128<byte> b0 = Vector128.Create(window.Slice(3));
+            Vector128<byte> b1 = Vector128.Create(window.Slice(2));
+            Vector128<byte> b2 = Vector128.Create(window.Slice(1));
+            Vector128<byte> b3 = Vector128.Create(window);
+            Vector128<byte> ends = Vector128.GreaterThan(Vector128.Create(window.Slice(4)).AsSByte(), Vector128.Create(unchecked((sbyte)0xBF))).AsByte();
+
+            // yyxxxxxx, then zzzzyyyy, whose zzzz are not there when the byte before is the first of two. ASCII as it is.
+            Vector128<byte> beyond = Vector128.LessThan(b0.AsSByte(), Vector128<sbyte>.Zero).AsByte();
+            Vector128<byte> low = Vector128.ConditionalSelect(beyond, AdvSimd.ShiftLeftAndInsert(b0, b1, 6), b0);
+            Vector128<byte> high = Vector128.AndNot(AdvSimd.ShiftLeftAndInsert(b1 >>> 2, b2, 4), Vector128.GreaterThanOrEqual(b1, Vector128.Create((byte)0xC0)) & Vector128.Create((byte)0xF0)) & beyond;
+            Vector128<ushort> first = AdvSimd.Arm64.ZipLow(low, high).AsUInt16();
+            Vector128<ushort> second = AdvSimd.Arm64.ZipHigh(low, high).AsUInt16();
+
+            Vector128<byte> lead4 = Vector128.Create((byte)0xF0);
+            if (AdvSimd.Arm64.MaxAcross(Vector128.Max(b2, b3)).ToScalar() >= 0xF0)
+            {
+                Vector128<byte> third = Vector128.GreaterThanOrEqual(b2, lead4), fourth = Vector128.GreaterThanOrEqual(b3, lead4);
+                first = MakePair(first, Vector128.WidenLower(b0), Vector128.WidenLower(b1), Vector128.WidenLower(b2), Vector128.WidenLower(third.AsSByte()), Vector128.WidenLower(fourth.AsSByte()));
+                second = MakePair(second, Vector128.WidenUpper(b0), Vector128.WidenUpper(b1), Vector128.WidenUpper(b2), Vector128.WidenUpper(third.AsSByte()), Vector128.WidenUpper(fourth.AsSByte()));
+                ends |= third;
+            }
+            if (length - i <= 16)
+            {
+                // The last character ends whatever follows it, which may be left over from another text.
+                Vector128<byte> left = Vector128.Create((byte)(length - i));
+                ends = (ends | Vector128.Equals(Vector128<byte>.Indices, left - Vector128<byte>.One)) & Vector128.LessThan(Vector128<byte>.Indices, left);
+            }
+            // One bit for each lane kept, a byte for each half, then the number of them.
+            Vector128<byte> bits = ends & Vector128.Create((byte)1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
+            bits = AdvSimd.Arm64.AddPairwise(bits, bits);
+            bits = AdvSimd.Arm64.AddPairwise(bits, bits);
+            bits = AdvSimd.Arm64.AddPairwise(bits, bits);
+            uint masks = bits.AsUInt16().ToScalar(), counts = AdvSimd.PopCount(bits.GetLower()).AsUInt16().ToScalar();
+            Squeeze(first, masks & 0xFF).CopyTo(units.Slice(written));
+            written += (int)(counts & 0xFF);
+            Squeeze(second, masks >> 8).CopyTo(units.Slice(written));
+            written += (int)(counts >> 8);
         }
         return written;
     }

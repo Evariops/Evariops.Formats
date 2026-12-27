@@ -62,7 +62,7 @@ internal static partial class DoubleFormatter
         destination[0] = (byte)'-'; // written over when there is no sign
         destination = destination.Slice(sign);
         value = Math.Abs(value);
-        if (Ssse3.IsSupported && value < 1e7)
+        if (ByteMask.HasShuffle && value < 1e7)
         {
             int whole = double.ConvertToIntegerNative<int>(value);
             if (whole == value)
@@ -116,7 +116,7 @@ internal static partial class DoubleFormatter
         destination[0] = (byte)'-'; // written over when there is no sign
         destination = destination.Slice(sign);
         value = Math.Abs(value);
-        if (Ssse3.IsSupported && value < 1 << 20)
+        if (ByteMask.HasShuffle && value < 1 << 20)
         {
             int whole = float.ConvertToIntegerNative<int>(value);
             if (whole == value)

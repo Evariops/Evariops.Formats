@@ -315,7 +315,7 @@ No method reads from a `Stream`: the SIMD passes need the whole document, so rea
 
 ## Limitations
 
-- **ARM64 has 128-bit vectors.** Stage 1, strings and numbers have NEON code of their own, measured on an Apple M4 Pro and tested there and on CI's ARM64 runner. Numbers are converted one at a time: there are no batches. SVE is not used: Apple's processors do not offer it to .NET.
+- **ARM64 has 128-bit vectors.** Stage 1, strings and numbers have NEON code of their own, tested on CI's ARM64 runner and, [for the most part](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/architecture.md#typed-reads-and-writes), measured on an Apple M4 Pro. Numbers are converted one at a time: there are no batches. SVE is not used: Apple's processors do not offer it to .NET.
 - **Some speedups need recent x64 processors.** Extracting structural positions with `vpcompressb`, decoding a block's short escapes at once, and transcoding all text beyond ASCII with the widest vectors need AVX-512 VBMI2: Zen 4 and later, Ice Lake and later. Number batches need AVX2 and FMA, and AVX-512 VBMI, DQ and CD for the 512-bit version. Without them, the same work is done one item at a time.
 - **No On-Demand API.** simdjson's `ondemand::parser` reads only the values you ask for. SimdJson always checks the whole document: `Parse` writes all of it to the tape, and typed reads, which mostly do without the tape, still check the values they skip.
 - **Documents up to about 1 GiB** (`int.MaxValue / 2` bytes).

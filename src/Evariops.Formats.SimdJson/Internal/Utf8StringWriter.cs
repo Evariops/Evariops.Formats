@@ -29,6 +29,10 @@ internal static class Utf8StringWriter
         destination[0] = (byte)'"';
         destination[length + 1] = (byte)'"';
         Span<byte> body = destination.Slice(1, length);
+        if (!Vector256.IsHardwareAccelerated && length >= 32)
+        {
+            return TryCopyPairs<TEscapes>(source, body, out isAscii) ? length + 2 : 0;
+        }
         if (length >= 32)
         {
             Vector256<byte> seen = Vector256<byte>.Zero;
@@ -99,8 +103,50 @@ internal static class Utf8StringWriter
             isAscii = seen < 0x80;
             return length + 2;
         }
-        isAscii = all.ExtractMostSignificantBits() == 0;
+        isAscii = (all & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero;
         return length + 2;
+    }
+
+    /// <summary>The same of 32 bytes or more, in two registers at a time, for the CPUs that have no wider ones.</summary>
+    private static bool TryCopyPairs<TEscapes>(ReadOnlySpan<byte> source, Span<byte> body, out bool isAscii)
+        where TEscapes : struct
+    {
+        Vector128<byte> seen = Vector128<byte>.Zero;
+        isAscii = true;
+        int last = source.Length - 32;
+        for (int i = 0; ; i = Math.Min(i + 32, last))
+        {
+            ReadOnlySpan<byte> from = source.Slice(i, 32);
+            Span<byte> to = body.Slice(i, 32);
+            Vector128<byte> first = Vector128.Create(from), second = Vector128.Create(from.Slice(16));
+            first.CopyTo(to);
+            second.CopyTo(to.Slice(16));
+            seen |= first | second;
+            if ((Escaped(first) | Escaped(second)) != Vector128<byte>.Zero || (typeof(TEscapes) == typeof(HtmlEscapes) && (Html(first) | Html(second)) != Vector128<byte>.Zero))
+            {
+                return false;
+            }
+            if (i == last)
+            {
+                isAscii = (seen & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero;
+                return true;
+            }
+        }
+    }
+
+    /// <summary>Copies 16 bytes. Returns how many come before the first one to escape.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CopyPlain<TEscapes>(ReadOnlySpan<byte> source, Span<byte> destination)
+        where TEscapes : struct
+    {
+        Vector128<byte> bytes = Vector128.Create(source);
+        bytes.CopyTo(destination);
+        Vector128<byte> special = Escaped(bytes);
+        if (typeof(TEscapes) == typeof(HtmlEscapes))
+        {
+            special |= Html(bytes);
+        }
+        return Math.Min(ByteMask.First(ByteMask.Of(special)), 16);
     }
 
     /// <summary>
@@ -123,7 +169,7 @@ internal static class Utf8StringWriter
             | Vector256.Equals(bytes, Vector256.Create((byte)0xE2));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<byte> Html(Vector128<byte> bytes)
+    public static Vector128<byte> Html(Vector128<byte> bytes)
         => Vector128.Equals(bytes | Vector128.Create((byte)2), Vector128.Create((byte)'>')) | Vector128.Equals(bytes | Vector128.Create((byte)1), Vector128.Create((byte)'\''))
             | Vector128.Equals(bytes, Vector128.Create((byte)0xE2));
 }

@@ -173,7 +173,7 @@ internal static class Iso8601
         ticks = 0;
         token = 0;
         offset = 0;
-        if (!Ssse3.IsSupported || source.Length < 19)   // not measured on ARM64
+        if (!ByteMask.HasShuffle || source.Length < 19)
         {
             return false;
         }
