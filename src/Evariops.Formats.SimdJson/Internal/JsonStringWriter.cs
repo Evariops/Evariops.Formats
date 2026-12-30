@@ -123,7 +123,7 @@ internal static class JsonStringWriter
         where TEscapes : struct
     {
         // From two registers: the JIT makes a vector of two Vector64 in memory, and the CPU waits for it there.
-        Vector128<ushort> units = Vector128.Create(Vector64.Create(source).AsUInt64().ToScalar(), Vector64.Create(source.Slice(source.Length - 4)).AsUInt64().ToScalar()).AsUInt16();
+        Vector128<ushort> units = FreshVector.Create(Vector64.Create(source).AsUInt64().ToScalar(), Vector64.Create(source.Slice(source.Length - 4)).AsUInt64().ToScalar()).AsUInt16();
         if (Special(units) != Vector128<ushort>.Zero || (typeof(TEscapes) == typeof(HtmlEscapes) && Markup(units) != Vector128<ushort>.Zero))
         {
             return false;

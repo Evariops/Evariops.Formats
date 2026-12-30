@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 
 namespace Evariops.Formats.SimdJson.Internal;
 
@@ -73,7 +75,7 @@ internal static class Utf8StringWriter
                 ulong first = BinaryPrimitives.ReadUInt64LittleEndian(source), end = BinaryPrimitives.ReadUInt64LittleEndian(source.Slice(length - 8));
                 BinaryPrimitives.WriteUInt64LittleEndian(body, first);
                 BinaryPrimitives.WriteUInt64LittleEndian(body.Slice(length - 8), end);
-                all = Vector128.Create(first, end).AsByte();
+                all = FreshVector.Create(first, end).AsByte();
             }
             else
             {
@@ -147,6 +149,70 @@ internal static class Utf8StringWriter
             special |= Html(bytes);
         }
         return Math.Min(ByteMask.First(ByteMask.Of(special)), 16);
+    }
+
+    /// <summary>
+    /// Writes 16 bytes with their escapes of two characters, those of <see cref="MinimalEscapes"/>, all at once: neither how many there
+    /// are nor where they are is a branch. NEON only.
+    /// </summary>
+    /// <param name="bytes">The bytes.</param>
+    /// <param name="destination">Where to write: 32 bytes, whatever is kept of them.</param>
+    /// <param name="written">The bytes written.</param>
+    /// <returns>The bytes read: less than 16 when one is a control that has no such escape.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int WriteEscaped(Vector128<byte> bytes, Span<byte> destination, out int written)
+    {
+        // The lookup gives zero beyond 0x0F, as for a control that has no short form.
+        Vector128<byte> shortForms = Vector128.Create((byte)0, 0, 0, 0, 0, 0, 0, 0, (byte)'b', (byte)'t', (byte)'n', 0, (byte)'f', (byte)'r', 0, 0);
+        Vector128<byte> letters = Vector128.ConditionalSelect(Vector128.LessThan(bytes, Vector128.Create((byte)0x20)), AdvSimd.Arm64.VectorTableLookup(shortForms, bytes), bytes);
+        // A bit for each byte to escape, those of each half in a byte, then the number of them.
+        Vector128<byte> bits = Escaped(bytes) & Vector128.Create(0x8040201008040201UL).AsByte();
+        bits = AdvSimd.Arm64.AddPairwise(bits, bits);
+        bits = AdvSimd.Arm64.AddPairwise(bits, bits);
+        bits = AdvSimd.Arm64.AddPairwise(bits, bits);
+        uint masks = bits.AsUInt16().ToScalar(), counts = AdvSimd.PopCount(bits.GetLower()).AsUInt16().ToScalar();
+        // Two bytes for each: a backslash, which goes when the byte is not escaped, and the letter.
+        Vector128<byte> backslashes = Vector128.Create((byte)'\\');
+        int half = 8 + (int)(counts & 0xFF);
+        Utf16Text.Squeeze(AdvSimd.Arm64.ZipLow(backslashes, letters).AsUInt16(), masks & 0xFF).CopyTo(destination);
+        Utf16Text.Squeeze(AdvSimd.Arm64.ZipHigh(backslashes, letters).AsUInt16(), masks >> 8).CopyTo(destination.Slice(half));
+        Vector128<byte> stops = Vector128.Equals(letters, Vector128<byte>.Zero);
+        if (stops != Vector128<byte>.Zero)
+        {
+            int stop = ByteMask.First(ByteMask.Of(stops));
+            written = stop + BitOperations.PopCount(masks & ((1u << stop) - 1));
+            return stop;
+        }
+        written = half + 8 + (int)(counts >> 8);
+        return 16;
+    }
+
+    /// <summary>The last <paramref name="left"/> bytes of a text, 1 to 15 of them, in the first lanes, then zeros. NEON only.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<byte> LoadLast(ReadOnlySpan<byte> text, int left)
+    {
+        if (text.Length >= 16)
+        {
+            return AdvSimd.Arm64.VectorTableLookup(Vector128.Create(text.Slice(text.Length - 16)), Vector128<byte>.Indices + Vector128.Create((byte)(16 - left)));
+        }
+        text = text.Slice(text.Length - left);
+        if (text.Length >= 8)
+        {
+            // 16 - Length bytes are in both halves: the last half moves down by as many.
+            ulong last = BinaryPrimitives.ReadUInt64LittleEndian(text.Slice(text.Length - 8));
+            return FreshVector.Create(BinaryPrimitives.ReadUInt64LittleEndian(text), text.Length == 8 ? 0 : last >> (8 * (16 - text.Length))).AsByte();
+        }
+        if (text.Length >= 4)
+        {
+            ulong end = BinaryPrimitives.ReadUInt32LittleEndian(text.Slice(text.Length - 4));
+            return Vector128.CreateScalar(BinaryPrimitives.ReadUInt32LittleEndian(text) | (end << (8 * (text.Length - 4)))).AsByte();
+        }
+        uint bytes = 0;
+        for (int i = text.Length - 1; i >= 0; i--)
+        {
+            bytes = (bytes << 8) | text[i];
+        }
+        return Vector128.CreateScalar(bytes).AsByte();
     }
 
     /// <summary>

@@ -280,7 +280,7 @@ internal sealed partial class Utf8Text
     private static Vector128<ushort> Squeeze(Vector128<ushort> units, uint mask)
     {
         // The table has the offset of the first byte of each lane kept: 2 bytes each make the shuffle.
-        Vector128<byte> offsets = Vector128.CreateScalarUnsafe(Lanes[(int)(mask & 0xFF)]).AsByte();
+        Vector128<byte> offsets = Vector128.CreateScalar(Lanes[(int)(mask & 0xFF)]).AsByte();
         Vector128<byte> shuffle = Vector128.ShuffleNative(offsets, Vector128.Create((byte)0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7)) | Vector128.Create((ushort)0x0100).AsByte();
         return Vector128.ShuffleNative(units.AsByte(), shuffle).AsUInt16();
     }

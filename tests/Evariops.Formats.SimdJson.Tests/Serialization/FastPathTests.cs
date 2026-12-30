@@ -86,6 +86,63 @@ public class FastPathTests
         }
     }
 
+    /// <summary>Characters cut, too long, out of range or in excess, at every place of text beyond ASCII, and whole ones at the same places.</summary>
+    [Fact]
+    public void UTF8_beyond_ASCII_is_valid_when_dotnet_says_so()
+    {
+        byte[][] sequences =
+        [
+            [0xC3, 0xA9], [0xC3], [0xC3, 0xC3, 0xA9], [0xC0, 0x80], [0xC1, 0xBF], [0xA9],
+            [0xE3, 0x81, 0x82], [0xE3, 0x81], [0xE3], [0xE0, 0x9F, 0xBF], [0xE0, 0xA0, 0x80], [0xED, 0xA0, 0x80], [0xED, 0x9F, 0xBF], [0xE3, 0x81, 0x82, 0x82],
+            [0xF0, 0x9F, 0x98, 0x80], [0xF0, 0x9F, 0x98], [0xF0, 0x9F], [0xF0], [0xF0, 0x8F, 0xBF, 0xBF], [0xF4, 0x8F, 0xBF, 0xBF], [0xF4, 0x90, 0x80, 0x80], [0xF5, 0x80, 0x80, 0x80],
+        ];
+        int valid = 0, invalid = 0;
+        foreach (string filler in (ReadOnlySpan<string>)["a", "\u00e9", "\u3042", "\ud83d\ude00", "\"\u00e9"])
+        {
+            byte[] one = Encoding.UTF8.GetBytes(filler);
+            for (int before = 0; before <= 52 / one.Length; before++)
+            {
+                for (int after = 0; after <= 36 / one.Length; after++)
+                {
+                    foreach (byte[] sequence in sequences)
+                    {
+                        byte[] text = [.. Enumerable.Repeat(one, before).SelectMany(b => b), .. sequence, .. Enumerable.Repeat(one, after).SelectMany(b => b)];
+                        bool isValid = System.Text.Unicode.Utf8.IsValid(text), isWritten = true;
+                        var output = new ArrayBufferWriter<byte>(256);
+                        try
+                        {
+                            Same(isValid ? Reference(Encoding.UTF8.GetString(text), isHtml: false) : [], Written(output, text, static (ref SimdJsonWriter writer, byte[] v) => writer.WriteString(v)));
+                        }
+                        catch (ArgumentException)
+                        {
+                            isWritten = false;
+                        }
+                        Assert.True(isValid == isWritten, $"{System.Convert.ToHexString(text)}: {isValid} expected");
+                        _ = isValid ? valid++ : invalid++;
+                    }
+                }
+            }
+        }
+        Assert.True(valid > 10_000 && invalid > 10_000, $"{valid} valid, {invalid} not");
+    }
+
+    /// <summary>The room ends inside a surrogate pair, whichever way the text is written: the pair must not become two lone halves.</summary>
+    [Fact]
+    public void Surrogate_pairs_longer_than_the_room()
+    {
+        for (int before = 0; before < 40; before++)
+        {
+            foreach (int count in (ReadOnlySpan<int>)[1, 7, 8, 9, 60, 100, 1000, 6000])
+            {
+                foreach (string pair in (ReadOnlySpan<string>)["\ud83d\ude00", "\ud83d\ude00\u3042", "\u00e9\ud83d\ude00", "\ud83d\ude00\"", "\ud83d\ud83d\ude00"])
+                {
+                    string text = new string('x', before) + string.Concat(Enumerable.Repeat(pair, count));
+                    Check(Reference(text, isHtml: false), text, static (ref SimdJsonWriter writer, string v) => writer.WriteString(v));
+                }
+            }
+        }
+    }
+
     [Fact]
     public void A_string_larger_than_what_is_reserved_at_once()
     {

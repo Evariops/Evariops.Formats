@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Evariops.Formats.SimdJson.Internal;
@@ -16,8 +17,7 @@ namespace Evariops.Formats.SimdJson.Internal;
 /// <c>vpcompressb</c> or with a shuffle from a table.
 /// </para>
 /// <para>
-/// ARM64 has neither code. NEON was tried on text with escapes only: it was 8% to 28% slower than .NET's search and
-/// transcoding (M4 Pro).
+/// NEON has the same lanes, 8 units at a time, and narrower ones for the text that needs no more.
 /// </para>
 /// </remarks>
 internal static partial class Utf16Text
@@ -26,14 +26,14 @@ internal static partial class Utf16Text
     private const int Room = 64;
 
     /// <summary>Whether <see cref="Write"/> can run.</summary>
-    public static bool IsSupported => Avx2.IsSupported;
+    public static bool IsSupported => Avx2.IsSupported || AdvSimd.Arm64.IsSupported;
 
     /// <summary>Whether the 512-bit code runs.</summary>
     private static bool Uses512 => Avx512Vbmi.IsSupported && Avx512Vbmi2.IsSupported && Avx512BW.IsSupported && Avx512F.IsSupported && Avx512BW.VL.IsSupported;
 
     /// <summary>
     /// Writes as much of a text as it can: it stops at a character escaped as <c>\uXXXX</c>, at a surrogate that is
-    /// alone, near the end of <paramref name="destination"/> and, without AVX-512, at a unit from U+0800 on.
+    /// alone, near the end of <paramref name="destination"/> and, with AVX2, at a unit from U+0800 on.
     /// </summary>
     /// <param name="value">The text.</param>
     /// <param name="destination">Where to write it.</param>
@@ -43,7 +43,9 @@ internal static partial class Utf16Text
         where TEscapes : struct
     {
         ReadOnlySpan<ushort> source = CodeUnits.Of(value);
-        return Uses512 ? Write512<TEscapes>(source, destination, out written) : Write256<TEscapes>(source, destination, out written);
+        return Uses512 ? Write512<TEscapes>(source, destination, out written)
+            : AdvSimd.Arm64.IsSupported ? WriteNeon<TEscapes>(source, destination, out written)
+            : Write256<TEscapes>(source, destination, out written);
     }
 
     // ------------------------------------------------------------------ 16 units at a time
@@ -406,8 +408,9 @@ internal static partial class Utf16Text
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Length(uint two, int units) => units + BitOperations.PopCount(two & ((1u << units) - 1));
 
+    /// <summary>The second byte of each lane of <paramref name="made"/>, and the first one of those whose bit is set in <paramref name="two"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<byte> Squeeze(Vector128<ushort> made, uint two)
+    public static Vector128<byte> Squeeze(Vector128<ushort> made, uint two)
         => Vector128.ShuffleNative(made.AsByte(), Vector128.Create(Pairs.Slice((int)(2 * (two & 0xFF)), 2)).AsByte());
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
