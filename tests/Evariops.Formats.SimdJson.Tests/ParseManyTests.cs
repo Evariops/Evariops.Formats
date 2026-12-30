@@ -508,6 +508,7 @@ public class ParseManyTests
         string[] plainDocuments = Expected(plain);
 
         SimdJsonParser parser = Kernels.CreateParser(kernel);
+        parser.StringsInPlace = false; // the choices are for the streams whose strings are copied one by one
         bool adapts = parser.Implementation == SimdJsonImplementation.Avx512;
         for (int i = 0; i < 40; i++)
         {

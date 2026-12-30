@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
@@ -60,6 +61,7 @@ public sealed partial class SimdJsonParser
     private readonly InPlaceState _inPlace = new(); // for the documents whose strings stay where stage 1 copies them
     private bool _copied;      // whether the current input is one of them
     private int _capacity;
+    private InPlaceRule _inPlaceRule;
     private bool _mayEscape;   // whether the current input may have a backslash
     private int _inputVersion; // changes with every input given to the parser: a stream checks that the structurals are still its own
 
@@ -101,6 +103,7 @@ public sealed partial class SimdJsonParser
         _numberBatches = (implementation is SimdJsonImplementation.Avx512 or SimdJsonImplementation.Avx2) && NumberBatchAvx2.IsSupported;
         _avx512Batches = implementation == SimdJsonImplementation.Avx512 && NumberBatch.IsSupported;
         _numbers = _numberBatches ? new NumberScratch(_avx512Batches) : null;
+        _inPlaceRule = RuleFor(implementation);
         _maxDepth = maxDepth;
         _deserializeMaxDepth = deserializeMaxDepth;
         _document = new SimdJsonDocument();
@@ -110,10 +113,38 @@ public sealed partial class SimdJsonParser
     internal static SimdJsonImplementation BestImplementation => s_best;
 
     /// <summary>
-    /// Whether plain parses may leave strings where stage 1 copies them (<see cref="TapeBuilder.BuildInPlace"/>): on ARM64, where
-    /// it was measured. Tests and benchmarks set it elsewhere.
+    /// Whether plain parses may leave strings where stage 1 copies them (<see cref="TapeBuilder.BuildInPlace"/>), as
+    /// <see cref="InPlaceRule"/> says. Tests and benchmarks set it: true for every document that has text, whatever the CPU.
     /// </summary>
-    internal bool StringsInPlace { get; set; } = AdvSimd.Arm64.IsSupported;
+    internal bool StringsInPlace
+    {
+        get => _inPlaceRule != InPlaceRule.Never;
+        set => _inPlaceRule = value ? InPlaceRule.Text : InPlaceRule.Never;
+    }
+
+    /// <summary>The documents whose strings stay in place: what pays differs from a CPU to another.</summary>
+    private enum InPlaceRule
+    {
+        /// <summary>None: the 128-bit and scalar kernels of x64, where it was not measured.</summary>
+        Never,
+
+        /// <summary>Those that have text (<see cref="HasText"/>): ARM64.</summary>
+        Text,
+
+        /// <summary>Those that are mostly text (<see cref="HasPlainText"/>): AVX2.</summary>
+        PlainText,
+
+        /// <summary>Those that are mostly text, with few escapes: AVX-512.</summary>
+        UnescapedText,
+    }
+
+    private static InPlaceRule RuleFor(SimdJsonImplementation implementation)
+        => AdvSimd.Arm64.IsSupported ? InPlaceRule.Text : implementation switch
+        {
+            SimdJsonImplementation.Avx512 => InPlaceRule.UnescapedText,
+            SimdJsonImplementation.Avx2 => InPlaceRule.PlainText,
+            _ => InPlaceRule.Never,
+        };
 
     /// <summary>The kernel used by this parser.</summary>
     internal SimdJsonImplementation Implementation => _implementation;
@@ -263,7 +294,7 @@ public sealed partial class SimdJsonParser
 
     /// <summary>
     /// Stage 1 of a document without its byte order mark: its <paramref name="n"/> structurals, one at least on success. With
-    /// <paramref name="copy"/>, the document is copied to the string buffer when it is worth it (<see cref="HasText"/>).
+    /// <paramref name="copy"/>, the document is copied to the string buffer when it is worth it (<see cref="IsWorthCopying"/>).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private SimdJsonError FindStructurals(ReadOnlySpan<byte> utf8Json, bool copy, out int n)
@@ -286,7 +317,7 @@ public sealed partial class SimdJsonParser
         {
             Grow(len, exact: false);
         }
-        if (copy && len < TapeType.LongString && HasText(utf8Json))
+        if (copy && len < TapeType.LongString && IsWorthCopying(utf8Json))
         {
             return FindStructuralsWithCopy(utf8Json, out n);
         }
@@ -359,6 +390,65 @@ public sealed partial class SimdJsonParser
 
     /// <summary>Whether the strings of the current input stay where stage 1 copied them.</summary>
     internal bool IsInPlace => _copied;
+
+    /// <summary>Whether a document is worth the copy that <see cref="TapeBuilder.BuildInPlace"/> needs.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsWorthCopying(ReadOnlySpan<byte> utf8Json)
+        => _inPlaceRule switch
+        {
+            InPlaceRule.Never => false,
+            InPlaceRule.Text => HasText(utf8Json),
+            InPlaceRule rule => HasPlainText(utf8Json, fewEscapes: rule == InPlaceRule.UnescapedText),
+        };
+
+    /// <summary>The shortest document whose strings stay in place on x64 (<see cref="HasPlainText"/>).</summary>
+    private const int MinPlainText = 256;
+
+    /// <summary>
+    /// <see cref="HasText"/> for x64, where the copy costs more: at least two bytes in five above <c>'@'</c> and, with
+    /// <paramref name="fewEscapes"/>, a backslash in less than one sample in twelve, in up to 32 samples of 64 bytes spread
+    /// from the start of the document to its end.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// On Zen 4, whose L1 cache has 32 KB, the copy takes 3 to 8 cycles per 64 bytes. citm_catalog (15% of such bytes, mostly
+    /// whitespace) loses 11% to 16% with it. instruments (35%) pays for it and has no use of it, since its many numbers go to
+    /// <see cref="TapeBuilder.BuildDeferred"/>. The files that gain have 51% at least.
+    /// </para>
+    /// <para>
+    /// A string with an escape is read in any case, and whether the next one has any is a branch that the CPU cannot predict.
+    /// With AVX-512, whose string parser takes such strings without that branch, documents full of them lose (D. Lemire's
+    /// records, half of whose blocks have a backslash: 16%); with AVX2 they gain.
+    /// </para>
+    /// <para>
+    /// Below <see cref="MinPlainText"/> bytes, the choice and the preparation of the copy cost more than they save: the same
+    /// records parsed one by one, of 160 bytes, lose 6% to 11%, while JSONBench's, of 480 bytes, gain 5% to 15%.
+    /// </para>
+    /// </remarks>
+    internal static bool HasPlainText(ReadOnlySpan<byte> utf8Json, bool fewEscapes)
+    {
+        const int Size = 64;
+        if (utf8Json.Length < MinPlainText)
+        {
+            return false;
+        }
+        int samples = Math.Min(utf8Json.Length / Size, 32);
+        int step = (utf8Json.Length - Size) / (samples - 1);
+        Vector256<byte> limit = Vector256.Create((byte)'@');
+        Vector256<byte> backslash = Vector256.Create((byte)'\\');
+        int text = 0;
+        int escaped = 0;
+        for (int i = 0; i < samples; i++)
+        {
+            ReadOnlySpan<byte> sample = utf8Json.Slice(i * step, Size);
+            Vector256<byte> low = Vector256.Create(sample);
+            Vector256<byte> high = Vector256.Create(sample.Slice(32));
+            text += BitOperations.PopCount(Vector256.GreaterThan(low, limit).ExtractMostSignificantBits())
+                + BitOperations.PopCount(Vector256.GreaterThan(high, limit).ExtractMostSignificantBits());
+            escaped += (Vector256.Equals(low, backslash) | Vector256.Equals(high, backslash)) == Vector256<byte>.Zero ? 0 : 1;
+        }
+        return text * 5 >= samples * Size * 2 && (!fewEscapes || escaped * 12 < samples);
+    }
 
     /// <summary>
     /// Whether a document has enough text for its strings to be worth a copy of the whole
@@ -514,7 +604,7 @@ public sealed partial class SimdJsonParser
         {
             Grow(len, exact: false);
         }
-        SimdJsonError error = copy && len < TapeType.LongString && HasText(utf8Json)
+        SimdJsonError error = copy && len < TapeType.LongString && IsWorthCopying(utf8Json)
             ? FindStructuralsWithCopy(utf8Json, out int n)
             : FindStructuralsWithChars(utf8Json, out n);
         if (error != SimdJsonError.None)

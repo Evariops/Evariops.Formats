@@ -157,6 +157,46 @@ public class StringsInPlaceTests
         }
     }
 
+    /// <summary>The choice on x64: mostly text and, with AVX-512, few escapes. The samples reach both ends of the document.</summary>
+    [Fact]
+    public void The_copy_is_for_plain_text_on_x64()
+    {
+        Assert.False(SimdJsonParser.HasPlainText("[\"some text here\"]"u8, fewEscapes: false)); // too small to pay
+        foreach (int count in new[] { 20, 100, 1_000, 100_000 })
+        {
+            string names = string.Join(',', Enumerable.Repeat("\"some text here\"", count)), numbers = string.Join(',', Enumerable.Repeat("1234.5678", count));
+            string escaped = string.Join(',', Enumerable.Repeat("\"some \\\"text\\\" here\"", count));
+            Assert.True(Choice($"[{names}]", fewEscapes: true));
+            Assert.False(Choice($"[{numbers}]", fewEscapes: false));
+            Assert.False(Choice($"[{new string(' ', 20 * count)}1]", fewEscapes: false));
+            Assert.False(Choice($"[{names},{numbers},{numbers}]", fewEscapes: false)); // a third of text
+            Assert.True(Choice($"[{escaped}]", fewEscapes: false));
+            Assert.False(Choice($"[{escaped}]", fewEscapes: true));
+            // Half of the document escaped, first or last.
+            Assert.False(Choice($"[{names},{escaped}]", fewEscapes: true));
+            Assert.False(Choice($"[{escaped},{names}]", fewEscapes: true));
+        }
+
+        static bool Choice(string json, bool fewEscapes) => SimdJsonParser.HasPlainText(Encoding.UTF8.GetBytes(json), fewEscapes);
+    }
+
+    /// <summary>What the parser does by default, on this CPU and with each kernel.</summary>
+    [Theory]
+    [MemberData(nameof(Kernels.All), MemberType = typeof(Kernels))]
+    public void The_default_follows_the_CPU(string kernel)
+    {
+        SimdJsonParser parser = Kernels.CreateParser(kernel);
+        bool arm = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported;
+        string text = $"[{string.Join(',', Enumerable.Repeat("\"some text here\"", 100))}]";
+        string escaped = $"[{string.Join(',', Enumerable.Repeat("\"some \\\"text\\\" here\"", 100))}]";
+        Check(parser, text);
+        Assert.Equal(arm || kernel is "Avx512" or "Avx2", parser.IsInPlace);
+        Check(parser, escaped);
+        Assert.Equal(arm || kernel is "Avx2", parser.IsInPlace);
+        Check(parser, "[\"a short document\"]");
+        Assert.Equal(arm, parser.IsInPlace);
+    }
+
     /// <summary>Each choice in turn with the same parser: nothing is left of the document before.</summary>
     [Fact]
     public void A_parser_changes_its_choice_from_a_document_to_the_next()
@@ -292,7 +332,7 @@ public class StringsInPlaceTests
         Assert.True(errors > 1000, errors.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    // In place whatever the CPU: the default is for ARM64 only.
+    // Every document that has text, whatever the CPU: the default leaves some out on x64.
     private static SimdJsonParser Parser(string kernel)
     {
         SimdJsonParser parser = Kernels.CreateParser(kernel);

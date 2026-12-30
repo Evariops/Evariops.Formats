@@ -97,7 +97,15 @@ internal sealed class InPlaceState
         }
         // The string parser writes whole vectors, up to 64 bytes past the end: put back what follows the string.
         ReadOnlySpan<byte> after = buf.Slice(end);
-        after.Slice(0, Math.Min(after.Length, 64)).CopyTo(Strings.AsSpan(end));
+        if (Vector256.IsHardwareAccelerated && after.Length >= 64)
+        {
+            Vector256.Create(after).CopyTo(Strings, end); // without a call, which a copy of any length is
+            Vector256.Create(after.Slice(32)).CopyTo(Strings, end + 32);
+        }
+        else
+        {
+            after.Slice(0, Math.Min(after.Length, 64)).CopyTo(Strings.AsSpan(end));
+        }
         _from = end;
         NextBackslash = FindBackslash(end);
         return newEnd;
@@ -123,7 +131,8 @@ internal static partial class TapeBuilder
     /// </para>
     /// <para>
     /// The copy is the cost: it takes the whole input, whitespace and numbers included. The parser chooses this method for the
-    /// documents that have text (<see cref="SimdJsonParser.HasText"/>), where it is up to a third faster on an Apple M4 Pro.
+    /// documents that have text (<see cref="SimdJsonParser.HasText"/>, <see cref="SimdJsonParser.HasPlainText"/>), where it is
+    /// up to a third faster on an Apple M4 Pro.
     /// </para>
     /// <para>
     /// A method of its own for the reason that <see cref="BuildDeferred"/> gives: the register allocator. It keeps few of its
@@ -301,7 +310,7 @@ internal static partial class TapeBuilder
         }
         else if ((uint)(c - '0') <= 9 || c == (byte)'-')
         {
-            if (NumberParser.HasRuns && (frame & ArrayBit) != 0)
+            if ((NumberParser.HasRuns || CallsNumberParser) && (frame & ArrayBit) != 0)
             {
                 int run = NumberParser.ParseRun<NoNumberOffsets>(buf, idx, pos - 1, tape, tp);
                 if (run < 0)
@@ -313,10 +322,16 @@ internal static partial class TapeBuilder
                 frame += CountOne * (ulong)(run - 1);
                 goto Continue;
             }
-            SimdJsonError error = NumberParser.Parse(buf, at, out ulong typeWord, out ulong value);
-            if (error != SimdJsonError.None)
+            ulong typeWord, value;
+            if (!CallsNumberParser || !NumberParser.TryParseShort(buf, at, (int)idx[pos], out typeWord, out value))
             {
-                return -(int)error;
+                SimdJsonError error = CallsNumberParser
+                    ? ParseNumber(buf, at, out typeWord, out value)
+                    : NumberParser.Parse(buf, at, out typeWord, out value);
+                if (error != SimdJsonError.None)
+                {
+                    return -(int)error;
+                }
             }
             Span<ulong> two = tape.AsSpan(tp, 2);
             two[0] = typeWord;
@@ -454,6 +469,17 @@ internal static partial class TapeBuilder
         state.TapeLength = tp;
         return pos;
     }
+
+    /// <summary>
+    /// Whether <see cref="BuildInPlace"/> converts short numbers inline and calls the parser for the others and for arrays, as
+    /// <see cref="BuildNext{TOffsets}"/> does: on x64. The whole number parser, inlined, takes registers that the loop needs
+    /// there (15 of them, 31 on ARM64): without it, D. Lemire's records take 13% less cycles and twitter 7% less, on Zen 4.
+    /// </summary>
+    private static bool CallsNumberParser => Vector256.IsHardwareAccelerated;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static SimdJsonError ParseNumber(ReadOnlySpan<byte> buf, int at, out ulong typeWord, out ulong value)
+        => NumberParser.Parse(buf, at, out typeWord, out value);
 
     /// <summary>The position of the quote that closes the string before the structural at <paramref name="next"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
