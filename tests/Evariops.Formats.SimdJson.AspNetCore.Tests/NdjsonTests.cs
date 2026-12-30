@@ -127,8 +127,10 @@ public partial class NdjsonTests
                 Assert.Equal(tooLong ? StatusCodes.Status413PayloadTooLarge : StatusCodes.Status400BadRequest, badRequest.StatusCode);
             }
             error = $"line {LineNumber().Match(exception.Message).Groups[1].Value}{(tooLong ? " too long" : "")}";
-            // The pipe is ready for whoever reads the rest.
-            Assert.True(pipe.Reader.TryRead(out ReadResult rest) || !sending.IsCompleted);
+            // The pipe is ready for whoever reads the rest. Whether all was sent is asked first: the last piece may come after
+            // TryRead has found nothing.
+            bool sent = sending.IsCompleted;
+            Assert.True(pipe.Reader.TryRead(out ReadResult rest) || !sent);
             pipe.Reader.AdvanceTo(rest.Buffer.End);
         }
         await sending;

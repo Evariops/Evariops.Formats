@@ -194,10 +194,16 @@ public class SkippableMemberTests
         foreach (SimdJsonParser parser in Parsers(skip: true))
         {
             parser.Deserialize<Report>(json);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            Report report = parser.Deserialize<Report>(json)!;
-            Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 1, 200); // the report, its name and its empty list
-            Assert.Null(report.Extra);
+            // The least of three rounds, without the one-off allocations of the runtime (see AllocationTests).
+            long allocated = long.MaxValue;
+            for (int round = 0; round < 3; round++)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                Report report = parser.Deserialize<Report>(json)!;
+                allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+                Assert.Null(report.Extra);
+            }
+            Assert.InRange(allocated, 1, 200); // the report, its name and its empty list
         }
     }
 }
