@@ -181,11 +181,12 @@ public class ConformanceTests
         byte[] alphabet = "\\\\\\\\\"\"\"\"   \t\n\r{}[]:,abc123-.eé"u8.ToArray();
         // Operator-dense inputs reach 64 structurals per block (every flattening branch, compress included).
         byte[] operators = "{}[]:,"u8.ToArray();
-        var lengths = new[] { 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 191, 192, 193, 500, 1000 };
+        // The end of the input is loaded in several ways, by its length.
+        int[] lengths = [.. Enumerable.Range(1, 200), 500, 1000];
         uint[] expected = new uint[1000 + Stage1.IndexSlack];
         uint[] actual = new uint[1000 + Stage1.IndexSlack];
 
-        for (int iteration = 0; iteration < 6000; iteration++)
+        for (int iteration = 0; iteration < 12_000; iteration++)
         {
             int len = lengths[iteration % lengths.Length];
             byte[] source = iteration % 3 == 2 ? operators : alphabet;

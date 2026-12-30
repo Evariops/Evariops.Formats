@@ -49,8 +49,15 @@ internal static partial class Stage1
             else
             {
                 // Last partial block: padded with spaces so that the kernel always sees 64 bytes.
-                padded.Fill((byte)' ');
-                input.Slice(at).CopyTo(padded);
+                if (input.Length < ShortText)
+                {
+                    LoadEndNeon(input, at, padded);
+                }
+                else
+                {
+                    padded.Fill((byte)' ');
+                    input.Slice(at).CopyTo(padded);
+                }
                 block = padded;
             }
             Vector128<byte> v0 = Vector128.Create(block);
@@ -122,6 +129,50 @@ internal static partial class Stage1
             return SimdJsonError.UnclosedString;
         }
         return count == 0 ? SimdJsonError.Empty : SimdJsonError.None;
+    }
+
+    /// <summary>From this length on, the last bytes of a text are copied over spaces.</summary>
+    private const int ShortText = 128;
+
+    /// <summary>
+    /// The last bytes of the input, less than 64, then spaces. They are put in place in registers and stored as they are loaded next, for
+    /// the reason that <see cref="TryLoadEnd"/> gives: after a copy of them over spaces, the vectors would wait for several stores. With
+    /// two whole blocks before, the CPU has enough to do meanwhile, and the copy is the faster one (see <see cref="ShortText"/>).
+    /// </summary>
+    /// <param name="input">The input.</param>
+    /// <param name="at">The offset of the last block, a multiple of 64.</param>
+    /// <param name="block">Where to write its 64 bytes.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]   // the loop of stage 1 keeps its registers
+    private static void LoadEndNeon(ReadOnlySpan<byte> input, int at, Span<byte> block)
+    {
+        Vector128<byte> spaces = Vector128.Create((byte)' ');
+        int last = input.Length - 16;
+        if (last >= 0)
+        {
+            LoadOrSpaces(input, at, last, spaces).CopyTo(block);
+            LoadOrSpaces(input, at + 16, last, spaces).CopyTo(block.Slice(16));
+            LoadOrSpaces(input, at + 32, last, spaces).CopyTo(block.Slice(32));
+            LoadOrSpaces(input, at + 48, last, spaces).CopyTo(block.Slice(48));
+            return;
+        }
+        Vector128<byte> isText = Vector128.LessThan(Vector128<byte>.Indices, Vector128.Create((byte)input.Length));
+        Vector128.ConditionalSelect(isText, Utf8StringWriter.LoadLast(input, input.Length), spaces).CopyTo(block);
+        spaces.CopyTo(block.Slice(16));
+        spaces.CopyTo(block.Slice(32));
+        spaces.CopyTo(block.Slice(48));
+    }
+
+    /// <summary>The 16 bytes at <paramref name="at"/>, those past the end of the input being spaces. Without a branch on how many they are.</summary>
+    /// <param name="input">The input.</param>
+    /// <param name="at">The offset of the first byte, less than 64 after the end.</param>
+    /// <param name="last">The offset of the last 16 bytes of the input.</param>
+    /// <param name="spaces">Spaces.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> LoadOrSpaces(ReadOnlySpan<byte> input, int at, int last, Vector128<byte> spaces)
+    {
+        int from = Math.Min(at, last);
+        // A lookup beyond the register keeps the space that is there.
+        return AdvSimd.Arm64.VectorTableLookupExtension(spaces, Vector128.Create(input.Slice(from, 16)), Vector128<byte>.Indices + Vector128.Create((byte)(at - from)));
     }
 
     /// <summary>The characters that the backslashes of a block escape; <paramref name="carry"/> is 1 when the last one escapes the next block's first byte.</summary>
