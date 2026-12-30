@@ -16,6 +16,9 @@ internal interface INumberArrays
     /// <summary>The next four arrays, two in each vector, if they are there and have two numbers each.</summary>
     bool TryGetPairs(int start, out Vector256<double> two, out Vector256<double> next);
 
+    /// <summary>One array, if it is there and has two numbers: for the CPUs that take them one at a time.</summary>
+    bool TryGetPair(int index, out double first, out double second);
+
     /// <summary>Writes one of the arrays, or <c>null</c>.</summary>
     void Write(ref SimdJsonWriter writer, int index);
 }
@@ -38,6 +41,19 @@ internal readonly struct ArrayOfArrays(double[]?[] arrays) : INumberArrays
             return true;
         }
         two = next = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetPair(int index, out double first, out double second)
+    {
+        if (index < arrays.Length && arrays[index] is { Length: 2 } pair)
+        {
+            first = pair[0];
+            second = pair[1];
+            return true;
+        }
+        first = second = 0;
         return false;
     }
 
@@ -64,6 +80,19 @@ internal readonly struct ListOfArrays(List<double[]?> arrays) : INumberArrays
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetPair(int index, out double first, out double second)
+    {
+        if (index < arrays.Count && arrays[index] is { Length: 2 } pair)
+        {
+            first = pair[0];
+            second = pair[1];
+            return true;
+        }
+        first = second = 0;
+        return false;
+    }
+
     public void Write(ref SimdJsonWriter writer, int index) => writer.WriteNumbersOrNull(arrays[index]);
 }
 
@@ -84,6 +113,19 @@ internal readonly struct ListOfLists(List<List<double>?> arrays) : INumberArrays
             return true;
         }
         two = next = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetPair(int index, out double first, out double second)
+    {
+        if (index < arrays.Count && arrays[index] is { Count: 2 } pair)
+        {
+            first = pair[0];
+            second = pair[1];
+            return true;
+        }
+        first = second = 0;
         return false;
     }
 
@@ -111,6 +153,26 @@ internal readonly struct TapePairs(ulong[] tape, int index) : INumberArrays
     public int Count => throw new NotSupportedException();
 
     public bool IsPair(int index) => throw new NotSupportedException();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetPair(int number, out double first, out double second)
+    {
+        int at = index + (number * Words);
+        first = second = 0;
+        if (at > tape.Length - Words)
+        {
+            return false;
+        }
+        ReadOnlySpan<ulong> words = tape.AsSpan(at, Words);
+        if (words[0] != Start(at) || SimdJsonElement.TypeOf(words[1]) != TapeType.Double || SimdJsonElement.TypeOf(words[3]) != TapeType.Double)
+        {
+            return false;
+        }
+        first = BitConverter.UInt64BitsToDouble(words[2]);
+        second = BitConverter.UInt64BitsToDouble(words[4]);
+        // An integer needs its ".0": see SimdJsonWriter.WriteDocumentDouble.
+        return Math.Truncate(first) != first && Math.Truncate(second) != second;
+    }
 
     public void Write(ref SimdJsonWriter writer, int index) => throw new NotSupportedException();
 

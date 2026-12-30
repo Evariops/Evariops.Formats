@@ -2,11 +2,12 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Evariops.Formats.SimdJson.Internal;
 
-/// <summary>Writes the numbers of an array eight at a time, each after a comma, with AVX-512, or four at a time with AVX2.</summary>
+/// <summary>Writes the numbers of an array eight at a time, each after a comma, with AVX-512, four at a time with AVX2, or one at a time with NEON.</summary>
 /// <remarks>
 /// <para>
 /// The text is the one of <see cref="DoubleFormatter"/> and <see cref="ValueFormatter"/>. The digits of the eight numbers come
@@ -34,7 +35,7 @@ internal static partial class NumberArrayFormatter
     private const ulong ZeroFloat = 13 * 3 * 2;
 
     /// <summary>Whether <see cref="Format{T}"/> can run for doubles and floats.</summary>
-    public static bool IsSupported => Avx2.IsSupported;
+    public static bool IsSupported => Avx2.IsSupported || AdvSimd.Arm64.IsSupported;
 
     /// <summary>Whether the 512-bit code runs.</summary>
     private static bool Uses512 => Avx512Vbmi.VL.IsSupported && Avx512DQ.IsSupported && Avx512CD.IsSupported;
@@ -48,6 +49,10 @@ internal static partial class NumberArrayFormatter
         if (!IsSupported)
         {
             return int.MaxValue;
+        }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            return typeof(T) == typeof(double) || typeof(T) == typeof(float) ? 2 : int.MaxValue;
         }
         if (typeof(T) == typeof(double))
         {
@@ -77,11 +82,11 @@ internal static partial class NumberArrayFormatter
     {
         if (typeof(T) == typeof(double))
         {
-            return Uses512 ? FormatDoubles(values, destination) : FormatDoubles256(values, destination);
+            return Uses512 ? FormatDoubles(values, destination) : AdvSimd.Arm64.IsSupported ? FormatDoublesNeon(values, destination) : FormatDoubles256(values, destination);
         }
         if (typeof(T) == typeof(float))
         {
-            return Uses512 ? FormatFloats(values, destination) : FormatFloats256(values, destination);
+            return Uses512 ? FormatFloats(values, destination) : AdvSimd.Arm64.IsSupported ? FormatFloatsNeon(values, destination) : FormatFloats256(values, destination);
         }
         return FormatLongs(values, destination);
     }
@@ -122,11 +127,13 @@ internal static partial class NumberArrayFormatter
     /// <param name="arrays">The arrays, of any length.</param>
     /// <param name="start">The first one to write.</param>
     /// <param name="destination">The room for the text: at least <see cref="Room"/> bytes.</param>
-    /// <param name="read">The arrays written: up to the first four that are not all of two numbers, or to the end of the room.</param>
+    /// <param name="read">The arrays written: up to the first ones that are not of two numbers, or to the end of the room.</param>
     /// <returns>The bytes written, or -1 if a number is not finite.</returns>
     public static int FormatPairs<TArrays>(TArrays arrays, int start, Span<byte> destination, out int read)
         where TArrays : struct, INumberArrays
-        => Uses512 ? FormatPairs512(arrays, start, destination, out read) : FormatPairs256(arrays, start, destination, out read);
+        => Uses512 ? FormatPairs512(arrays, start, destination, out read)
+            : AdvSimd.Arm64.IsSupported ? FormatPairsNeon(arrays, start, destination, out read)
+            : FormatPairs256(arrays, start, destination, out read);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int FormatPairs512<TArrays>(TArrays arrays, int start, Span<byte> destination, out int read)

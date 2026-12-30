@@ -143,6 +143,52 @@ public class FastPathTests
         }
     }
 
+    /// <summary>The way a number of an array is written depends on those before it: runs of short and long ones, and others, of every length.</summary>
+    [Fact]
+    public void Arrays_that_mix_short_and_long_numbers()
+    {
+        var random = new Random(42);
+        for (int i = 0; i < 40_000; i++)
+        {
+            double[] doubles = new double[random.Next(1, 60)];
+            int kind = 0, run = 0;
+            for (int n = 0; n < doubles.Length; n++)
+            {
+                if (run-- == 0)
+                {
+                    (kind, run) = (random.Next(6), random.Next(9));
+                }
+                double sign = random.Next(3) == 0 ? -1 : 1;
+                doubles[n] = sign * kind switch
+                {
+                    0 => Math.Round(random.NextDouble() * 1000, random.Next(4)),
+                    1 => random.NextDouble() * 180,
+                    2 => random.Next(100_000),
+                    3 => random.NextDouble() * Math.Pow(10, random.Next(-12, 25)),
+                    4 => Math.ScaleB(1, random.Next(-20, 60)),
+                    _ => 0,
+                };
+            }
+            float[] floats = [.. doubles.Select(d => (float)d)];
+            double[][] pairs = [.. doubles.Chunk(2)];
+            CheckNumbers($"[{string.Join(',', doubles.Select(Text))}]", doubles, static (ref SimdJsonWriter writer, double[] v) => writer.WriteNumbers<double>(v));
+            CheckNumbers($"[{string.Join(',', floats.Select(f => f.ToString(CultureInfo.InvariantCulture)))}]", floats, static (ref SimdJsonWriter writer, float[] v) => writer.WriteNumbers<float>(v));
+            CheckNumbers($"[{string.Join(',', pairs.Select(p => $"[{string.Join(',', p.Select(Text))}]"))}]", pairs, static (ref SimdJsonWriter writer, double[][] v) => writer.WriteNumberArrays(v));
+
+            int at = random.Next(doubles.Length);
+            doubles[at] = random.Next(3) switch { 0 => double.NaN, 1 => double.PositiveInfinity, _ => double.NegativeInfinity };
+            floats[at] = (float)doubles[at];
+            pairs[at / 2][at % 2] = doubles[at];
+            Assert.Throws<ArgumentException>(() => Written(new ArrayBufferWriter<byte>(256), doubles, static (ref SimdJsonWriter writer, double[] v) => writer.WriteNumbers<double>(v)).Length);
+            Assert.Throws<ArgumentException>(() => Written(new ArrayBufferWriter<byte>(256), floats, static (ref SimdJsonWriter writer, float[] v) => writer.WriteNumbers<float>(v)).Length);
+            Assert.Throws<ArgumentException>(() => Written(new ArrayBufferWriter<byte>(256), pairs, static (ref SimdJsonWriter writer, double[][] v) => writer.WriteNumberArrays(v)).Length);
+        }
+
+        static string Text(double value) => value.ToString(CultureInfo.InvariantCulture);
+
+        static void CheckNumbers<T>(string expected, T values, Write<T> write) => Check(Encoding.ASCII.GetBytes(expected), values, write);
+    }
+
     [Fact]
     public void A_string_larger_than_what_is_reserved_at_once()
     {

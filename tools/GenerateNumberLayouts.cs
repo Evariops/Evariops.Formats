@@ -10,6 +10,10 @@
 //   characters are in the same order.
 // - NumberArrayFormatter.LongLayouts: 32 bytes for each number of zeros before the 16 digits (0 to 15) and sign. The characters are the
 //   digits, then those of DoubleLayouts after its digits but the first one.
+// - NumberArrayFormatter.DoubleScales: for each -q in [0, 66], 10^e x 2^(53 + q), where e = ceil(-q x log10(2)): the significand of a double
+//   by 2^11, then by this, gives the number by 10^e, above a fraction of 64 bits. It is an integer.
+// - NumberArrayFormatter.FloatScales: for each -q in [0, 39], 10^e x 2^(32 + q), an integer too: the fraction has 32 bits.
+using System.Numerics;
 using System.Text;
 
 var sb = new StringBuilder();
@@ -25,6 +29,10 @@ sb.AppendLine();
 Add("FloatLayouts", "power of ten, number of missing digits and sign", 16, Decimals(9, 13, 3, 16));
 sb.AppendLine();
 Add("LongLayouts", "number of zeros in front and sign", 32, Integers(16, 19, 20, 32));
+sb.AppendLine();
+AddScales("DoubleScales", 67, 53);
+sb.AppendLine();
+AddScales("FloatScales", 40, 32);
 sb.AppendLine("}");
 string output = Path.Combine(args[0], "NumberArrayFormatter.g.cs");
 File.WriteAllText(output, sb.ToString().ReplaceLineEndings("\n"));
@@ -81,6 +89,24 @@ static List<byte[]> Integers(int digits, int comma, int minus, int width)
 
 // What is past the end of a row belongs to no number.
 static byte[] Pad(List<int> row, int filler, int width) => [.. row.Concat(Enumerable.Repeat(filler, width)).Take(width).Select(x => (byte)x)];
+
+void AddScales(string name, int count, int fraction)
+{
+    sb.AppendLine($"    /// <summary>For each -q, the power of ten that makes an integer of the last digit of a number, by 2^({fraction} + q).</summary>");
+    sb.AppendLine($"    private static ReadOnlySpan<ulong> {name} =>");
+    sb.AppendLine("    [");
+    for (int minusQ = 0; minusQ < count; minusQ++)
+    {
+        int e = ((minusQ * 78913) + (1 << 18) - 1) >> 18;
+        BigInteger scaled = BigInteger.Pow(10, e) << fraction;
+        if (!(scaled % BigInteger.Pow(2, minusQ)).IsZero)
+        {
+            throw new InvalidOperationException($"{name}: 10^{e} x 2^{fraction - minusQ} is not an integer.");
+        }
+        sb.AppendLine($"        0x{(ulong)(scaled >> minusQ):x16}UL,");
+    }
+    sb.AppendLine("    ];");
+}
 
 void Add(string name, string key, int width, List<byte[]> rows)
 {
