@@ -359,8 +359,8 @@ internal static partial class NumberParser
         low += Vector128.LessThanOrEqual(low.AsSByte(), period).AsByte();
         high += Vector128.LessThanOrEqual(high.AsSByte(), period).AsByte();
         typeWord = TapeType.Make(TapeType.Double, 0);
-        value = EiselLemire(integerEnd + 1 - length, TwentyDigits(first, second, high, low), (ulong)sign << 63);
-        return value != NeedsFallback;
+        value = EiselLemireOfDecimal(integerEnd + 1 - length, TwentyDigits(first, second, high, low), (ulong)sign << 63);
+        return true;
     }
 
     /// <summary>
@@ -800,6 +800,32 @@ internal static partial class NumberParser
         }
         return EiselLemire(power, i, sign);
     }
+
+    /// <summary>
+    /// <see cref="EiselLemire"/> for a <paramref name="power"/> from -22 to 0: the result is neither subnormal nor too large, and no
+    /// branch tells. The general method does the rare numbers: zero, those that need more bits, and those halfway between two values.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong EiselLemireOfDecimal(int power, ulong i, ulong sign)
+    {
+        int zeros = BitOperations.LeadingZeroCount(i);
+        ulong shifted = i << zeros;
+        ulong factor = PowerOfFive128[2 * (power - (int)SmallestPower)];
+        ulong upper = MultiplyHigh(shifted, factor);
+        if ((upper & 0x1FF) == 0x1FF || shifted * factor <= 1)
+        {
+            return EiselLemireOutOfLine(power, i, sign);
+        }
+        int upperBit = (int)(upper >> 63);
+        ulong mantissa = upper >> (upperBit + 9);
+        mantissa = (mantissa + (mantissa & 1)) >> 1;
+        // The leading bit of the mantissa adds one to the exponent, and two when rounding up gave the next power of two.
+        long exponent = (((152170 + 65536) * power) >> 16) + 1024 + 63 - 2 + upperBit - zeros;
+        return (mantissa + ((ulong)exponent << 52)) | sign;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong EiselLemireOutOfLine(long power, ulong i, ulong sign) => EiselLemire(power, i, sign);
 
     /// <summary>
     /// <see cref="ComputeFloat64Bits"/> without its fast path: right for any <paramref name="i"/>, and one branch less.

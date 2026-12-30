@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Text;
@@ -86,6 +87,63 @@ public class VectorPathTests
                     Check(NumberParser.TryParseLong, new string(text), random);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Decimals of 17 to 19 digits where the rounding is at its edges: zeros, values exactly halfway between two doubles and their
+    /// neighbours, those next to a power of two, and enough others for the ones that need more bits of the power of five (1 in 512).
+    /// </summary>
+    [Fact]
+    public void Long_decimals_at_the_edges_of_the_rounding_match_the_BCL()
+    {
+        var random = new Random(13);
+        int taken = 0;
+        for (int decimals = 1; decimals <= 18; decimals++)
+        {
+            CheckDecimal(BigInteger.Zero, decimals);
+
+            // An odd integer of 54 bits, divided by 2, 4, 8 or 16: it has as many decimals as it was halved.
+            for (int i = 0; decimals <= 4 && i < 2000; i++)
+            {
+                BigInteger halfway = random.NextInt64(1L << 53, 1L << 54) | 1;
+                CheckAround(halfway * BigInteger.Pow(5, decimals), decimals);
+            }
+
+            BigInteger scale = BigInteger.Pow(10, decimals);
+            for (int power = -60; power < 63; power++)
+            {
+                CheckAround(power < 0 ? scale >> -power : scale << power, decimals);
+            }
+
+            for (int i = 0; i < 10_000; i++)
+            {
+                CheckDecimal(random.NextInt64(1_000_000_000_000_000, long.MaxValue) / (i % 3 == 0 ? 100 : 1), decimals);
+            }
+        }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            Assert.True(taken > 100_000, $"{taken} taken");
+        }
+
+        void CheckAround(BigInteger digits, int decimals)
+        {
+            for (int change = -2; change <= 2; change++)
+            {
+                CheckDecimal(digits + change, decimals);
+            }
+        }
+
+        void CheckDecimal(BigInteger digits, int decimals)
+        {
+            if (digits.Sign < 0)
+            {
+                return;
+            }
+            string text = digits.ToString(CultureInfo.InvariantCulture).PadLeft(decimals + 1, '0');
+            text = text[..^decimals] + "." + text[^decimals..];
+            taken += Check(NumberParser.TryParseLong, text, random) ? 1 : 0;
+            taken += Check(NumberParser.TryParseLong, "-" + text, random) ? 1 : 0;
         }
     }
 
