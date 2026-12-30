@@ -337,10 +337,10 @@ Most of the lead on text comes from strings that [stay in place](architecture.md
 | Read citm_catalog | 3.521 ms | 0.557 ms | 6.3× |
 | Read canada | 10.80 ms | 2.35 ms | 4.6× |
 | Read 30,000 points | 8.19 ms | 1.80 ms | 4.6× |
-| Write twitter | 0.152 ms | 0.074 ms | 2.1× |
-| Write citm_catalog | 0.238 ms | 0.114 ms | 2.1× |
-| Write canada | 7.45 ms | 1.19 ms | 6.2× |
-| Write 30,000 points | 6.37 ms | 1.10 ms | 5.8× |
+| Write twitter | 0.146 ms | 0.060 ms | 2.4× |
+| Write citm_catalog | 0.226 ms | 0.112 ms | 2.0× |
+| Write canada | 7.74 ms | 0.89 ms | 8.7× |
+| Write 30,000 points | 6.66 ms | 1.03 ms | 6.5× |
 
 **On several cores**, the 5 million records of [D. Lemire's demo](#d-lemires-compressed-ndjson), uncompressed, warm, the median of 3 processes:
 
