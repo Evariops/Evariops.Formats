@@ -108,6 +108,7 @@ public sealed class SkippedTextTests
                 string number = string.Concat(Enumerable.Range(0, length).Select(i => Characters[n / (int)Math.Pow(Characters.Length, i) % Characters.Length]));
                 CheckDocument("{\"Skipped\":[" + number + "],\"Id\":7}");
                 CheckDocument("{\"Skipped\":[[]," + number + " ],\"Id\":7}");
+                CheckDocument("{\"Skipped\":" + number + ",\"Id\":7}");
             }
         }
         Assert.True(_valid > 500 && _invalid > 10_000, $"{_valid} valid, {_invalid} not");
@@ -124,10 +125,12 @@ public sealed class SkippedTextTests
                 foreach (string sign in (ReadOnlySpan<string>)["", "-"])
                 {
                     Check("[" + sign + digits + "]");
+                    Check(sign + digits);
                     Check("[[]," + sign + digits + "\n]");
                     for (int period = 0; period <= length; period++)
                     {
                         Check("[[]," + sign + digits[..period] + "." + digits[period..] + "]");
+                        Check(sign + digits[..period] + "." + digits[period..]);
                         Check("[[]," + sign + digits[..period] + "." + digits[period..] + "e-5]");
                     }
                 }
@@ -156,6 +159,7 @@ public sealed class SkippedTextTests
                         foreach (char c in ".-0e/: \0")
                         {
                             CheckDocument("{\"Skipped\":[" + number[..i] + c + number[(i + 1)..] + "],\"Id\":7}");
+                            CheckDocument("{\"Skipped\":" + number[..i] + c + number[(i + 1)..] + ",\"Id\":7}");
                         }
                     }
                 }
@@ -176,6 +180,7 @@ public sealed class SkippedTextTests
                 {
                     Check("[[]," + literal[..i] + c + literal[Math.Min(i + 1, literal.Length)..] + "]");
                     Check("[" + literal[..i] + c + literal[i..] + "]");
+                    Check(literal[..i] + c + literal[i..]);
                 }
                 Check("[[]," + literal[..i] + "]");
             }

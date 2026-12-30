@@ -625,6 +625,20 @@ public ref partial struct SimdJsonReader
     }
 
     /// <summary>
+    /// Whether the current value is a string, a number or a literal with nothing left to check, as most members that a type does not
+    /// have are: a string without a backslash, whose bytes stage 1 has checked, or a literal, which <see cref="MoveTo"/> has. A number
+    /// is checked here, and not converted.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly bool IsCheckedScalar() => _tokenType switch
+    {
+        SimdJsonTokenType.String => TryGetNext(out int next) && !(_mayEscape && HasBackslash(_at + 1, Text(_at, next))),
+        SimdJsonTokenType.Number => SkippedText.IsSupported && TryGetNext(out _) && SkippedText.IsScalar(_input, _at),
+        SimdJsonTokenType.True or SimdJsonTokenType.False or SimdJsonTokenType.Null => true,
+        _ => false,
+    };
+
+    /// <summary>
     /// <see cref="Skip"/> without a tape: reads the current value to its end, checked as the tape builder checks it, since the
     /// document has to be valid as a whole.
     /// </summary>

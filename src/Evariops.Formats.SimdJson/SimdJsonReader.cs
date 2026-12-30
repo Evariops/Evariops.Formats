@@ -150,7 +150,10 @@ public ref partial struct SimdJsonReader
     {
         if (_index is not null)
         {
-            SkipText();
+            if (!IsCheckedScalar())
+            {
+                SkipText();
+            }
             return;
         }
         if (_tokenType == SimdJsonTokenType.PropertyName)

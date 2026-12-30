@@ -383,7 +383,7 @@ internal static class SkippedText
 
     /// <summary>Whether a number or a literal starts at <paramref name="at"/>, and what may follow a value comes after it.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsScalar(ReadOnlySpan<byte> input, int at)
+    public static bool IsScalar(ReadOnlySpan<byte> input, int at)
     {
         if ((ulong)(uint)at + 32 > (ulong)(uint)input.Length)
         {
