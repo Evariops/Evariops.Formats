@@ -142,6 +142,29 @@ public sealed class SkippedTextTests
     }
 
     [Fact]
+    public void Long_decimals_and_every_change_of_a_character()
+    {
+        for (int length = 12; length <= 36; length++)
+        {
+            foreach (int period in (ReadOnlySpan<int>)[1, 3, 14, 15, 16, 17])
+            {
+                foreach (string sign in (ReadOnlySpan<string>)["", "-"])
+                {
+                    string number = sign + new string('7', period) + "." + new string('3', length);
+                    for (int i = 0; i < number.Length; i++)
+                    {
+                        foreach (char c in ".-0e/: \0")
+                        {
+                            CheckDocument("{\"Skipped\":[" + number[..i] + c + number[(i + 1)..] + "],\"Id\":7}");
+                        }
+                    }
+                }
+            }
+        }
+        Assert.True(_valid > 5_000 && _invalid > 5_000, $"{_valid} valid, {_invalid} not");
+    }
+
+    [Fact]
     public void Literals_and_every_change_of_a_character()
     {
         foreach (string literal in (ReadOnlySpan<string>)["true", "false", "null"])

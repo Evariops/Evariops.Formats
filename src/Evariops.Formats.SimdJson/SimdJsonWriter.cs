@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using System.Text.Unicode;
 using Evariops.Formats.SimdJson.Internal;
@@ -507,13 +508,13 @@ public ref partial struct SimdJsonWriter
             }
             int written = _escapeHtml ? Utf8StringWriter.TryCopy<HtmlEscapes>(utf8Value, _buffer.Slice(_position), out bool isAscii)
                 : Utf8StringWriter.TryCopy<MinimalEscapes>(utf8Value, _buffer.Slice(_position), out isAscii);
-            if (written != 0 && (isAscii || Utf8.IsValid(utf8Value)))
+            if (written != 0 && (isAscii || Utf8Validation.IsValid(utf8Value)))
             {
                 _position += written;
                 return;
             }
         }
-        if (!Utf8.IsValid(utf8Value))
+        if (!Utf8Validation.IsValid(utf8Value))
         {
             ThrowInvalidUtf8(nameof(utf8Value));
         }
@@ -636,7 +637,9 @@ public ref partial struct SimdJsonWriter
         WriteByte((byte)'"');
         if (Vector128.IsHardwareAccelerated)
         {
-            value = value.Slice(Vector256.IsHardwareAccelerated ? WriteBlocks<TEscapes>(value) : WriteBlocks128<TEscapes>(value));
+            value = value.Slice(Vector256.IsHardwareAccelerated ? WriteBlocks<TEscapes>(value)
+                : AdvSimd.Arm64.IsSupported && typeof(TEscapes) != typeof(HtmlEscapes) ? WriteEscapedBlocks(value)
+                : WriteBlocks128<TEscapes>(value));
         }
         while (true)
         {
@@ -707,6 +710,39 @@ public ref partial struct SimdJsonWriter
             if (plain != 16)
             {
                 read += WriteEscapeAt<TEscapes>(text, read);
+            }
+        }
+        return read;
+    }
+
+    /// <summary>Writes a string that has something to escape 16 bytes at a time, with NEON.</summary>
+    /// <returns>The bytes done: all of them.</returns>
+    private int WriteEscapedBlocks(scoped ReadOnlySpan<byte> text)
+    {
+        int read = 0;
+        while (read < text.Length)
+        {
+            Span<byte> span = Reserve(32);
+            int copied = 0, left, done;
+            do
+            {
+                left = Math.Min(text.Length - read, 16);
+                Vector128<byte> bytes = left == 16 ? Vector128.Create(text.Slice(read, 16))
+                    : Vector128.ConditionalSelect(Vector128.LessThan(Vector128<byte>.Indices, Vector128.Create((byte)left)), Utf8StringWriter.LoadLast(text, left), Vector128.Create((byte)'a'));
+                done = Utf8StringWriter.WriteEscaped(bytes, span.Slice(copied, 32), out int written);
+                if (done == 16)
+                {
+                    written -= 16 - left;   // the letters that complete the last bytes
+                    done = left;
+                }
+                copied += written;
+                read += done;
+            }
+            while (done == 16 && read < text.Length && span.Length - copied >= 32);
+            _position += copied;
+            if (done < left)
+            {
+                read += WriteEscapeAt<MinimalEscapes>(text, read);
             }
         }
         return read;

@@ -265,9 +265,9 @@ internal static partial class DoubleFormatter
         ulong whole = scaled / 100_000_000;
         Vector128<byte> digits = SixteenDigits((uint)whole, (uint)(scaled - (whole * 100_000_000)));
         // The digit before the point is written whatever it is, the others from the first to the last that is not 0.
-        uint kept = ~Vector128.Equals(digits, Vector128.Create((byte)'0')).ExtractMostSignificantBits() & 0xFFFF | 0x80;
-        int first = BitOperations.TrailingZeroCount(kept);
-        int end = 32 - BitOperations.LeadingZeroCount(kept);
+        ulong kept = ByteMask.Of(Vector128.GreaterThan(digits.AsSByte(), Vector128.Create((sbyte)'0')).AsByte()) | (1UL << (7 * ByteMask.PerByte));
+        int first = ByteMask.First(kept);
+        int end = ByteMask.Last(kept) + 1;
         // The point takes the place of the first digit, and goes after the last one before it.
         digits ^= Vector128.CreateScalar((byte)('0' ^ '.'));
         ReadOnlySpan<byte> order = [0, 1, 2, 3, 4, 5, 6, 7, 0, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0];
@@ -577,7 +577,7 @@ internal static partial class DoubleFormatter
         {
             // Each step leaves a quotient and, above it, its remainder: (x << half) - q * ((d << half) - 1), one MLS. SQDMULH
             // keeps the high half of the doubled product, so one more bit to shift, or half the constant (all below 2^15).
-            Vector64<uint> both = Vector64.Create(high, low);
+            Vector64<uint> both = FreshVector.Create(high, low);
             Vector128<ulong> tenThousands4 = AdvSimd.MultiplyWideningLower(both, Vector64.Create(0xD1B71759u)) >>> 45; // x / 10^4
             Vector128<uint> fours = tenThousands4.AsUInt32() | AdvSimd.MultiplySubtract(
                 (AdvSimd.ZeroExtendWideningLower(both) << 32).AsUInt32(), (tenThousands4 << 32).AsUInt32(), Vector128.Create(10_000u));

@@ -81,7 +81,7 @@ internal static class ValueFormatter
         {
             // Seven numbers of two digits: the tens, the units, then their places between the separators.
             uint hundreds = year / 100;
-            Vector128<ushort> numbers = Vector128.Create(hundreds | ((year - (hundreds * 100)) << 16) | ((ulong)(month | (day << 16)) << 32), hours | (minutes << 16) | ((ulong)seconds << 32)).AsUInt16();
+            Vector128<ushort> numbers = FreshVector.Create(hundreds | ((year - (hundreds * 100)) << 16) | ((ulong)(month | (day << 16)) << 32), hours | (minutes << 16) | ((ulong)seconds << 32)).AsUInt16();
             Vector128<ushort> tens = (numbers * Vector128.Create((ushort)103)) >>> 10;
             Vector128<byte> digits = (tens | ((numbers - (tens * Vector128.Create((ushort)10))) << 8)).AsByte();
             const byte None = 0x80;

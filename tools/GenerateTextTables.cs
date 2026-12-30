@@ -6,6 +6,8 @@
 //   set, in order, one per byte from the lowest.
 // - Utf16Text.Pairs: for each mask of 8 bits, one per 16-bit lane, the shuffle of 16 bytes (two words) that keeps the second
 //   byte of every lane, and the first one of the lanes whose bit is set. 0x80 makes a zero.
+// - Utf16Text.Triples: for each mask of 8 bits, two per 32-bit lane, the shuffle of 16 bytes that keeps the third byte of
+//   every lane, the second one of the lanes whose first bit is set, and the first one of those whose second bit is set.
 using System.Text;
 
 StringBuilder lanes = Start("sealed partial class Utf8Text");
@@ -48,6 +50,30 @@ for (int mask = 0; mask < 256; mask++)
             shuffle[count++] = (byte)(2 * lane);
         }
         shuffle[count++] = (byte)(2 * lane + 1);
+    }
+    bytes.AppendLine($"        0x{BitConverter.ToUInt64(shuffle, 0):x16}UL, 0x{BitConverter.ToUInt64(shuffle, 8):x16}UL,");
+}
+bytes.AppendLine("    ];");
+bytes.AppendLine();
+bytes.AppendLine("    /// <summary>For each mask of the first two bytes of 4 lanes, two bits each, the shuffle that keeps them and the third ones.</summary>");
+bytes.AppendLine("    private static ReadOnlySpan<ulong> Triples =>");
+bytes.AppendLine("    [");
+for (int mask = 0; mask < 256; mask++)
+{
+    byte[] shuffle = new byte[16];
+    Array.Fill(shuffle, (byte)0x80);
+    int count = 0;
+    for (int lane = 0; lane < 4; lane++)
+    {
+        if ((mask >> (2 * lane + 1) & 1) != 0)
+        {
+            shuffle[count++] = (byte)(4 * lane);
+        }
+        if ((mask >> (2 * lane) & 1) != 0)
+        {
+            shuffle[count++] = (byte)(4 * lane + 1);
+        }
+        shuffle[count++] = (byte)(4 * lane + 2);
     }
     bytes.AppendLine($"        0x{BitConverter.ToUInt64(shuffle, 0):x16}UL, 0x{BitConverter.ToUInt64(shuffle, 8):x16}UL,");
 }

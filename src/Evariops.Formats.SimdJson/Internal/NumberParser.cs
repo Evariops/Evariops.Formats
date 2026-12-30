@@ -298,7 +298,7 @@ internal static partial class NumberParser
     }
 
     /// <summary>
-    /// <see cref="TryParseShort"/> for 17 to 21 bytes: an integer of 17 or 18 digits, or a decimal of 19 digits at most whose period
+    /// <see cref="TryParseShort"/> for 17 to 21 bytes: an integer of 17 to 19 digits, or a decimal of 19 digits at most whose period
     /// is in the first 16 bytes, as coordinates are. ARM64 only; false elsewhere.
     /// </summary>
     /// <remarks>
@@ -335,11 +335,15 @@ internal static partial class NumberParser
         Vector128<byte> high = low - Vector128.Create((byte)4);
         if (other == 0)
         {
-            if (length - sign > 18)
+            if (length - sign > 19)
             {
                 return false; // may not fit in 64 bits
             }
             ulong magnitude = TwentyDigits(first, second, high, low);
+            if (magnitude > long.MaxValue)
+            {
+                return false; // the tape has another type for it, or it is the one negative number that has no opposite
+            }
             ulong negate = 0 - (ulong)sign;
             typeWord = TapeType.Make(TapeType.Int64, 0);
             value = (magnitude ^ negate) - negate;

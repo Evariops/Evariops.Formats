@@ -414,23 +414,28 @@ internal static class SkippedText
             && !(text[sign] == (byte)'0' && whole - sign > 1) && CharTables.IsStructuralOrWhitespace(text[length])) || IsOtherScalar(input, at);
     }
 
-    /// <summary>The same test of a number of 15 bytes at most, with NEON; false for a longer one.</summary>
+    /// <summary>The same test of a number of 31 bytes at most, with NEON; false for a longer one, and for one with an exponent.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsNumberNeon(ReadOnlySpan<byte> text, int sign)
     {
         Vector128<byte> bytes = Vector128.Create(text);
         ulong digits = ByteMask.Of(Vector128.LessThan(bytes - Vector128.Create((byte)'0'), Vector128.Create((byte)10)));
+        ulong other = ~(digits | (0xFUL & (0 - (ulong)sign)));   // the first one ends the integer part
         ulong periods = ByteMask.Of(Vector128.Equals(bytes, Vector128.Create((byte)'.')));
-        int length = ByteMask.First(~(digits | periods | (0xFUL & (0 - (ulong)sign))));
+        int whole = ByteMask.First(other);
+        ulong end = other & ~(periods & (0xFUL << (4 * whole)));   // no more than one period: another one ends the number, and may not
+        int length = ByteMask.First(end);
         if (length == 16)
         {
-            return false;
+            Vector128<byte> more = Vector128.Create(text.Slice(16));
+            ulong rest = ~ByteMask.Of(Vector128.LessThan(more - Vector128.Create((byte)'0'), Vector128.Create((byte)10)));
+            if (whole == 16 || rest == 0)
+            {
+                return false;   // an integer of 16 digits or more, or a number of 32 bytes or more
+            }
+            length += ByteMask.First(rest);
         }
-        ulong end = 1UL << (4 * length);
-        periods &= end - 1;
-        int whole = ByteMask.First(periods | end);
-        return (periods >> (4 * whole)) <= 0xF && whole > sign && whole != length - 1
-            && !(text[sign] == (byte)'0' && whole - sign > 1) && CharTables.IsStructuralOrWhitespace(text[length]);
+        return whole > sign && whole != length - 1 && !(text[sign] == (byte)'0' && whole - sign > 1) && CharTables.IsStructuralOrWhitespace(text[length]);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
