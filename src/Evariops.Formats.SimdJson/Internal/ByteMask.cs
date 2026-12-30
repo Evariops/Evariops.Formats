@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 
 namespace Evariops.Formats.SimdJson.Internal;
 
@@ -15,6 +16,9 @@ namespace Evariops.Formats.SimdJson.Internal;
 /// </remarks>
 internal static class ByteMask
 {
+    /// <summary>Whether the CPU has SSSE3 or NEON: <see cref="Vector128.ShuffleNative(Vector128{byte}, Vector128{byte})"/> is then one instruction.</summary>
+    public static bool HasShuffle => Ssse3.IsSupported || AdvSimd.Arm64.IsSupported;
+
     /// <summary>The bits of a mask for each byte.</summary>
     public static int PerByte => AdvSimd.IsSupported ? 4 : 1;
 

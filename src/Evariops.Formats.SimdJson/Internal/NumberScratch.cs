@@ -11,7 +11,7 @@ internal sealed class NumberScratch(bool avx512)
     /// <summary>The numbers of a fill at most. Enough for the setup of a fill to be nothing, and in the L1 cache.</summary>
     public const int Capacity = 128;
 
-    /// <summary>The numbers from which a fill is faster than parsing them one by one.</summary>
+    /// <summary>The numbers from which a fill is faster than parsing them one by one, when many are of more than 16 bytes.</summary>
     public const int Worthwhile = 48;
 
     private uint[] _records = []; // both allocated by the first fill

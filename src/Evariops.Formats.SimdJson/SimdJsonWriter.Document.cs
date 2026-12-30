@@ -105,7 +105,7 @@ public ref partial struct SimdJsonWriter
                 case TapeType.Int64:
                     long signed = (long)tape[i + 1];
                     i += 2;
-                    if (Ssse3.IsSupported && (ulong)signed >= ValueFormatter.LongInteger)
+                    if (ByteMask.HasShuffle && (ulong)signed >= ValueFormatter.LongInteger)
                     {
                         // Identifiers and timestamps; negative numbers too, once cast.
                         position += ValueFormatter.WriteLong(signed, buffer.Slice(position));
@@ -157,7 +157,7 @@ public ref partial struct SimdJsonWriter
         int length = (int)((uint)(word >> TapeType.StringLengthShift) & TapeType.LongString);
         int offset = (int)(word & 0x7FFFFFFF);
         // No room is asked for: a long string is written in several times. The strings of a document have more than a vector after them.
-        if (!Vector256.IsHardwareAccelerated || length == (int)TapeType.LongString || length > destination.Length - StringRoom)
+        if (!Vector128.IsHardwareAccelerated || length == (int)TapeType.LongString || length > destination.Length - StringRoom)
         {
             return 0;
         }
@@ -165,6 +165,16 @@ public ref partial struct SimdJsonWriter
         int at = 0;
         do
         {
+            if (!Vector256.IsHardwareAccelerated)
+            {
+                int plain = Utf8StringWriter.CopyPlain<TEscapes>(strings.AsSpan(offset + at, 16), destination.Slice(1 + at, 16));
+                if (plain != 16 && at + plain < length)
+                {
+                    return 0;
+                }
+                at += 16;
+                continue;
+            }
             Vector256<byte> bytes = Vector256.Create(strings.AsSpan(offset + at, 32));
             bytes.CopyTo(destination.Slice(1 + at));
             uint special = Utf8StringWriter.Escaped(bytes).ExtractMostSignificantBits();

@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Evariops.Formats.SimdJson.Internal;
@@ -34,11 +35,11 @@ internal static class SkippedText
     // What may follow them.
     private const byte Values = Quote | Scalar | OpenArray | OpenObject, Ends = Comma | CloseArray | CloseObject;
 
-    /// <summary>Whether this CPU has the instructions; not measured on ARM64.</summary>
+    /// <summary>Whether this CPU has the instructions.</summary>
     public static bool IsSupported
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => Avx2.IsSupported;
+        get => Avx2.IsSupported || AdvSimd.Arm64.IsSupported;
     }
 
     /// <summary>Finds the end of the array or object that <paramref name="index"/> starts with.</summary>
@@ -196,17 +197,16 @@ internal static class SkippedText
     {
         ulong arrays = openArrays;
         int open = openCount;
-        Vector256<byte> seam = Avx2.Permute2x128(characters, after, 0x21);
-        Vector256<byte> kinds = Kinds(characters), next = Kinds(Avx2.AlignRight(seam, characters, 1));
-        Vector256<byte> isComma = Vector256.Equals(kinds, Vector256.Create(Comma));
-        // The colon after the next token makes it a name: always in the first place of an object, never but there and after a comma.
-        Vector256<byte> beforeName = Vector256.Equals(Avx2.AlignRight(seam, characters, 2), Vector256.Create((byte)':'));
-        Vector256<byte> firstName = Vector256.Equals(kinds, Vector256.Create(OpenObject)) & Vector256.Equals(next, Vector256.Create(Quote));
-        Vector256<byte> wrong = Vector256.Equals(MayFollow(kinds) & next, Vector256<byte>.Zero) | Vector256.AndNot(beforeName ^ firstName, isComma);
-
-        uint openingArrays = Mask(kinds, 4), openingObjects = Mask(kinds, 3), closingArrays = Mask(kinds, 2), closingObjects = Mask(kinds, 1);
+        uint openingArrays, openingObjects, closingArrays, closingObjects, commas, names, wrong, scalars;
+        if (Avx2.IsSupported)
+        {
+            Classify256(characters, after, out openingArrays, out openingObjects, out closingArrays, out closingObjects, out commas, out names, out wrong, out scalars);
+        }
+        else
+        {
+            ClassifyNeon(characters.GetLower(), characters.GetUpper(), after.GetLower(), out openingArrays, out openingObjects, out closingArrays, out closingObjects, out commas, out names, out wrong, out scalars);
+        }
         uint opening = openingArrays | openingObjects, ofArrays = openingArrays | closingArrays, brackets = opening | closingArrays | closingObjects;
-        uint commas = isComma.ExtractMostSignificantBits(), names = beforeName.ExtractMostSignificantBits();
         uint inObjects = commas & names, inArrays = commas & ~names;
 
         // The commas up to each bracket belong to the container open before it.
@@ -246,11 +246,11 @@ internal static class SkippedText
         {
             bad |= ~before & ((arrays & 1) != 0 ? inObjects : inArrays);
         }
-        if ((bad | (wrong.ExtractMostSignificantBits() & inside)) != 0 || deepest > room)
+        if ((bad | (wrong & inside)) != 0 || deepest > room)
         {
             return -1;
         }
-        for (uint scalars = kinds.ExtractMostSignificantBits() & inside; scalars != 0; scalars &= scalars - 1)
+        for (scalars &= inside; scalars != 0; scalars &= scalars - 1)
         {
             if (!IsScalar(input, (int)tokens[BitOperations.TrailingZeroCount(scalars)]))
             {
@@ -262,16 +262,63 @@ internal static class SkippedText
         return last;
     }
 
+    // ------------------------------------------------------------------ masks of 32 tokens, a bit each
+
+    // By the two halves of a character: 22 is a quote, 3A a colon, 2C a comma, 5B and 5D, 7B and 7D the brackets.
+
+    private static Vector128<byte> KindsByLow
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Vector128.Create(0, 0, Quote, 0, 0, 0, 0, 0, 0, 0, Colon, OpenArray | OpenObject, Comma, CloseArray | CloseObject, 0, 0);
+    }
+
+    private static Vector128<byte> KindsByHigh
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Vector128.Create(0, 0, Quote | Comma, Colon, 0, OpenArray | CloseArray, 0, OpenObject | CloseObject, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    // By the two halves of a kind.
+
+    private static Vector128<byte> NextByLow
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Vector128.Create(0, Colon | Ends, Values, 0, Values, 0, 0, 0, Values | CloseArray, 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    private static Vector128<byte> NextByHigh
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Vector128.Create(0, Quote | CloseObject, Ends, 0, Ends, 0, 0, 0, Ends, 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    /// <summary>The brackets and the commas, the commas before a name, the tokens that may not follow the one before, and the scalars.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Classify256(Vector256<byte> characters, Vector256<byte> after,
+        out uint openingArrays, out uint openingObjects, out uint closingArrays, out uint closingObjects, out uint commas, out uint names, out uint wrong, out uint scalars)
+    {
+        Vector256<byte> seam = Avx2.Permute2x128(characters, after, 0x21);
+        Vector256<byte> kinds = Kinds(characters), next = Kinds(Avx2.AlignRight(seam, characters, 1));
+        Vector256<byte> isComma = Vector256.Equals(kinds, Vector256.Create(Comma));
+        // The colon after the next token makes it a name: always in the first place of an object, never but there and after a comma.
+        Vector256<byte> beforeName = Vector256.Equals(Avx2.AlignRight(seam, characters, 2), Vector256.Create((byte)':'));
+        Vector256<byte> firstName = Vector256.Equals(kinds, Vector256.Create(OpenObject)) & Vector256.Equals(next, Vector256.Create(Quote));
+        wrong = (Vector256.Equals(MayFollow(kinds) & next, Vector256<byte>.Zero) | Vector256.AndNot(beforeName ^ firstName, isComma)).ExtractMostSignificantBits();
+        openingArrays = Mask(kinds, 4);
+        openingObjects = Mask(kinds, 3);
+        closingArrays = Mask(kinds, 2);
+        closingObjects = Mask(kinds, 1);
+        commas = isComma.ExtractMostSignificantBits();
+        names = beforeName.ExtractMostSignificantBits();
+        scalars = kinds.ExtractMostSignificantBits();
+    }
+
     /// <summary>The kind of each token, from its first character: <see cref="Scalar"/> for all that are not of the others.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<byte> Kinds(Vector256<byte> characters)
     {
-        // By the two halves of the character: 22 is a quote, 3A a colon, 2C a comma, 5B and 5D, 7B and 7D the brackets.
-        Vector256<byte> low = Avx2.Shuffle(
-            Vector256.Create(Vector128.Create(0, 0, Quote, 0, 0, 0, 0, 0, 0, 0, Colon, OpenArray | OpenObject, Comma, CloseArray | CloseObject, 0, 0)), characters);
-        Vector256<byte> high = Avx2.Shuffle(
-            Vector256.Create(Vector128.Create(0, 0, Quote | Comma, Colon, 0, OpenArray | CloseArray, 0, OpenObject | CloseObject, 0, 0, 0, 0, 0, 0, 0, 0)),
-            (characters.AsUInt16() >>> 4).AsByte() & Vector256.Create((byte)0x0F));
+        Vector256<byte> low = Avx2.Shuffle(Vector256.Create(KindsByLow), characters);
+        Vector256<byte> high = Avx2.Shuffle(Vector256.Create(KindsByHigh), (characters.AsUInt16() >>> 4).AsByte() & Vector256.Create((byte)0x0F));
         Vector256<byte> kinds = low & high;
         return kinds | (Vector256.Equals(kinds, Vector256<byte>.Zero) & Vector256.Create(Scalar));
     }
@@ -281,13 +328,58 @@ internal static class SkippedText
     private static Vector256<byte> MayFollow(Vector256<byte> kinds)
     {
         Vector256<byte> four = Vector256.Create((byte)0x0F);
-        return Avx2.Shuffle(Vector256.Create(Vector128.Create(0, Colon | Ends, Values, 0, Values, 0, 0, 0, Values | CloseArray, 0, 0, 0, 0, 0, 0, 0)), kinds & four)
-            | Avx2.Shuffle(Vector256.Create(Vector128.Create(0, Quote | CloseObject, Ends, 0, Ends, 0, 0, 0, Ends, 0, 0, 0, 0, 0, 0, 0)), (kinds.AsUInt16() >>> 4).AsByte() & four);
+        return Avx2.Shuffle(Vector256.Create(NextByLow), kinds & four) | Avx2.Shuffle(Vector256.Create(NextByHigh), (kinds.AsUInt16() >>> 4).AsByte() & four);
     }
 
     /// <summary>The tokens of the kind whose bit <paramref name="shift"/> brings to the top of the byte.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Mask(Vector256<byte> kinds, [ConstantExpected] int shift) => (kinds.AsUInt16() << shift).AsByte().ExtractMostSignificantBits();
+
+    /// <summary><see cref="Classify256"/> in two registers of NEON.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ClassifyNeon(Vector128<byte> first, Vector128<byte> second, Vector128<byte> after,
+        out uint openingArrays, out uint openingObjects, out uint closingArrays, out uint closingObjects, out uint commas, out uint names, out uint wrong, out uint scalars)
+    {
+        Vector128<byte> kinds = KindsNeon(first), kinds2 = KindsNeon(second);
+        Vector128<byte> next = AdvSimd.ExtractVector128(kinds, kinds2, 1), next2 = AdvSimd.ExtractVector128(kinds2, KindsNeon(after), 1);
+        Vector128<byte> isComma = Vector128.Equals(kinds, Vector128.Create(Comma)), isComma2 = Vector128.Equals(kinds2, Vector128.Create(Comma));
+        Vector128<byte> colon = Vector128.Create((byte)':');
+        Vector128<byte> beforeName = Vector128.Equals(AdvSimd.ExtractVector128(first, second, 2), colon), beforeName2 = Vector128.Equals(AdvSimd.ExtractVector128(second, after, 2), colon);
+        wrong = Mask(WrongNeon(kinds, next, isComma, beforeName), WrongNeon(kinds2, next2, isComma2, beforeName2));
+        openingArrays = Mask(AdvSimd.CompareTest(kinds, Vector128.Create(OpenArray)), AdvSimd.CompareTest(kinds2, Vector128.Create(OpenArray)));
+        openingObjects = Mask(AdvSimd.CompareTest(kinds, Vector128.Create(OpenObject)), AdvSimd.CompareTest(kinds2, Vector128.Create(OpenObject)));
+        closingArrays = Mask(AdvSimd.CompareTest(kinds, Vector128.Create(CloseArray)), AdvSimd.CompareTest(kinds2, Vector128.Create(CloseArray)));
+        closingObjects = Mask(AdvSimd.CompareTest(kinds, Vector128.Create(CloseObject)), AdvSimd.CompareTest(kinds2, Vector128.Create(CloseObject)));
+        scalars = Mask(AdvSimd.CompareTest(kinds, Vector128.Create(Scalar)), AdvSimd.CompareTest(kinds2, Vector128.Create(Scalar)));
+        commas = Mask(isComma, isComma2);
+        names = Mask(beforeName, beforeName2);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> KindsNeon(Vector128<byte> characters)
+    {
+        // An index beyond the table reads zero: no character beyond ASCII has a kind.
+        Vector128<byte> kinds = AdvSimd.Arm64.VectorTableLookup(KindsByLow, characters & Vector128.Create((byte)0x8F)) & AdvSimd.Arm64.VectorTableLookup(KindsByHigh, characters >>> 4);
+        return kinds | (Vector128.Equals(kinds, Vector128<byte>.Zero) & Vector128.Create(Scalar));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> WrongNeon(Vector128<byte> kinds, Vector128<byte> next, Vector128<byte> isComma, Vector128<byte> beforeName)
+    {
+        Vector128<byte> mayFollow = AdvSimd.Arm64.VectorTableLookup(NextByLow, kinds & Vector128.Create((byte)0x0F)) | AdvSimd.Arm64.VectorTableLookup(NextByHigh, kinds >>> 4);
+        Vector128<byte> firstName = Vector128.Equals(kinds, Vector128.Create(OpenObject)) & Vector128.Equals(next, Vector128.Create(Quote));
+        return Vector128.Equals(mayFollow & next, Vector128<byte>.Zero) | Vector128.AndNot(beforeName ^ firstName, isComma);
+    }
+
+    /// <summary>A bit for each byte of two comparisons.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Mask(Vector128<byte> first, Vector128<byte> second)
+    {
+        Vector128<byte> bits = Vector128.Create(0x8040201008040201UL).AsByte();
+        Vector128<byte> sums = AdvSimd.Arm64.AddPairwise(first & bits, second & bits);
+        sums = AdvSimd.Arm64.AddPairwise(sums, sums);
+        return AdvSimd.Arm64.AddPairwise(sums, sums).AsUInt32().ToScalar();
+    }
 
     /// <summary>Whether a number or a literal starts at <paramref name="at"/>, and what may follow a value comes after it.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -305,10 +397,14 @@ internal static class SkippedText
                 ? text[4] == (byte)'e' && CharTables.IsStructuralOrWhitespace(text[5])
                 : word is 0x65757274 or 0x6C6C756E && CharTables.IsStructuralOrWhitespace(text[4]);   // true, null
         }
+        int sign = text[0] == (byte)'-' ? 1 : 0;
+        if (!Avx2.IsSupported)
+        {
+            return IsNumberNeon(text, sign) || IsOtherScalar(input, at);
+        }
         Vector256<byte> bytes = Vector256.Create(text);
         uint digits = Vector256.LessThan(bytes - Vector256.Create((byte)'0'), Vector256.Create((byte)10)).ExtractMostSignificantBits();
         uint periods = Vector256.Equals(bytes, Vector256.Create((byte)'.')).ExtractMostSignificantBits();
-        int sign = text[0] == (byte)'-' ? 1 : 0;
         int length = BitOperations.TrailingZeroCount(~(digits | periods | (uint)sign) | 0x80000000);
         // One period at most, a digit before it and one after it, and no zero in front of other digits. Without an exponent, no
         // number this short is out of range: an integer beyond 64 bits is a double.
@@ -316,6 +412,25 @@ internal static class SkippedText
         int whole = BitOperations.TrailingZeroCount(periods | (1u << length));
         return ((periods & (periods - 1)) == 0 && whole > sign && whole != length - 1
             && !(text[sign] == (byte)'0' && whole - sign > 1) && CharTables.IsStructuralOrWhitespace(text[length])) || IsOtherScalar(input, at);
+    }
+
+    /// <summary>The same test of a number of 15 bytes at most, with NEON; false for a longer one.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsNumberNeon(ReadOnlySpan<byte> text, int sign)
+    {
+        Vector128<byte> bytes = Vector128.Create(text);
+        ulong digits = ByteMask.Of(Vector128.LessThan(bytes - Vector128.Create((byte)'0'), Vector128.Create((byte)10)));
+        ulong periods = ByteMask.Of(Vector128.Equals(bytes, Vector128.Create((byte)'.')));
+        int length = ByteMask.First(~(digits | periods | (0xFUL & (0 - (ulong)sign))));
+        if (length == 16)
+        {
+            return false;
+        }
+        ulong end = 1UL << (4 * length);
+        periods &= end - 1;
+        int whole = ByteMask.First(periods | end);
+        return (periods >> (4 * whole)) <= 0xF && whole > sign && whole != length - 1
+            && !(text[sign] == (byte)'0' && whole - sign > 1) && CharTables.IsStructuralOrWhitespace(text[length]);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

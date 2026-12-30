@@ -104,7 +104,7 @@ internal static partial class NumberParser
 
         ReadOnlySpan<byte> bytes = buf.Slice(src, 16);
         Vector128<byte> digits = Vector128.Create(bytes) - Vector128.Create((byte)'0');
-        Vector128<byte> isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10));
+        Vector128<byte> isDigit = IsDigit(digits);
         int sign = bytes[0] == (byte)'-' ? 1 : 0;
         // The bytes of the number that are not digits, the minus aside; the first one ends the integer part.
         uint other = LowBits(~(isDigit.ExtractMostSignificantBits() | (uint)sign), length);
@@ -139,44 +139,121 @@ internal static partial class NumberParser
         return true;
     }
 
-    /// <summary>
-    /// <see cref="TryParseShort"/> for a <see cref="decimal"/>, with the scale of the text, whether it has a fraction or not: no
-    /// branch tells. x64 only.
-    /// </summary>
+    /// <summary><see cref="TryParseShort"/> for a <see cref="decimal"/>, with the scale of the text.</summary>
     /// <returns>false for zero too, which may have a sign and a scale.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryParseShortDecimal(ReadOnlySpan<byte> buf, int src, int end, out decimal value)
     {
+        if (!TryParseShortDigits(buf, src, end, out ulong mantissa, out int scale, out int sign))
+        {
+            value = 0;
+            return false;
+        }
+        value = new decimal((int)(uint)mantissa, (int)(uint)(mantissa >> 32), 0, sign != 0, (byte)scale);
+        return mantissa != 0;
+    }
+
+    /// <summary><see cref="TryParseShort"/> for a <see cref="double"/>: the nearest one, of integers too.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryParseShortDouble(ReadOnlySpan<byte> buf, int src, int end, out double value)
+    {
+        if (!TryParseShortDigits(buf, src, end, out ulong mantissa, out int scale, out int sign))
+        {
+            value = 0;
+            return false;
+        }
+        // The sign is that of the divisor.
+        value = mantissa / SignedPowers[(2 * scale) + sign];
+        return true;
+    }
+
+    /// <summary><see cref="TryParseShort"/> for an integer: false for a decimal, even without a fraction.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryParseShortInteger(ReadOnlySpan<byte> buf, int src, int end, out long value)
+    {
         value = 0;
         int length = end - src;
-        if (!Sse41.IsSupported || (uint)(length - 1) >= 16 || (ulong)(uint)src + 16 > (ulong)(uint)buf.Length)
+        if (!HasDigitVectors || (uint)(length - 1) >= 16 || (ulong)(uint)src + 16 > (ulong)(uint)buf.Length)
+        {
+            return false;
+        }
+        ReadOnlySpan<byte> bytes = buf.Slice(src, 16);
+        Vector128<byte> digits = Vector128.Create(bytes) - Vector128.Create((byte)'0');
+        Vector128<byte> isDigit = IsDigit(digits);
+        int sign = bytes[0] == (byte)'-' ? 1 : 0;
+        ulong other = AdvSimd.Arm64.IsSupported
+            ? ~(ByteMask.Of(isDigit) | (0xFUL & (0 - (ulong)sign))) & ByteMask.FirstBytes(length)
+            : LowBits(~(isDigit.ExtractMostSignificantBits() | (uint)sign), length);
+        if (other != 0 || length == sign || (bytes[sign] == (byte)'0' && length - sign > 1))
+        {
+            return false;
+        }
+        long magnitude = (long)EightDigitPairs(Vector128.ShuffleNative(digits & isDigit, RightAlign(length))); // the minus reads as a leading zero
+        value = (magnitude ^ -sign) + sign;
+        return true;
+    }
+
+    /// <summary>1, -1, 10, -10, 100... up to 10^15.</summary>
+    private static ReadOnlySpan<double> SignedPowers =>
+    [
+        1e0, -1e0, 1e1, -1e1, 1e2, -1e2, 1e3, -1e3, 1e4, -1e4, 1e5, -1e5, 1e6, -1e6, 1e7, -1e7,
+        1e8, -1e8, 1e9, -1e9, 1e10, -1e10, 1e11, -1e11, 1e12, -1e12, 1e13, -1e13, 1e14, -1e14, 1e15, -1e15,
+    ];
+
+    /// <summary>
+    /// The digits of a number that <see cref="TryParseShort"/> accepts, whether it has a fraction or not: no branch tells.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParseShortDigits(ReadOnlySpan<byte> buf, int src, int end, out ulong mantissa, out int scale, out int sign)
+    {
+        mantissa = 0;
+        scale = sign = 0;
+        int length = end - src;
+        if (!HasDigitVectors || (uint)(length - 1) >= 16 || (ulong)(uint)src + 16 > (ulong)(uint)buf.Length)
         {
             return false;
         }
         ReadOnlySpan<byte> bytes = buf.Slice(src, 16);
         Vector128<byte> text = Vector128.Create(bytes);
         Vector128<byte> digits = text - Vector128.Create((byte)'0');
-        Vector128<byte> isDigit = Vector128.LessThan(digits, Vector128.Create((byte)10));
-        int sign = bytes[0] == (byte)'-' ? 1 : 0;
-        // The bytes of the number that are not digits, the minus aside: one period, or none.
-        uint other = LowBits(~(isDigit.ExtractMostSignificantBits() | (uint)sign), length);
-        uint periods = LowBits(Vector128.Equals(text, Vector128.Create((byte)'.')).ExtractMostSignificantBits(), length);
-        // An integer reads as if a period followed it.
-        int whole = other == 0 ? 1 : 0;
-        int integerEnd = BitOperations.TrailingZeroCount(other | (1u << length));
-        if (other != periods || (other & (other - 1)) != 0 || (other >> (length - 1)) != 0
-            || integerEnd == sign || (bytes[sign] == (byte)'0' && integerEnd - sign > 1))
+        Vector128<byte> isDigit = IsDigit(digits);
+        sign = bytes[0] == (byte)'-' ? 1 : 0;
+        // The bytes of the number that are not digits, the minus aside: one period, or none. An integer reads as if a period
+        // followed it.
+        int integerEnd;
+        bool isOther;
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            ulong inside = ByteMask.FirstBytes(length);
+            ulong other = ~(ByteMask.Of(isDigit) | (0xFUL & (0 - (ulong)sign))) & inside;
+            integerEnd = Math.Min(ByteMask.First(other), length);
+            isOther = other != (ByteMask.Of(Vector128.Equals(text, Vector128.Create((byte)'.'))) & inside) || (other & (other - 1) & ~(0xFUL << (4 * integerEnd))) != 0;
+        }
+        else
+        {
+            uint other = LowBits(~(isDigit.ExtractMostSignificantBits() | (uint)sign), length);
+            integerEnd = BitOperations.TrailingZeroCount(other | (1u << length));
+            isOther = other != LowBits(Vector128.Equals(text, Vector128.Create((byte)'.')).ExtractMostSignificantBits(), length) || (other & (other - 1)) != 0;
+        }
+        if (isOther || integerEnd == length - 1 || integerEnd == sign || (bytes[sign] == (byte)'0' && integerEnd - sign > 1))
         {
             return false;
         }
+        int whole = integerEnd == length ? 1 : 0;
         // One shuffle lines the digits up on the right and drops the period: the lanes that would read the period or a byte
         // before it read the byte before that one (the comparison is -1 there). The minus reads as a leading zero.
         Vector128<byte> index = RightAlign(length + whole);
-        index += Vector128.LessThanOrEqual(index.AsSByte(), Vector128.Create((sbyte)integerEnd)).AsByte();
-        ulong mantissa = EightDigitPairs(Ssse3.Shuffle(digits & isDigit, index));
-        value = new decimal((int)(uint)mantissa, (int)(uint)(mantissa >> 32), 0, sign != 0, (byte)(length + whole - 1 - integerEnd));
-        return mantissa != 0;
+        index += Vector128.GreaterThan(Vector128.Create((sbyte)(integerEnd + 1)), index.AsSByte()).AsByte();
+        mantissa = EightDigitPairs(Vector128.ShuffleNative(digits & isDigit, index));
+        scale = length + whole - 1 - integerEnd;
+        return true;
     }
+
+    /// <summary>The bytes of <paramref name="digits"/>, less '0', that are digits.</summary>
+    /// <remarks>AVX-512 compares into a mask register, and back: two instructions of one cycle are faster.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> IsDigit(Vector128<byte> digits)
+        => AdvSimd.IsSupported ? Vector128.LessThan(digits, Vector128.Create((byte)10)) : Vector128.Equals(Vector128.Min(digits, Vector128.Create((byte)9)), digits);
 
     /// <summary>
     /// <see cref="TryParseShort"/> with NEON: the same steps, on masks of four bits per byte (<see cref="ByteMask"/>).

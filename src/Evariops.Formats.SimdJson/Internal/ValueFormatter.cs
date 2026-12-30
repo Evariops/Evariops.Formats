@@ -77,7 +77,7 @@ internal static class ValueFormatter
         uint minutes = seconds / 60, hours = minutes / 60;
         seconds -= minutes * 60;
         minutes -= hours * 60;
-        if (Ssse3.IsSupported)
+        if (ByteMask.HasShuffle)
         {
             // Seven numbers of two digits: the tens, the units, then their places between the separators.
             uint hundreds = year / 100;
@@ -85,7 +85,7 @@ internal static class ValueFormatter
             Vector128<ushort> tens = (numbers * Vector128.Create((ushort)103)) >>> 10;
             Vector128<byte> digits = (tens | ((numbers - (tens * Vector128.Create((ushort)10))) << 8)).AsByte();
             const byte None = 0x80;
-            (Ssse3.Shuffle(digits, Vector128.Create(0, 1, 2, 3, None, 4, 5, None, 6, 7, None, 8, 9, None, 10, 11)) | Vector128.Create("0000-00-00T00:00"u8)).CopyTo(text);
+            (Vector128.ShuffleNative(digits, Vector128.Create(0, 1, 2, 3, None, 4, 5, None, 6, 7, None, 8, 9, None, 10, 11)) | Vector128.Create("0000-00-00T00:00"u8)).CopyTo(text);
             BinaryPrimitives.WriteUInt32LittleEndian(text.Slice(16), ':' | ((digits.AsUInt32().GetElement(3) & 0xFFFF) << 8) | 0x303000);
         }
         else
@@ -140,7 +140,7 @@ internal static class ValueFormatter
     public static int WriteLong(long value, Span<byte> destination)
     {
         ulong magnitude = value < 0 ? 0 - (ulong)value : (ulong)value;
-        if (!Ssse3.IsSupported || magnitude < LongInteger)
+        if (!ByteMask.HasShuffle || magnitude < LongInteger)
         {
             Utf8Formatter.TryFormat(value, destination, out int written);
             return written;
@@ -154,7 +154,7 @@ internal static class ValueFormatter
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int WriteLong(ulong value, Span<byte> destination)
     {
-        if (!Ssse3.IsSupported)
+        if (!ByteMask.HasShuffle)
         {
             Utf8Formatter.TryFormat(value, destination, out int written);
             return written;

@@ -294,7 +294,7 @@ public ref partial struct SimdJsonWriter
         {
             position = Grow(20);
         }
-        if (Ssse3.IsSupported && (ulong)value >= ValueFormatter.LongInteger)
+        if (ByteMask.HasShuffle && (ulong)value >= ValueFormatter.LongInteger)
         {
             // Identifiers and timestamps; negative numbers too, once cast.
             _position = position + ValueFormatter.WriteLong(value, _buffer.Slice(position));
@@ -313,7 +313,7 @@ public ref partial struct SimdJsonWriter
         {
             position = Grow(20);
         }
-        if (Ssse3.IsSupported && value >= ValueFormatter.LongInteger)
+        if (ByteMask.HasShuffle && value >= ValueFormatter.LongInteger)
         {
             // Identifiers and timestamps.
             _position = position + ValueFormatter.WriteLong(value, _buffer.Slice(position));
@@ -499,7 +499,7 @@ public ref partial struct SimdJsonWriter
     /// <exception cref="ArgumentException"><paramref name="utf8Value"/> is not valid UTF-8.</exception>
     public void WriteString(scoped ReadOnlySpan<byte> utf8Value)
     {
-        if (Vector256.IsHardwareAccelerated)
+        if (Vector128.IsHardwareAccelerated)
         {
             if ((long)utf8Value.Length + 2 > _buffer.Length - _position && utf8Value.Length <= 1 << 24)
             {
@@ -634,9 +634,9 @@ public ref partial struct SimdJsonWriter
         where TEscapes : struct
     {
         WriteByte((byte)'"');
-        if (Vector256.IsHardwareAccelerated)
+        if (Vector128.IsHardwareAccelerated)
         {
-            value = value.Slice(WriteBlocks<TEscapes>(value));
+            value = value.Slice(Vector256.IsHardwareAccelerated ? WriteBlocks<TEscapes>(value) : WriteBlocks128<TEscapes>(value));
         }
         while (true)
         {
@@ -679,6 +679,32 @@ public ref partial struct SimdJsonWriter
             while (special == 0 && text.Length - read >= 32 && span.Length - copied >= 32);
             _position += copied;
             if (special != 0)
+            {
+                read += WriteEscapeAt<TEscapes>(text, read);
+            }
+        }
+        return read;
+    }
+
+    /// <summary><see cref="WriteBlocks"/> for the CPUs that have no such registers, 16 bytes at a time.</summary>
+    /// <returns>The bytes done: less than 16 are left.</returns>
+    private int WriteBlocks128<TEscapes>(scoped ReadOnlySpan<byte> text)
+        where TEscapes : struct
+    {
+        int read = 0;
+        while (text.Length - read >= 16)
+        {
+            Span<byte> span = Reserve(16);
+            int copied = 0, plain;
+            do
+            {
+                plain = Utf8StringWriter.CopyPlain<TEscapes>(text.Slice(read, 16), span.Slice(copied, 16));
+                copied += plain;
+                read += plain;
+            }
+            while (plain == 16 && text.Length - read >= 16 && span.Length - copied >= 16);
+            _position += copied;
+            if (plain != 16)
             {
                 read += WriteEscapeAt<TEscapes>(text, read);
             }
