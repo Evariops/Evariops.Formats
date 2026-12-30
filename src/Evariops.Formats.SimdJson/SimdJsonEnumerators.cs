@@ -95,6 +95,7 @@ public struct SimdJsonArrayEnumerator : IEnumerable<SimdJsonElement>, IEnumerato
     private int _current;
     private int _next;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal SimdJsonArrayEnumerator(SimdJsonDocument doc, int start, int end, int generation)
     {
         _doc = doc;
@@ -138,6 +139,7 @@ public struct SimdJsonArrayEnumerator : IEnumerable<SimdJsonElement>, IEnumerato
     }
 
     /// <summary>A copy of this enumerator, before the first item (enables <c>foreach</c>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly SimdJsonArrayEnumerator GetEnumerator()
     {
         SimdJsonArrayEnumerator enumerator = this;
@@ -178,6 +180,8 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
     private int _next;
     private ulong _keyWord;
 
+    // Inlined, as is GetEnumerator: where objects are rare, the JIT makes calls of them, and the enumerator stays in memory.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal SimdJsonObjectEnumerator(SimdJsonDocument doc, int start, int end, int generation)
     {
         _doc = doc;
@@ -226,6 +230,7 @@ public struct SimdJsonObjectEnumerator : IEnumerable<SimdJsonProperty>, IEnumera
     }
 
     /// <summary>A copy of this enumerator, before the first item (enables <c>foreach</c>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly SimdJsonObjectEnumerator GetEnumerator()
     {
         SimdJsonObjectEnumerator enumerator = this;

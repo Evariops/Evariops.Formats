@@ -342,6 +342,10 @@ Most of the lead on text comes from strings that [stay in place](architecture.md
 | Write canada | 7.83 ms | 0.91 ms | 8.6× |
 | Write 30,000 points | 6.72 ms | 1.13 ms | 6.0× |
 
+The garbage collector takes a part of the reads that make many arrays, since each result is garbage for the next. Without its background collections (`DOTNET_gcConcurrent=0`), SimdJson reads canada in 1.60 ms and the points in 1.42 ms; System.Text.Json gains too, with 8.04 ms on canada. twitter and citm_catalog hardly change.
+
+With .NET 11.0.1, System.Text.Json reads twitter in 0.753 ms and citm_catalog in 2.12 ms, so that SimdJson is 3.4 and 4.0 times as fast there. SimdJson takes 2.51 ms on canada and 1.96 ms on the points, for the same reason: without the background collections, it takes as long with both versions.
+
 **On several cores**, the 5 million records of [D. Lemire's demo](#d-lemires-compressed-ndjson), uncompressed, warm, the median of 3 processes:
 
 | Threads | MB/s | Against one thread |
