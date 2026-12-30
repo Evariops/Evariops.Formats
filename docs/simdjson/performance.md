@@ -308,52 +308,52 @@ macOS does not pin a thread to a core, so on one core the scheduler chooses whic
 
 | File | simdjson 5.0.1 | SimdJson | Difference |
 |:--|--:|--:|--:|
-| numbers | 1.99 | **2.96** | +49 % |
-| mesh | 1.60 | **2.12** | +33 % |
-| github_events | 5.32 | **6.10** | +15 % |
-| twitterescaped | 3.36 | **3.80** | +13 % |
-| update-center | 4.81 | **5.39** | +12 % |
-| marine_ik | 1.70 | **1.88** | +11 % |
-| gsoc-2018 | 6.04 | **6.52** | +8 % |
-| twitter | 4.78 | **4.95** | +4 % |
-| citm_catalog | **5.48** | 5.41 | −1 % |
-| canada | **1.79** | 1.76 | −2 % |
+| numbers | 1.98 | **3.03** | +53 % |
+| mesh | 1.63 | **2.16** | +33 % |
+| twitterescaped | 3.44 | **3.95** | +15 % |
+| marine_ik | 1.75 | **2.00** | +14 % |
+| github_events | 5.51 | **6.12** | +11 % |
+| update-center | 4.89 | **5.39** | +10 % |
+| canada | 1.80 | **1.97** | +9 % |
+| gsoc-2018 | 6.12 | **6.67** | +9 % |
+| twitter | 4.96 | **5.13** | +3 % |
+| citm_catalog | 5.54 | 5.56 | 0 % |
 
 Reading the values after parsing, both sides with the same checksum:
 
 | | Number files | Text files |
 |:--|--:|--:|
-| Parse only | −2 to +49 % | −1 to +15 % |
-| Parse, then visit every value with elements (simdjson: its DOM elements) | −11 to +31 % | −8 to +12 % |
-| Parse, then visit every value with `SimdJsonReader` | −4 to +58 % | −6 to +12 % |
+| Parse only | +9 to +53 % | 0 to +15 % |
+| Parse, then visit every value with elements (simdjson: its DOM elements) | −4 to +35 % | −8 to +12 % |
+| Parse, then visit every value with `SimdJsonReader` | +4 to +62 % | −8 to +12 % |
 
-Most of the lead on text comes from strings that [stay in place](architecture.md#strings), which the parser does on ARM64 only. `SIMDJSON_BENCH_STRINGS_IN_PLACE=0` measures `walk` without it: twitter, for instance, then parses 13 % slower.
+Most of the lead on text comes from strings that [stay in place](architecture.md#strings), which the parser does on ARM64 only. `SIMDJSON_BENCH_STRINGS_IN_PLACE=0` measures `walk` without it: twitter, for instance, then parses 15 % slower.
 
 **Typed reads and writes**, against System.Text.Json's source generator, the best of three runs:
 
 | | System.Text.Json | SimdJson | Speedup |
 |:--|--:|--:|--:|
-| Read twitter | 0.821 ms | 0.255 ms | 3.2× |
-| Read citm_catalog | 3.521 ms | 0.557 ms | 6.3× |
-| Read canada | 10.80 ms | 2.35 ms | 4.6× |
-| Read 30,000 points | 8.19 ms | 1.80 ms | 4.6× |
-| Write twitter | 0.146 ms | 0.060 ms | 2.4× |
-| Write citm_catalog | 0.226 ms | 0.112 ms | 2.0× |
-| Write canada | 7.74 ms | 0.89 ms | 8.7× |
-| Write 30,000 points | 6.66 ms | 1.03 ms | 6.5× |
+| Read twitter | 0.813 ms | 0.214 ms | 3.8× |
+| Read citm_catalog | 3.377 ms | 0.539 ms | 6.3× |
+| Read canada | 10.35 ms | 2.19 ms | 4.7× |
+| Read 30,000 points | 8.07 ms | 1.73 ms | 4.7× |
+| Write twitter | 0.147 ms | 0.060 ms | 2.4× |
+| Write citm_catalog | 0.236 ms | 0.113 ms | 2.1× |
+| Write canada | 7.83 ms | 0.91 ms | 8.6× |
+| Write 30,000 points | 6.72 ms | 1.13 ms | 6.0× |
 
 **On several cores**, the 5 million records of [D. Lemire's demo](#d-lemires-compressed-ndjson), uncompressed, warm, the median of 3 processes:
 
 | Threads | MB/s | Against one thread |
 |--:|--:|--:|
-| 1 | 1,139 | |
-| 2 | 2,237 | 2.0× |
-| 4 | 4,393 | 3.9× |
-| 8 | 7,970 | 7.0× |
-| 10 | 9,408 | 8.3× |
-| 14 | 11,020 | 9.7× |
+| 1 | 1,133 | |
+| 2 | 2,247 | 2.0× |
+| 4 | 4,418 | 3.9× |
+| 8 | 8,088 | 7.1× |
+| 10 | 9,401 | 8.3× |
+| 14 | 11,136 | 9.8× |
 
-Past 10 threads, the efficiency cores take part: the four of them add 17 %.
+Past 10 threads, the efficiency cores take part: the four of them add 18 %.
 
 ## Running the benchmarks
 
