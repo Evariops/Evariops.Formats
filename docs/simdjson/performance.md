@@ -56,6 +56,23 @@ The same comparison, reading the values after parsing, and without AVX-512:
 
 Both sides compute the same checksum over the values they visit, so they do the same work.
 
+### Strings in place on x64
+
+Strings that [stay in place](architecture.md#strings) came to x64 after the other figures of this page, which do not have them. What they change, against the version just before, on the same machine; AVX2 is the same processor with `DOTNET_EnableAVX512=0`:
+
+| Parse only | AVX-512 | AVX2 |
+|:--|--:|--:|
+| JSONBench's events, `ParseMany` | +18 % | +35 % |
+| JSONBench's events, one by one | +11 % | +9 % |
+| update-center | +17 % | +19 % |
+| github_events | +5 % | +6 % |
+| twitter | +3 % | +6 % |
+| gsoc-2018 | +2 % | +5 % |
+| twitterescaped | −2 % | +7 % |
+| D. Lemire's records, `ParseMany` | +1 % | +11 % |
+
+The files of numbers and citm_catalog, mostly whitespace, do not take this path: they stay within 2 %, the noise of the measure. With AVX-512, neither do twitterescaped and D. Lemire's records, full of escapes. JSONBench's second query over 32 files, decompression included, on 32 threads, goes 5 % faster with AVX-512 and 34 % faster with AVX2; counting the documents, 1 to 3 % slower.
+
 ### Against System.Text.Json
 
 System.Text.Json reads a document in two ways: `JsonDocument` builds a tree, as SimdJson does, and `Utf8JsonReader` walks the tokens. Both convert a value only when asked for it, so timing the parse alone would set all of SimdJson's work against part of theirs. Here every side parses, then reads every value: each string and property name as a .NET `string`, each number as a `double`. Before the benchmark runs, each side computes a checksum over the values it read, and the four must be equal. Measured with BenchmarkDotNet, .NET 10.0.16, in GB/s:
@@ -327,7 +344,7 @@ Reading the values after parsing, both sides with the same checksum:
 | Parse, then visit every value with elements (simdjson: its DOM elements) | −4 to +35 % | −8 to +12 % |
 | Parse, then visit every value with `SimdJsonReader` | +4 to +62 % | −8 to +12 % |
 
-Most of the lead on text comes from strings that [stay in place](architecture.md#strings), which the parser does on ARM64 only. `SIMDJSON_BENCH_STRINGS_IN_PLACE=0` measures `walk` without it: twitter, for instance, then parses 15 % slower.
+Most of the lead on text comes from strings that [stay in place](architecture.md#strings), which pays more here than [on x64](#strings-in-place-on-x64). `SIMDJSON_BENCH_STRINGS_IN_PLACE=0` measures `walk` without it: twitter, for instance, then parses 15 % slower.
 
 **Typed reads and writes**, against System.Text.Json's source generator, the best of three runs:
 
@@ -378,7 +395,7 @@ $B --filter "*ParseAndReadBenchmarks*"                                   # Bench
 $B --filter "*DeserializeBenchmarks*" "*SerializeBenchmarks*"
 ```
 
-The quick modes take a list of files (`$B walk twitter canada`). Measure one file per process, as above. They pin themselves to logical processor 4, or the one `SIMDJSON_BENCH_CORE` names: pick one whose SMT sibling is idle. On macOS, which has no such pinning, they say so and go on. `SIMDJSON_BENCH_STRINGS_IN_PLACE=1` makes `walk` leave the [strings in place](architecture.md#strings) on x64 too, where nobody has measured it yet; `0` turns it off on ARM64. They also raise their priority where the system allows it, which on Linux takes privileges; without them, they say so and go on.
+The quick modes take a list of files (`$B walk twitter canada`). Measure one file per process, as above. They pin themselves to logical processor 4, or the one `SIMDJSON_BENCH_CORE` names: pick one whose SMT sibling is idle. On macOS, which has no such pinning, they say so and go on. `SIMDJSON_BENCH_STRINGS_IN_PLACE=1` makes `walk` leave the [strings in place](architecture.md#strings) in every document that has text, whatever the processor, and `0` in none; without it, the parser chooses. They also raise their priority where the system allows it, which on Linux takes privileges; without them, they say so and go on.
 
 Behind Kestrel, which needs [wrk](https://github.com/wg/wrk) and `taskset`:
 
