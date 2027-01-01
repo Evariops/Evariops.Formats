@@ -298,6 +298,7 @@ Every figure, how it was measured, and how to run the benchmarks: [docs/simdjson
 |:--|:--|
 | `SimdJsonParser` | Parses: `Parse`, `TryParse`, `ParseMany`, `EnsureCapacity`, `RetainedBytes`, `MaxDepth` (1,024 by default). Reads typed values: `Deserialize<T>`, `DeserializeArray<T>` and `DeserializeList<T>`, each with its `Try` forms, `DeserializeMany<T>`, `DeserializeMaxDepth` (64 by default), `SkipSkippableMembers`. Both depths are constructor arguments. |
 | `SimdJsonElement` | A value of the document: `ValueKind`, `NumberType`, `GetInt64` and the other getters with their `TryGet` forms, `GetUtf8String`, `TryCopyString`, `ValueEquals`, indexers by position and by name, `TryGetProperty`, `EnumerateArray`, `EnumerateObject`, `AtPointer`, `CreateReader`, `WriteTo`, `ToJsonString`. |
+| `ISimdJsonItemOrder` | The order in which `WriteTo` writes the items of arrays, when it is not that of the document. |
 | `SimdJsonProperty` | A property: `Utf8Name`, `Name`, `Value`, `NameEquals`. |
 | `SimdJsonArrayEnumerator`, `SimdJsonObjectEnumerator` | Struct enumerators that also implement `IEnumerable<T>`, for LINQ. `foreach` starts from the first item whatever `MoveNext` did before, and a `default` enumerator is empty, as with `JsonElement`. |
 | `SimdJsonDocumentStream`, `SimdJsonDocumentStream<T>` | The documents of `ParseMany` and `DeserializeMany<T>`: `MoveNext`, `TryMoveNext`, `Current`, `CurrentOffset`. |

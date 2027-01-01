@@ -25,6 +25,36 @@ public ref partial struct SimdJsonWriter
     /// <param name="index">Where the value starts on the tape.</param>
     internal void WriteTape(ulong[] tape, byte[] strings, int index)
     {
+        ArrangedItems<OrderOfTheDocument> none = default;
+        WriteTape(tape, strings, index, ref none);
+    }
+
+    /// <summary>The same as <see cref="WriteTape(ulong[], byte[], int)"/>, with the items of the arrays in another order.</summary>
+    internal void WriteTape<TOrder>(ulong[] tape, byte[] strings, int index, TOrder order)
+        where TOrder : struct, ISimdJsonItemOrder
+    {
+        var items = new ArrangedItems<TOrder>(order);
+        try
+        {
+            WriteTape(tape, strings, index, ref items);
+        }
+        finally
+        {
+            items.Dispose();
+        }
+    }
+
+    /// <summary>For the JIT, which compiles the loop for it without what moves items.</summary>
+    private readonly struct OrderOfTheDocument : ISimdJsonItemOrder
+    {
+        public void Arrange(Span<int> positions)
+        {
+        }
+    }
+
+    private void WriteTape<TOrder>(ulong[] tape, byte[] strings, int index, scoped ref ArrangedItems<TOrder> items)
+        where TOrder : struct, ISimdJsonItemOrder
+    {
         int end = SimdJsonElement.NextIndex(tape, index);
         // In registers while nothing is called: written back before each call that uses them.
         Span<byte> buffer = _buffer;
@@ -34,8 +64,12 @@ public ref partial struct SimdJsonWriter
         // or name but the first of a container and a value after its name.
         int comma = 0;
         int i = index;
-        while (i < end)
+        while (true)
         {
+            if (i >= end && (typeof(TOrder) == typeof(OrderOfTheDocument) || !items.TryNext(tape, ref i, ref end)))
+            {
+                break;
+            }
             if (buffer.Length - position < TokenRoom)
             {
                 _position = position;
@@ -61,6 +95,12 @@ public ref partial struct SimdJsonWriter
                     buffer[position++] = type;
                     comma = 0;
                     i++;
+                    break;
+                case TapeType.StartArray when typeof(TOrder) != typeof(OrderOfTheDocument) && ((word >> 32) & TapeType.MaxCount) > 1:
+                    buffer[position++] = type;
+                    comma = 0;
+                    items.Open(tape, i, end);
+                    i = end; // the first item is next
                     break;
                 case TapeType.StartArray:
                     if (NumberArrayFormatter.IsSupported && TapePairs.MayStart(tape, i, end))
