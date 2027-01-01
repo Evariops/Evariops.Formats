@@ -620,6 +620,20 @@ public readonly struct SimdJsonElement
         writer.WriteTape(doc.Tape, doc.Strings, _index);
     }
 
+    /// <summary>
+    /// Writes this value as <see cref="WriteTo(ref SimdJsonWriter)"/> does, with the items of its arrays, at every depth, in another
+    /// order: reversed, from the one after the last that was shown...
+    /// </summary>
+    /// <typeparam name="TOrder">What gives the order: a struct, so that the JIT inlines it.</typeparam>
+    /// <param name="writer">The writer.</param>
+    /// <param name="order">The order.</param>
+    public void WriteTo<TOrder>(ref SimdJsonWriter writer, TOrder order)
+        where TOrder : struct, ISimdJsonItemOrder
+    {
+        SimdJsonDocument doc = CheckedDocument();
+        writer.WriteTape(doc.Tape, doc.Strings, _index, order);
+    }
+
     /// <summary>This value as minified JSON (allocates).</summary>
     public string ToJsonString() => SimdJsonSerializer.WriteToString(CheckedDocument(), _index);
 

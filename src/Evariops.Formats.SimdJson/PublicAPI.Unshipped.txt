@@ -35,3 +35,6 @@ Evariops.Formats.SimdJson.SimdJsonRepeatedAttribute
 Evariops.Formats.SimdJson.SimdJsonRepeatedAttribute.SimdJsonRepeatedAttribute() -> void
 Evariops.Formats.SimdJson.SimdJsonSkippableAttribute
 Evariops.Formats.SimdJson.SimdJsonSkippableAttribute.SimdJsonSkippableAttribute() -> void
+Evariops.Formats.SimdJson.ISimdJsonItemOrder
+Evariops.Formats.SimdJson.ISimdJsonItemOrder.Arrange(System.Span<int> positions) -> void
+Evariops.Formats.SimdJson.SimdJsonElement.WriteTo<TOrder>(ref Evariops.Formats.SimdJson.SimdJsonWriter writer, TOrder order) -> void

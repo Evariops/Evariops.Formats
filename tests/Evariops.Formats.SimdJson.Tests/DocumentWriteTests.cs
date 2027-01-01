@@ -146,19 +146,86 @@ public class DocumentWriteTests
         element.WriteTo(ref writer);
         writer.Flush();
         Assert.Equal(Walk(element, isHtml: true), Encoding.UTF8.GetString(output.WrittenSpan));
+        // In another order.
+        exact = new ExactBufferWriter();
+        writer = new SimdJsonWriter(exact);
+        writer.WriteRaw("[1,"u8);
+        element.WriteTo(ref writer, new LastFirst());
+        writer.WriteRaw("]"u8);
+        writer.Flush();
+        Assert.Equal($"[1,{Walk(element, isHtml: false, isLastFirst: true)}]", Encoding.UTF8.GetString(exact.Written));
     }
 
-    private static string Walk(SimdJsonElement element, bool isHtml)
+    private readonly struct LastFirst : ISimdJsonItemOrder
+    {
+        public void Arrange(Span<int> positions)
+        {
+            Assert.True(positions.Length > 1);
+            Assert.Equal(Enumerable.Range(0, positions.Length), positions.ToArray());
+            positions.Reverse();
+        }
+    }
+
+    /// <summary>What an order may do: as many items as there were, each one of that array, whatever it holds.</summary>
+    [Fact]
+    public void Items_twice_or_from_elsewhere()
+    {
+        SimdJsonElement root = new SimdJsonParser().Parse("""[[1,2,3],{"a":[[4,5],"6"]},[7],[]]"""u8);
+        Assert.Equal("""[[1,1,1],[1,1,1],[1,1,1],[1,1,1]]""", Write(root, new At(0)));
+        Assert.Equal("""{"a":[[4,4],[4,4]]}""", Write(root[1], new At(0)));
+        Assert.Equal("""{"a":["6","6"]}""", Write(root[1], new At(1)));
+        foreach (int nowhere in new[] { -1, 2, 4, int.MinValue, int.MaxValue })
+        {
+            Assert.Throws<InvalidOperationException>(() => Write(root[1], new At(nowhere)));
+        }
+
+        static string Write<TOrder>(SimdJsonElement element, TOrder order)
+            where TOrder : struct, ISimdJsonItemOrder
+        {
+            var output = new ArrayBufferWriter<byte>();
+            var writer = new SimdJsonWriter(output);
+            element.WriteTo(ref writer, order);
+            writer.Flush();
+            return Encoding.UTF8.GetString(output.WrittenSpan);
+        }
+    }
+
+    private readonly struct At(int position) : ISimdJsonItemOrder
+    {
+        public void Arrange(Span<int> positions) => positions.Fill(position);
+    }
+
+    /// <summary>Arrays in arrays, of every length around those at which the buffer of their items grows.</summary>
+    [Fact]
+    public void Long_arrays_in_long_arrays()
+    {
+        foreach (int length in new[] { 2, 3, 84, 85, 253, 254, 255, 256, 257, 508, 511, 512, 513, 2000 })
+        {
+            string inner = $"[{string.Join(",", Enumerable.Range(0, length))}]", reversed = $"[{string.Join(",", Enumerable.Range(0, length).Reverse())}]";
+            SimdJsonElement root = new SimdJsonParser().Parse(Encoding.UTF8.GetBytes($"[{inner},\"a\",{{\"b\":{inner}}},{inner}]"));
+            var output = new ArrayBufferWriter<byte>();
+            var writer = new SimdJsonWriter(output);
+            root.WriteTo(ref writer, new LastFirst());
+            writer.Flush();
+            Assert.Equal($"[{reversed},{{\"b\":{reversed}}},\"a\",{reversed}]", Encoding.UTF8.GetString(output.WrittenSpan));
+        }
+    }
+
+    private static string Walk(SimdJsonElement element, bool isHtml, bool isLastFirst = false)
     {
         switch (element.ValueKind)
         {
             case SimdJsonValueKind.Object:
-                return '{' + string.Join(",", element.EnumerateObject().Select(p => $"{Quote(Encoding.UTF8.GetString(p.Utf8Name), isHtml)}:{Walk(p.Value, isHtml)}")) + '}';
+                return '{' + string.Join(",", element.EnumerateObject().Select(p => $"{Quote(Encoding.UTF8.GetString(p.Utf8Name), isHtml)}:{Walk(p.Value, isHtml, isLastFirst)}")) + '}';
             case SimdJsonValueKind.Array:
                 var items = new List<string>();
                 foreach (SimdJsonElement item in element.EnumerateArray())
                 {
-                    items.Add(Walk(item, isHtml));
+                    items.Add(Walk(item, isHtml, isLastFirst));
+                }
+                if (isLastFirst)
+                {
+                    items.Reverse();
                 }
                 return '[' + string.Join(",", items) + ']';
             case SimdJsonValueKind.String:
