@@ -78,7 +78,10 @@ public struct PageHeader
         PageHeader header = default;
         header.StatisticsStart = -1;
         header.IsCompressed = true;
-        bool hasType = false, hasUncompressed = false, hasCompressed = false, hasKind = false;
+        bool hasType = false, hasUncompressed = false, hasCompressed = false;
+
+        // The structs of a kind's own fields the header carries, whatever their place from its type: a bit per field id.
+        int kinds = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
@@ -107,17 +110,17 @@ public struct PageHeader
                 case 5:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     ReadDataPageHeader(ref reader, ref header);
-                    hasKind |= header.Type == PageType.DataPage;
+                    kinds |= 1 << 5;
                     break;
                 case 7:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     ReadDictionaryPageHeader(ref reader, ref header);
-                    hasKind |= header.Type == PageType.DictionaryPage;
+                    kinds |= 1 << 7;
                     break;
                 case 8:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     ReadDataPageHeaderV2(ref reader, ref header);
-                    hasKind |= header.Type == PageType.DataPageV2;
+                    kinds |= 1 << 8;
                     break;
                 default:
                     reader.Skip(type);
@@ -136,9 +139,19 @@ public struct PageHeader
             ParquetThrow.Format("A page header declares a negative size.");
         }
 
-        if (!hasKind && header.Type is PageType.DataPage or PageType.DataPageV2 or PageType.DictionaryPage)
+        int own = header.Type switch
         {
-            ParquetThrow.Format($"A {header.Type} page lacks the header of its kind.");
+            PageType.DataPage => 1 << 5,
+            PageType.DictionaryPage => 1 << 7,
+            PageType.DataPageV2 => 1 << 8,
+            _ => 0,
+        };
+        if (own != 0 && kinds != own)
+        {
+            // Two kinds' fields land on the same ones here: a page of both is no page of either.
+            ParquetThrow.Format((kinds & own) == 0
+                ? $"A {header.Type} page lacks the header of its kind."
+                : $"A {header.Type} page carries the header of another kind beside its own.");
         }
 
         header.HeaderLength = reader.Position;

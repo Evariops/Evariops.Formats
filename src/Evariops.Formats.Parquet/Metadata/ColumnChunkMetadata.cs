@@ -247,18 +247,7 @@ public struct ColumnChunkMetadata
     public static ColumnChunkMetadata Read(ReadOnlyMemory<byte> source, int origin)
     {
         ThriftCompactReader reader = new(source.Span.Slice(origin));
-        ColumnChunkMetadata chunk = default;
-        chunk.Source = source;
-        chunk.KeyMetadata = ByteRange.None;
-        chunk.EncryptedMetadata = ByteRange.None;
-        chunk.DictionaryPageOffset = -1;
-        chunk.BloomFilterOffset = -1;
-        chunk.BloomFilterLength = -1;
-        chunk.OffsetIndexOffset = -1;
-        chunk.ColumnIndexOffset = -1;
-        chunk.SizeStatistics = ByteRange.None;
-        chunk.GeospatialStatistics = ByteRange.None;
-        chunk.PathInSchema = ByteRange.None;
+        ColumnChunkMetadata chunk = Empty(source);
         bool hasMetadata = false;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
@@ -313,19 +302,41 @@ public struct ColumnChunkMetadata
         return chunk;
     }
 
+    /// <summary>A chunk of which nothing is known: every field the standard lets a writer leave out is absent.</summary>
+    private static ColumnChunkMetadata Empty(ReadOnlyMemory<byte> source) => new()
+    {
+        Source = source,
+        KeyMetadata = ByteRange.None,
+        EncryptedMetadata = ByteRange.None,
+        DictionaryPageOffset = -1,
+        BloomFilterOffset = -1,
+        BloomFilterLength = -1,
+        OffsetIndexOffset = -1,
+        ColumnIndexOffset = -1,
+        SizeStatistics = ByteRange.None,
+        GeospatialStatistics = ByteRange.None,
+        PathInSchema = ByteRange.None,
+    };
+
     /// <summary>
-    /// Takes the chunk's <c>ColumnMetaData</c> from <paramref name="plaintext"/>, its encrypted
-    /// metadata decrypted, the ranges from then on pointing there.
+    /// This chunk with the <c>ColumnMetaData</c> that <paramref name="plaintext"/> holds, its encrypted metadata decrypted, the
+    /// ranges of it pointing there. What the footer said of it in plaintext, a copy for readers older than encryption, gives
+    /// way whole; what lies beside the metadata, its key and its indexes' places, is the footer's still.
     /// </summary>
-    internal void Decrypted(ReadOnlyMemory<byte> plaintext)
+    internal readonly ColumnChunkMetadata Decrypted(ReadOnlyMemory<byte> plaintext)
     {
         ThriftCompactReader reader = new(plaintext.Span);
-        Source = plaintext;
-        SizeStatistics = ByteRange.None;
-        GeospatialStatistics = ByteRange.None;
-        Statistics = default;
-        ReadColumnMetaData(ref reader, ref this, 0);
-        Hidden = false;
+        ColumnChunkMetadata chunk = Empty(plaintext);
+        chunk.Crypto = Crypto;
+        chunk.KeyMetadata = KeyMetadata;
+        chunk.EncryptedMetadata = EncryptedMetadata;
+        chunk.HasFilePath = HasFilePath;
+        chunk.OffsetIndexOffset = OffsetIndexOffset;
+        chunk.OffsetIndexLength = OffsetIndexLength;
+        chunk.ColumnIndexOffset = ColumnIndexOffset;
+        chunk.ColumnIndexLength = ColumnIndexLength;
+        ReadColumnMetaData(ref reader, ref chunk, 0);
+        return chunk;
     }
 
     /// <summary>Reads a <c>ColumnCryptoMetaData</c> union: the footer's key, or a column's with the metadata that names it.</summary>

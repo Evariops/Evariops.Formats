@@ -389,8 +389,7 @@ public sealed class ParquetFooter
             Volatile.Write(ref decrypted[column], plaintext);
         }
 
-        chunk.Decrypted(plaintext.Value);
-        return chunk;
+        return chunk.Decrypted(plaintext.Value);
     }
 
     /// <summary>
