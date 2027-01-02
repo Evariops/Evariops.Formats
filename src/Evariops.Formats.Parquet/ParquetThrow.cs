@@ -6,7 +6,7 @@ namespace Evariops.Formats.Parquet;
 
 /// <summary>
 /// The refusals of a file, kept out of line so that a check costs its branch and nothing of the
-/// exception it would make. Every one goes through here, but for a codec's, which has one message for
+/// exception it would make. Every one goes through here, but for Snappy's, which has one message for
 /// all its checks and throws what its own <c>Corrupt</c> makes. What a caller got wrong is an
 /// <see cref="ArgumentException"/>, thrown where it is found.
 /// </summary>

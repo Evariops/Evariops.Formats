@@ -89,7 +89,7 @@ public static class Snappy
             while (ip < ipEnd)
             {
                 // As far as the elements go without checks of their own lengths, then one with them.
-                (nint fastIn, nint fastOut) = FastElements(ip, FastLoops.Limit(input, source.Length, FastInput), op, FastLoops.Limit(output, destination.Length, FastOutput), output);
+                (nint fastIn, nint fastOut) = FastElements(ip, FastLimit(input, source.Length, FastInput), op, FastLimit(output, destination.Length, FastOutput), output);
                 ip = (byte*)fastIn;
                 op = (byte*)fastOut;
                 if (ip >= ipEnd)
@@ -295,6 +295,14 @@ public static class Snappy
 
         return ((nint)ip, (nint)op);
     }
+
+    /// <summary>
+    /// The first position of a buffer of <paramref name="length"/> bytes from <paramref name="start"/>
+    /// with fewer than <paramref name="room"/> bytes from it to the end, which the fast elements stop
+    /// at; the start itself where the buffer is shorter. Never a limit taken off a shorter buffer's
+    /// end: an empty one is a null pointer, which the subtraction would wrap past every other.
+    /// </summary>
+    private static unsafe byte* FastLimit(byte* start, int length, int room) => length >= room ? start + (length - room + 1) : start;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     [DoesNotReturn]

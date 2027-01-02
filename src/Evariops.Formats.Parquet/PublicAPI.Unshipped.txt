@@ -1,5 +1,4 @@
 #nullable enable
-const Evariops.Formats.Parquet.Codecs.Inflate.TableEntries = 11136 -> int
 const Evariops.Formats.Parquet.Encodings.Alp.HeaderBytes = 7 -> int
 const Evariops.Formats.Parquet.Encodings.Alp.WrittenVector = 1024 -> int
 const Evariops.Formats.Parquet.Encodings.Alp.WrittenVectorLog = 10 -> int
@@ -16,8 +15,14 @@ const Evariops.Formats.Parquet.Encryption.ModuleCipher.TagLength = 16 -> int
 const Evariops.Formats.Parquet.Metadata.PageHeader.ExtensionFieldId = 32767 -> short
 const Evariops.Formats.Parquet.Metadata.SchemaTree.MaxDepth = 64 -> int
 const Evariops.Formats.Parquet.Thrift.ThriftCompactReader.MaxDepth = 64 -> int
-Evariops.Formats.Parquet.Codecs.Gzip
-Evariops.Formats.Parquet.Codecs.Inflate
+Evariops.Formats.Parquet.Codecs.PageCompressor
+Evariops.Formats.Parquet.Codecs.PageCompressor.Codec.get -> Evariops.Formats.Parquet.Metadata.CompressionCodec
+Evariops.Formats.Parquet.Codecs.PageCompressor.Compress(System.ReadOnlySpan<byte> source, System.Span<byte> destination) -> int
+Evariops.Formats.Parquet.Codecs.PageCompressor.Level.get -> int
+Evariops.Formats.Parquet.Codecs.PageCompressor.PageCompressor(Evariops.Formats.Parquet.Metadata.CompressionCodec codec, int? level = null) -> void
+Evariops.Formats.Parquet.Codecs.PageDecompressor
+Evariops.Formats.Parquet.Codecs.PageDecompressor.Decompress(Evariops.Formats.Parquet.Metadata.CompressionCodec codec, System.ReadOnlySpan<byte> source, System.Span<byte> destination) -> void
+Evariops.Formats.Parquet.Codecs.PageDecompressor.PageDecompressor() -> void
 Evariops.Formats.Parquet.Codecs.Snappy
 Evariops.Formats.Parquet.Encodings.Alp
 Evariops.Formats.Parquet.Encodings.BigEndianDecimals
@@ -628,8 +633,7 @@ override Evariops.Formats.Parquet.Metadata.PageStatistics.GetHashCode() -> int
 override Evariops.Formats.Parquet.Metadata.SortingColumn.GetHashCode() -> int
 override Evariops.Formats.Parquet.Metadata.WrittenBounds.GetHashCode() -> int
 override Evariops.Formats.Parquet.Thrift.ByteRange.GetHashCode() -> int
-static Evariops.Formats.Parquet.Codecs.Gzip.Decompress(System.ReadOnlySpan<byte> source, System.Span<byte> destination, System.Span<uint> tables) -> void
-static Evariops.Formats.Parquet.Codecs.Inflate.Decode(System.ReadOnlySpan<byte> source, System.Span<byte> destination, System.Span<uint> tables, out int produced) -> int
+static Evariops.Formats.Parquet.Codecs.PageCompressor.MaxCompressedLength(Evariops.Formats.Parquet.Metadata.CompressionCodec codec, int length) -> int
 static Evariops.Formats.Parquet.Codecs.Snappy.Compress(System.ReadOnlySpan<byte> source, System.Span<byte> destination) -> int
 static Evariops.Formats.Parquet.Codecs.Snappy.Decompress(System.ReadOnlySpan<byte> source, System.Span<byte> destination) -> void
 static Evariops.Formats.Parquet.Codecs.Snappy.MaxCompressedLength(int length) -> int

@@ -1,14 +1,16 @@
 # Evariops.Formats.Parquet
 
-The bytes of [Apache Parquet](https://parquet.apache.org/) for .NET 10 and 11, read and written: footers, page headers and page indexes, every encoding of the standard, Snappy and GZIP, modular encryption.
+The bytes of [Apache Parquet](https://parquet.apache.org/) for .NET 10 and 11, read and written: footers, page headers and page indexes, every encoding and codec of the standard, modular encryption.
 
-It is the layer under a Parquet reader or writer, not one: there is no `ReadTable` here. It takes spans and gives spans back. It opens no file, starts no thread, and keeps no memory pool: the caller reads the bytes, gives every destination and every working buffer, and decides what runs beside what. That is what an engine with its own I/O, memory budget and batches needs from a format library, and what makes each piece usable, and tested, alone.
+It is the layer under a Parquet reader or writer, not one: there is no `ReadTable` here. It takes spans and gives spans back. It opens no file, starts no thread, and keeps no memory pool: the caller reads the bytes, gives every destination and every working buffer, holds the codecs whose tables are kept, and decides what runs beside what. That is what an engine with its own I/O, memory budget and batches needs from a format library, and what makes each piece usable, and tested, alone.
 
 The API may still change between releases before 1.0.
 
 ## Requirements
 
-.NET 10 or .NET 11, and no native library. Its one dependency is [System.IO.Hashing](https://www.nuget.org/packages/System.IO.Hashing), the runtime's own, for GZIP's CRC-32.
+.NET 10 or .NET 11, and no native library but the runtime's own, for Brotli. ZSTD, GZIP and LZ4_RAW come from [ManagedCompressions](https://github.com/Evariops/ManagedCompressions), three packages of managed code without a dependency of their own.
+
+In a 32-bit process, pages in those three codecs are neither read nor written: `PlatformNotSupportedException` says so. Everything else works there.
 
 ```sh
 dotnet add package Evariops.Formats.Parquet
@@ -35,6 +37,14 @@ int[] values = new int[page.ValueCount];
 DeltaBinaryPacked.Decode32(bytes.Slice(page.HeaderLength, page.CompressedPageSize), values);
 ```
 
+A compressed page goes through a `PageDecompressor` first, whatever its codec. It keeps the codec's tables from one page to the next:
+
+```csharp
+PageDecompressor pages = new();
+byte[] plain = new byte[page.UncompressedPageSize];
+pages.Decompress(chunk.Codec, bytes.Slice(page.HeaderLength, page.CompressedPageSize), plain);
+```
+
 A real reader also checks what it slices, decompresses, and reads the levels that say where the nulls and the lists are. [WholeFile.cs](https://github.com/Evariops/Evariops.Formats/blob/main/tests/Evariops.Formats.Parquet.Tests/Files/WholeFile.cs), in the tests, does all of it for every type, encoding and page version, with this package's public API alone.
 
 ## What it holds
@@ -43,14 +53,14 @@ A real reader also checks what it slices, decompresses, and reads the levels tha
 |:--|:--|
 | `Metadata` | the footer, read by indexing it rather than whole, and written; the schema as a tree, with each column's path and levels; column chunks, statistics, page headers, the offset and column indexes, Bloom filter headers |
 | `Encodings` | PLAIN's big-endian decimals, the RLE and bit-packing hybrid, the deprecated BIT_PACKED, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT, ALP; which of them the standard gives each type |
-| `Codecs` | Snappy, both ways; GZIP and DEFLATE, decompression |
+| `Codecs` | pages compressed and decompressed: Snappy, GZIP, Brotli, ZSTD, LZ4_RAW |
 | `Encryption` | the modules of AES_GCM_V1 and AES_GCM_CTR_V1, their AAD, the file's algorithm |
 | `Geospatial` | the bounding box and types of WKB values, as the statistics of GEOMETRY and GEOGRAPHY hold them |
 | `Thrift` | the compact protocol the metadata is written in |
 
 What it leaves to its caller:
 
-- **ZSTD, LZ4_RAW, Brotli, and GZIP's compression**: the runtime and packages such as [ManagedCompressions](https://www.nuget.org/profiles/Evariops) have them, and which one to use, at which level, in how much memory, is the caller's choice.
+- **How many codecs are kept, and at which level pages are compressed**: a `PageCompressor` or a `PageDecompressor` is made, kept and given to one thread at a time by its caller, so that an engine counts their memory with its own.
 - **The keys of an encrypted file**: where they come from and how long they live. `ChunkDirectory` asks for a column's metadata through `IChunkMetadataDecryptor`.
 - **ALP's search**: `Alp.WriteVector` writes a vector from values already encoded as integers.
 
@@ -58,7 +68,7 @@ What it leaves to its caller:
 
 Every length, offset, count and width a file gives is checked before it addresses anything. Two exceptions come out of a hostile file, `ParquetFormatException` and `ParquetUnsupportedException`, both of them `ParquetException`, and nothing else does.
 
-The kernels of bit-packing, delta, byte stream split, Snappy and DEFLATE address memory through references and pointers, each past a check of its lengths: this package has `unsafe` code, unlike [Evariops.Formats.SimdJson](https://www.nuget.org/packages/Evariops.Formats.SimdJson).
+The kernels of bit-packing, delta, byte stream split and Snappy address memory through references and pointers, each past a check of its lengths: this package has `unsafe` code, unlike [Evariops.Formats.SimdJson](https://www.nuget.org/packages/Evariops.Formats.SimdJson).
 
 ## How it is tested
 

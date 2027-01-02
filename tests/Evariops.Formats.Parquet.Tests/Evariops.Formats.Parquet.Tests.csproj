@@ -7,9 +7,8 @@
 
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
-    <!-- The codecs the library leaves to its caller, for the reference files compressed with them. -->
-    <PackageReference Include="ManagedCompressions.Zstd" />
-    <PackageReference Include="ManagedCompressions.Lz4" />
+    <!-- The CRC-32 of pages, which the library reads from their headers and leaves to its caller to check. -->
+    <PackageReference Include="System.IO.Hashing" />
   </ItemGroup>
 
   <ItemGroup>

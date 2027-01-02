@@ -1,11 +1,7 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
-using System.IO.Compression;
 using System.Numerics;
 using System.Text;
-using ManagedCompressions.Lz4;
-using ManagedCompressions.Zstd;
 
 namespace Evariops.Formats.Parquet.Tests;
 
@@ -51,6 +47,7 @@ internal sealed class WholeFile
 {
     private readonly byte[] _bytes;
     private readonly FileKeys? _keys;
+    private readonly PageDecompressor _codecs = new();
 
     private WholeFile(byte[] bytes, ParquetFooter footer, FileKeys? keys)
     {
@@ -275,7 +272,7 @@ internal sealed class WholeFile
 
     private static int Width(int max) => 32 - BitOperations.LeadingZeroCount((uint)max);
 
-    internal static byte[] Decompress(CompressionCodec codec, ReadOnlySpan<byte> source, int length)
+    private byte[] Decompress(CompressionCodec codec, ReadOnlySpan<byte> source, int length)
     {
         if (length is < 0 or > MostBytes)
         {
@@ -283,26 +280,8 @@ internal sealed class WholeFile
         }
 
         byte[] into = new byte[length];
-        switch (codec)
-        {
-            case CompressionCodec.Uncompressed:
-                return source.Length == length ? source.ToArray() : throw new ParquetFormatException("An uncompressed page's sizes differ.");
-            case CompressionCodec.Snappy:
-                Snappy.Decompress(source, into);
-                return into;
-            case CompressionCodec.Gzip:
-                Gzip.Decompress(source, into, new uint[Inflate.TableEntries]);
-                return into;
-            case CompressionCodec.Zstd:
-                return new ZstdDecompressor().Decompress(source, into, out _, out int zstd) == OperationStatus.Done && zstd == length
-                    ? into : throw new ParquetFormatException("A ZSTD page is corrupt.");
-            case CompressionCodec.Lz4Raw:
-                return Lz4Block.TryDecompress(source, into, out int lz4) && lz4 == length ? into : throw new ParquetFormatException("An LZ4 page is corrupt.");
-            case CompressionCodec.Brotli:
-                return BrotliDecoder.TryDecompress(source, into, out int brotli) && brotli == length ? into : throw new ParquetFormatException("A Brotli page is corrupt.");
-            default:
-                throw new ParquetUnsupportedException(StandardNames.Of(codec), ParquetComponentKind.Codec);
-        }
+        _codecs.Decompress(codec, source, into);
+        return into;
     }
 
     private static byte[][] Values(Leaf leaf, ParquetEncoding encoding, byte[] data, int count, byte[][] dictionary)

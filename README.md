@@ -39,7 +39,7 @@ Each comparison gives both sides the same input and the same job, and checks tha
 
 ## Parquet
 
-The bytes of [Apache Parquet](https://parquet.apache.org/), read and written: footers, page headers and indexes, every encoding, Snappy and GZIP, modular encryption. Spans in, spans out, with no I/O, no threads and no pooled memory: the layer an engine builds its reader and its writer on. **[Its README](src/Evariops.Formats.Parquet/README.md)** has an example and says what it leaves to its caller.
+The bytes of [Apache Parquet](https://parquet.apache.org/), read and written: footers, page headers and indexes, every encoding and codec, modular encryption. Spans in, spans out, with no I/O, no threads and no pooled memory: the layer an engine builds its reader and its writer on. **[Its README](src/Evariops.Formats.Parquet/README.md)** has an example and says what it leaves to its caller.
 
 ## Packages
 
@@ -47,7 +47,7 @@ The bytes of [Apache Parquet](https://parquet.apache.org/), read and written: fo
 |:--|:--|
 | [Evariops.Formats.SimdJson](src/Evariops.Formats.SimdJson/README.md) | JSON: SIMD parsing, a forward reader, typed reads and writes generated at build time |
 | [Evariops.Formats.SimdJson.AspNetCore](src/Evariops.Formats.SimdJson.AspNetCore/README.md) | JSON for ASP.NET Core: request bodies and responses read and written by SimdJson, in minimal APIs and MVC |
-| [Evariops.Formats.Parquet](src/Evariops.Formats.Parquet/README.md) | Parquet's bytes: metadata, encodings, Snappy and GZIP, encryption |
+| [Evariops.Formats.Parquet](src/Evariops.Formats.Parquet/README.md) | Parquet's bytes: metadata, encodings, codecs, encryption |
 
 Every package targets .NET 10 and .NET 11, and each release goes to [nuget.org](https://www.nuget.org/profiles/Evariops).
 

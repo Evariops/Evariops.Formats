@@ -7,11 +7,11 @@
     <IsPackable>true</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <!-- The bit-packing, DEFLATE and byte stream split kernels address memory through references and pointers, each past
+    <!-- The bit-packing, Snappy and byte stream split kernels address memory through references and pointers, each past
          a length check: see README.md. SimdJson's rule, verifiable code only, is SimdJson's. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Description>The bytes of Apache Parquet for .NET 10 and 11: footers, page headers and indexes, every encoding, Snappy and GZIP, modular encryption. Spans in, spans out: no I/O, no threads, no pooled memory.</Description>
-    <PackageTags>parquet;columnar;thrift;simd;delta;rle;byte-stream-split;alp;snappy;gzip;span;zero-allocation</PackageTags>
+    <Description>The bytes of Apache Parquet for .NET 10 and 11: footers, page headers and indexes, every encoding and codec, modular encryption. Spans in, spans out: no I/O, no threads, no pooled memory.</Description>
+    <PackageTags>parquet;columnar;thrift;simd;delta;rle;byte-stream-split;alp;snappy;gzip;zstd;lz4;brotli;span;zero-allocation</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,8 +22,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- GZIP's CRC-32. The runtime's own, in a package because the shared framework does not carry it. -->
-    <PackageReference Include="System.IO.Hashing" />
+    <!-- The codecs of pages that are not written here: Snappy is, and Brotli is the runtime's. Managed code alone, of this
+         organization too, without a dependency of its own. -->
+    <PackageReference Include="ManagedCompressions.Lz4" />
+    <PackageReference Include="ManagedCompressions.Zlib" />
+    <PackageReference Include="ManagedCompressions.Zstd" />
   </ItemGroup>
 
   <ItemGroup>

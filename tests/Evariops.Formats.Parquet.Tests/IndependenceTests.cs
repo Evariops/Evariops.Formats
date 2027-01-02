@@ -7,12 +7,12 @@ public sealed class IndependenceTests
 {
     private static readonly Assembly Library = typeof(ParquetFooter).Assembly;
 
-    /// <summary>The runtime, and the runtime's own package for GZIP's CRC-32: nothing else, ever, of this organization or another.</summary>
+    /// <summary>The runtime, and the codecs of pages: nothing else, of this organization or another.</summary>
     [Fact]
-    public void TheAssemblyReferencesTheRuntimeAlone()
+    public void TheAssemblyReferencesTheRuntimeAndItsCodecs()
     {
         string[] others = [.. Library.GetReferencedAssemblies().Select(a => a.Name!).Where(name => !name.StartsWith("System.", StringComparison.Ordinal))];
-        Assert.Empty(others);
+        Assert.Equal(["ManagedCompressions.Lz4", "ManagedCompressions.Zlib", "ManagedCompressions.Zstd"], others.Order(StringComparer.Ordinal));
     }
 
     [Fact]
