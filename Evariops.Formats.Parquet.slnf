@@ -1,0 +1,9 @@
+{
+  "solution": {
+    "path": "Evariops.Formats.slnx",
+    "projects": [
+      "src/Evariops.Formats.Parquet/Evariops.Formats.Parquet.csproj",
+      "tests/Evariops.Formats.Parquet.Tests/Evariops.Formats.Parquet.Tests.csproj"
+    ]
+  }
+}

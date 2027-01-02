@@ -72,6 +72,8 @@ The tests of the ASP.NET Core package talk to a real Kestrel, over HTTP, in mini
 | The package, packed and opened | a package without one of its two targets, their XML documentation, the source generator, the README, the license or the symbol package, or with the documentation of internal members |
 | The repository's hooks: betterleaks and zizmor | a secret in a commit, an unsafe workflow |
 
+They run for a change that can affect SimdJson, and for its releases; the hooks run for every change ([how CI decides](../../CONTRIBUTING.md#pull-requests)).
+
 The build of the tests fetches their data first, and missing data fails a test rather than skipping it, on CI as anywhere else. The benchmarks are built, so that they keep compiling, but never run: their figures mean something on a quiet machine only.
 
 ## The data

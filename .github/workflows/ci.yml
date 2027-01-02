@@ -1,5 +1,9 @@
 name: CI
 
+# One run for the repository, and in it one workflow for each library, side by side, called only when it has something to say:
+# for a change that can affect the library, and for its own releases. A library is what is released together, under one version
+# and one tag, <library>/v<version> (tools/plan-ci.sh has the list): no release of one builds, tests or publishes another.
+
 on:
   push:
     branches: [main]
@@ -14,15 +18,47 @@ on:
 permissions:
   contents: read
 
+# A push to main has its own group: in one for the branch, a merge would cancel the run that waits for the one before it, and
+# what that one changed would never be tested, since each run is for what its own push changed.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  DOTNET_NOLOGO: "1"
-  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-
 jobs:
+  # A library's jobs are skipped, not its workflow: a job skipped passes a check that main would require, which would wait
+  # forever for a workflow that does not run. They run when this job fails.
+  changes:
+    name: What changed
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      simdjson: ${{ steps.plan.outputs.simdjson }}
+      parquet: ${{ steps.plan.outputs.parquet }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # A pull request runs on its merge into its base, the merge's first parent.
+      - name: Find the libraries this run is for
+        id: plan
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request | push) tools/plan-ci.sh change "$BASE" HEAD ;;
+            release) tools/plan-ci.sh release "$GITHUB_REF_NAME" ;;
+            *) tools/plan-ci.sh all ;;
+          esac > plan
+          cat plan
+          cat plan >> "$GITHUB_OUTPUT"
+
+      # A project in no library's solution filter would be built by nobody.
+      - name: Check that every project is a library's
+        run: diff <(grep -oP '(?<=Project Path=")[^"]+' Evariops.Formats.slnx | sort) <(jq -r '.solution.projects[]' Evariops.Formats.*.slnf | sort)
+
   hooks:
     name: Hooks (betterleaks + zizmor)
     runs-on: ubuntu-26.04
@@ -47,176 +83,23 @@ jobs:
 
       # Version matches the zizmor-pre-commit rev in .pre-commit-config.yaml.
       - name: zizmor (pedantic)
-        run: pipx run zizmor==1.33.1 --persona=pedantic --no-online-audits .github/workflows/
+        run: pipx run zizmor==1.33.1 --persona=pedantic --no-online-audits .github/
 
-  test:
-    name: Build and test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # Linux on x64 and ARM64; ARM64 runs the AdvSimd kernels, which only CI runs on hardware.
-        os: [ubuntu-26.04, ubuntu-26.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+  simdjson:
+    name: SimdJson
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.simdjson != 'false' }}
+    uses: $/.github/workflows/simdjson.yml
+    with:
+      version: ${{ needs.changes.outputs.version }}
 
-      # The SDK global.json names builds both targets; the .NET 10 runtime runs the net10.0 tests.
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-          dotnet-version: 10.0.x
-
-      # A release tag is <library>/v<version>, simdjson/v1.2.3 for instance: each library has its own release cycle
-      # (see .github/release-drafter/). A release builds with that version and packs that library; any other run leaves
-      # the version unset and packs every library with the SDK's default, a file name and not a claim.
-      #
-      # A library's packages share its releases: simdjson/v1.2.3 packs every SimdJson package with that version, so that
-      # each depends on the others at the version it was released with.
-      - name: Resolve the release
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
-            library="${GITHUB_REF_NAME%%/v*}"
-            version="${GITHUB_REF_NAME#*/v}"
-            case "$library" in
-              simdjson) projects="src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.AspNetCore" ;;
-              parquet) projects="src/Evariops.Formats.Parquet" ;;
-              *)
-                echo "::error::$GITHUB_REF_NAME names no library: a release tag is <library>/v<version>"
-                exit 1
-                ;;
-            esac
-            if [[ "$GITHUB_REF_NAME" != "$library/v$version" || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::$GITHUB_REF_NAME is not <library>/v followed by a SemVer version"
-              exit 1
-            fi
-            echo "VERSION_PROPERTY=-p:Version=$version" >> "$GITHUB_ENV"
-          else
-            projects="src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.AspNetCore src/Evariops.Formats.Parquet"
-          fi
-          echo "PACK_PROJECTS=$projects" >> "$GITHUB_ENV"
-
-      # The data the tests read, which their build fetches (tools/SimdJsonData.proj, tools/ParquetData.proj), kept from one run to the next. The
-      # build checks every file against its SHA-256 and fetches again any that differs, so a cache entry cannot change
-      # what the tests read; a release run uses no cache all the same, and fetches everything. (zizmor does not read the
-      # condition, hence the ignore.)
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning]
-        if: github.event_name != 'release'
-        with:
-          path: artifacts/data
-          key: test-data-${{ hashFiles('tools/SimdJsonData.*', 'tools/ParquetData.*') }}
-
-      # The whole solution, so that the benchmarks and the sample keep compiling. The benchmarks never run here: their
-      # figures mean something on a quiet machine only.
-      - name: Build
-        run: dotnet build Evariops.Formats.slnx -c Release ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
-
-      # The kernels that a run tests are those of its runner: KernelTests writes them in the summary of the run.
-      - name: Test
-        run: |
-          dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
-          if [[ "$RUNNER_ARCH" == X64 ]] && ! grep -q Avx512 "$GITHUB_STEP_SUMMARY"; then
-            echo "::warning title=AVX-512 not tested::this runner has no AVX-512: run the job again for another one, or the tests on a machine that has it"
-          fi
-          dotnet test tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release --no-build
-          dotnet test samples/Evariops.Formats.SimdJson.Recipes -c Release --no-build
-          dotnet test tests/Evariops.Formats.SimdJson.AspNetCore.Tests -c Release --no-build
-          dotnet test tests/Evariops.Formats.Parquet.Tests -c Release --no-build
-
-      # The same tests on lesser processors. Strings and numbers take the best path of the processor, whatever kernel a test
-      # asks for: only these runs test their other paths. Each names the kernel it is for, and KernelTests fails if the
-      # switch no longer leaves that one.
-      - name: Test without AVX-512, without AVX2, without SIMD
-        if: runner.arch == 'X64'
-        run: |
-          DOTNET_EnableAVX512=0 SIMDJSON_EXPECTED_KERNEL=Avx2 dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
-          DOTNET_EnableAVX2=0 SIMDJSON_EXPECTED_KERNEL=Vector128 dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
-          DOTNET_EnableHWIntrinsic=0 SIMDJSON_EXPECTED_KERNEL=Scalar dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
-          DOTNET_EnableAVX512=0 dotnet test tests/Evariops.Formats.Parquet.Tests -c Release --no-build
-          DOTNET_EnableAVX2=0 dotnet test tests/Evariops.Formats.Parquet.Tests -c Release --no-build
-          DOTNET_EnableHWIntrinsic=0 dotnet test tests/Evariops.Formats.Parquet.Tests -c Release --no-build
-
-      # The generated code under Native AOT: the sample publishes without a trimming or AOT warning (warnings are
-      # errors), then checks what it reads and writes.
-      - name: Native AOT sample
-        env:
-          RUNTIME: ${{ runner.arch == 'ARM64' && 'linux-arm64' || 'linux-x64' }}
-        run: |
-          # What Native AOT links with; the images of GitHub's runners are not all the same.
-          command -v clang > /dev/null || { sudo apt-get update && sudo apt-get install -y clang zlib1g-dev; }
-          dotnet publish samples/Evariops.Formats.SimdJson.AotSample -c Release -r "$RUNTIME" -o "$RUNNER_TEMP/aot"
-          "$RUNNER_TEMP/aot/Evariops.Formats.SimdJson.AotSample"
-
-      - name: Pack
-        if: matrix.os == 'ubuntu-26.04'
-        run: |
-          for project in $PACK_PROJECTS; do
-            dotnet pack "$project" -c Release --no-build -o artifacts/package ${VERSION_PROPERTY:+"$VERSION_PROPERTY"}
-          done
-
-      # What a consumer gets: both targets with their documentation, the readme, the license and the symbols; the
-      # source generator in SimdJson's package, the dependency on SimdJson in the others. A file that stops being found
-      # fails here, and nowhere else would.
-      - name: Check the packages
-        if: matrix.os == 'ubuntu-26.04'
-        run: |
-          set -euo pipefail
-          # check <project> <assembly> <extra entries...>: the one package of that project, with its files.
-          check() {
-            local project=$1 assembly=$2
-            shift 2
-            if [[ " $PACK_PROJECTS " != *" $project "* ]]; then
-              return
-            fi
-            local packages=(artifacts/package/"$assembly".[0-9]*.nupkg)
-            if [ "${#packages[@]}" -ne 1 ] || [ ! -f "${packages[0]}" ]; then
-              echo "::error::expected one package of $assembly, found: ${packages[*]}"
-              exit 1
-            fi
-            local package=${packages[0]} name=${assembly//./\\.}
-            local contents
-            contents=$(unzip -Z1 "$package")
-            for entry in README.md LICENSE \
-              "lib/net10\\.0/$name\\.dll" "lib/net10\\.0/$name\\.xml" \
-              "lib/net11\\.0/$name\\.dll" "lib/net11\\.0/$name\\.xml" "$@"; do
-              if ! grep -qxE "$entry" <<< "$contents"; then
-                echo "::error::$package has no $entry"
-                exit 1
-              fi
-            done
-            # The comments of internal members stay out of the package (tools/TrimDocumentation.cs).
-            for framework in net10.0 net11.0; do
-              if unzip -p "$package" "lib/$framework/$assembly.xml" | grep -q '<member name="[A-Z]:[^"]*\.Internal\.'; then
-                echo "::error::the documentation of $package for $framework holds internal members"
-                exit 1
-              fi
-            done
-            if [ ! -f "${package%.nupkg}.snupkg" ]; then
-              echo "::error::$package has no symbol package"
-              exit 1
-            fi
-            echo "$package: complete"
-          }
-          check src/Evariops.Formats.SimdJson Evariops.Formats.SimdJson \
-            'analyzers/dotnet/cs/Evariops\.Formats\.SimdJson\.SourceGeneration\.dll'
-          check src/Evariops.Formats.SimdJson.AspNetCore Evariops.Formats.SimdJson.AspNetCore
-          check src/Evariops.Formats.Parquet Evariops.Formats.Parquet
-          for package in artifacts/package/Evariops.Formats.SimdJson.AspNetCore.[0-9]*.nupkg; do
-            # The whole dependency, analyzers included: the application gets SimdJson's source generator through it.
-            if [ -f "$package" ] && ! unzip -p "$package" '*.nuspec' | grep 'dependency id="Evariops\.Formats\.SimdJson"' | grep -qv 'exclude='; then
-              echo "::error::$package does not depend on the whole of Evariops.Formats.SimdJson, its source generator included"
-              exit 1
-            fi
-          done
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.os == 'ubuntu-26.04'
-        with:
-          name: package
-          path: artifacts/package/
-          if-no-files-found: error
+  parquet:
+    name: Parquet
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.parquet != 'false' }}
+    uses: $/.github/workflows/parquet.yml
+    with:
+      version: ${{ needs.changes.outputs.version }}
 
   # A published release's package goes to nuget.org, under the Evariops account, once every job of the run has
   # passed. Trusted Publishing trades the job's GitHub OIDC token for an API key that lives an hour, so no key is
@@ -224,18 +107,20 @@ jobs:
   # renaming either stops the push.
   publish:
     name: Publish to nuget.org
-    needs: [hooks, zizmor, test]
-    if: github.event_name == 'release'
+    needs: [changes, hooks, zizmor, simdjson, parquet]
+    # The jobs of the libraries that are not released are skipped, which is no failure.
+    if: ${{ !cancelled() && !failure() && github.event_name == 'release' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment: release
     permissions:
       id-token: write # the OIDC token Trusted Publishing trades for a nuget.org key that lives an hour
     steps:
-      # The package of the released library only: the test job packs nothing else on a release.
+      # The packages of the released library alone: no other was built.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: package
+          pattern: package-*
+          merge-multiple: true
           path: package
 
       # The user is the nuget.org account that created the trusted publishing policy, not the Evariops organization

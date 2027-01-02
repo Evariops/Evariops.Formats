@@ -1,0 +1,19 @@
+{
+  "solution": {
+    "path": "Evariops.Formats.slnx",
+    "projects": [
+      "samples/Evariops.Formats.SimdJson.AotSample/Evariops.Formats.SimdJson.AotSample.csproj",
+      "samples/Evariops.Formats.SimdJson.Recipes/Evariops.Formats.SimdJson.Recipes.csproj",
+      "src/Evariops.Formats.SimdJson.AspNetCore/Evariops.Formats.SimdJson.AspNetCore.csproj",
+      "src/Evariops.Formats.SimdJson.SourceGeneration/Evariops.Formats.SimdJson.SourceGeneration.csproj",
+      "src/Evariops.Formats.SimdJson/Evariops.Formats.SimdJson.csproj",
+      "tests/Evariops.Formats.SimdJson.AspNetCore.Tests/Evariops.Formats.SimdJson.AspNetCore.Tests.csproj",
+      "tests/Evariops.Formats.SimdJson.SourceGeneration.Tests/Evariops.Formats.SimdJson.SourceGeneration.Tests.csproj",
+      "tests/Evariops.Formats.SimdJson.Tests/Evariops.Formats.SimdJson.Tests.csproj",
+      "bench/Evariops.Formats.SimdJson.Benchmarks/Evariops.Formats.SimdJson.Benchmarks.csproj",
+      "bench/Evariops.Formats.SimdJson.CompressedNdjson/Evariops.Formats.SimdJson.CompressedNdjson.csproj",
+      "bench/Evariops.Formats.SimdJson.JsonBench/Evariops.Formats.SimdJson.JsonBench.csproj",
+      "bench/Evariops.Formats.SimdJson.Kestrel/Evariops.Formats.SimdJson.Kestrel.csproj"
+    ]
+  }
+}
