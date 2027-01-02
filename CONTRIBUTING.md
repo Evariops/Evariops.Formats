@@ -10,9 +10,10 @@ dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release
 dotnet test --project samples/Evariops.Formats.SimdJson.Recipes -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.AspNetCore.Tests -c Release
+dotnet test --project tests/Evariops.Formats.Parquet.Tests -c Release
 ```
 
-The tests read public data that is not in the repository: JSONTestSuite and simdjson's reference files. Their build downloads it the first time, each set at a fixed commit, into `artifacts/data`, which git ignores; after that, it only checks the files against their SHA-256. [docs/simdjson/testing.md](docs/simdjson/testing.md#the-data) says more, and what the benchmarks read.
+The tests read public data that is not in the repository: JSONTestSuite and simdjson's reference files, and apache/parquet-testing's. Their build downloads it the first time, each set at a fixed commit, into `artifacts/data`, which git ignores; after that, it only checks the files against their SHA-256. [docs/simdjson/testing.md](docs/simdjson/testing.md#the-data) says more, and what the benchmarks read.
 
 [docs/simdjson/testing.md](docs/simdjson/testing.md) says what the tests check, and [docs/simdjson/performance.md](docs/simdjson/performance.md#running-the-benchmarks) how to measure a change.
 
@@ -43,7 +44,9 @@ Each merged pull request updates the draft release of every library whose files 
 | `src/Evariops.Formats.SimdJson` | the library, with its README |
 | `src/Evariops.Formats.SimdJson.SourceGeneration` | the source generator of typed reads and writes, shipped in the library's package |
 | `src/Evariops.Formats.SimdJson.AspNetCore` | ASP.NET Core with SimdJson, a package of its own, with its README |
-| `tests/` | the library's tests (against System.Text.Json, on every kernel), the generator's and ASP.NET Core's |
+| `src/Evariops.Formats.Parquet` | the bytes of Parquet, with its README; it depends on no other library of the organization, which its tests check |
+| `src/Evariops.Formats.Shared` | not a project: the small kernels the format libraries have in common (varints, ranges of bits, powers of ten), compiled into each as internal types |
+| `tests/` | SimdJson's tests (against System.Text.Json, on every kernel), the generator's and ASP.NET Core's; Parquet's, on the reference files of apache/parquet-testing |
 | `samples/Evariops.Formats.SimdJson.AotSample` | typed reads and writes under Native AOT |
 | `samples/Evariops.Formats.SimdJson.Recipes` | the code of [docs/simdjson/recipes.md](docs/simdjson/recipes.md), with the tests that run it |
 | `bench/Evariops.Formats.SimdJson.Benchmarks` | Stopwatch modes and BenchmarkDotNet: parsing, typed reads and writes |

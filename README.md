@@ -6,7 +6,9 @@
 
 Data formats for .NET, as fast as the best native code, in nothing but C#.
 
-The libraries in this repository have no native library, no P/Invoke and no `unsafe` code. The runtime can verify every line of them, so a bug can throw or return a wrong value, but never read or write memory it does not own: that matters for code that reads what the outside world sends it. They trim, compile with Native AOT, and run wherever .NET runs.
+The libraries in this repository have no native library and no P/Invoke. They trim, compile with Native AOT, and run wherever .NET runs.
+
+SimdJson goes further: it has no `unsafe` code either. The runtime can verify every line of it, so a bug can throw or return a wrong value, but never read or write memory it does not own: that matters for code that reads what the outside world sends it.
 
 ## SimdJson
 
@@ -35,12 +37,17 @@ Each comparison gives both sides the same input and the same job, and checks tha
 
 **[Start with SimdJson's README](src/Evariops.Formats.SimdJson/README.md)**, then [its recipes](docs/simdjson/recipes.md) for request bodies, streams and the like. For the curious: [how it works](docs/simdjson/architecture.md), [its performance](docs/simdjson/performance.md), [how it is tested](docs/simdjson/testing.md).
 
+## Parquet
+
+The bytes of [Apache Parquet](https://parquet.apache.org/), read and written: footers, page headers and indexes, every encoding, Snappy and GZIP, modular encryption. Spans in, spans out, with no I/O, no threads and no pooled memory: the layer an engine builds its reader and its writer on. **[Its README](src/Evariops.Formats.Parquet/README.md)** has an example and says what it leaves to its caller.
+
 ## Packages
 
 | Package | Format |
 |:--|:--|
 | [Evariops.Formats.SimdJson](src/Evariops.Formats.SimdJson/README.md) | JSON: SIMD parsing, a forward reader, typed reads and writes generated at build time |
 | [Evariops.Formats.SimdJson.AspNetCore](src/Evariops.Formats.SimdJson.AspNetCore/README.md) | JSON for ASP.NET Core: request bodies and responses read and written by SimdJson, in minimal APIs and MVC |
+| [Evariops.Formats.Parquet](src/Evariops.Formats.Parquet/README.md) | Parquet's bytes: metadata, encodings, Snappy and GZIP, encryption |
 
 Every package targets .NET 10 and .NET 11, and each release goes to [nuget.org](https://www.nuget.org/profiles/Evariops).
 
@@ -51,6 +58,7 @@ You need the .NET 11 SDK and the .NET 10 runtime. Nothing else: the tests read p
 ```sh
 dotnet build Evariops.Formats.slnx -c Release
 dotnet test --project tests/Evariops.Formats.SimdJson.Tests -c Release
+dotnet test --project tests/Evariops.Formats.Parquet.Tests -c Release
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rest: the layout of the repository, pull requests and releases. [SECURITY.md](SECURITY.md) says how to report a vulnerability.

@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <!-- The codecs the library leaves to its caller, for the reference files compressed with them. -->
+    <PackageReference Include="ManagedCompressions.Zstd" />
+    <PackageReference Include="ManagedCompressions.Lz4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Evariops.Formats.Parquet\Evariops.Formats.Parquet.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="ParquetDataDir" Value="$(ParquetDataDir)" />
+    <Using Include="Xunit" />
+    <Using Include="Evariops.Formats.Parquet" />
+    <Using Include="Evariops.Formats.Parquet.Codecs" />
+    <Using Include="Evariops.Formats.Parquet.Encodings" />
+    <Using Include="Evariops.Formats.Parquet.Encryption" />
+    <Using Include="Evariops.Formats.Parquet.Geospatial" />
+    <Using Include="Evariops.Formats.Parquet.Metadata" />
+    <Using Include="Evariops.Formats.Parquet.Thrift" />
+    <Using Include="Evariops.Formats.Shared" />
+  </ItemGroup>
+
+  <!-- The reference files, fetched and checked before every build: see tools/ParquetData.proj. One fetch per build, whatever
+       the target frameworks that ask for it. -->
+  <Target Name="FetchParquetData" BeforeTargets="Build">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\..\tools\ParquetData.proj" Targets="Fetch" Properties="DataDir=$(ParquetDataDir)" RemoveProperties="TargetFramework;RuntimeIdentifier" />
+  </Target>
+
+</Project>

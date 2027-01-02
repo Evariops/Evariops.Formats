@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <AssemblyName>Evariops.Formats.Parquet</AssemblyName>
+    <RootNamespace>Evariops.Formats.Parquet</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The bit-packing, DEFLATE and byte stream split kernels address memory through references and pointers, each past
+         a length check: see README.md. SimdJson's rule, verifiable code only, is SimdJson's. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>The bytes of Apache Parquet for .NET 10 and 11: footers, page headers and indexes, every encoding, Snappy and GZIP, modular encryption. Spans in, spans out: no I/O, no threads, no pooled memory.</Description>
+    <PackageTags>parquet;columnar;thrift;simd;delta;rle;byte-stream-split;alp;snappy;gzip;span;zero-allocation</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Its own readme on the package page: the repository's covers every package. -->
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <!-- The kernels the format libraries have in common, compiled into each as internal types: no package of their own. -->
+    <Compile Include="..\Evariops.Formats.Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- GZIP's CRC-32. The runtime's own, in a package because the shared framework does not carry it. -->
+    <PackageReference Include="System.IO.Hashing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Evariops.Formats.Parquet.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="BannedSymbols.txt" />
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <!-- The public API is listed in PublicAPI.Shipped.txt / PublicAPI.Unshipped.txt (picked up by the package):
+         any change to it fails the build until the files are updated. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+
+</Project>

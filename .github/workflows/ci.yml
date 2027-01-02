@@ -82,6 +82,7 @@ jobs:
             version="${GITHUB_REF_NAME#*/v}"
             case "$library" in
               simdjson) projects="src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.AspNetCore" ;;
+              parquet) projects="src/Evariops.Formats.Parquet" ;;
               *)
                 echo "::error::$GITHUB_REF_NAME names no library: a release tag is <library>/v<version>"
                 exit 1
@@ -93,11 +94,11 @@ jobs:
             fi
             echo "VERSION_PROPERTY=-p:Version=$version" >> "$GITHUB_ENV"
           else
-            projects="src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.AspNetCore"
+            projects="src/Evariops.Formats.SimdJson src/Evariops.Formats.SimdJson.AspNetCore src/Evariops.Formats.Parquet"
           fi
           echo "PACK_PROJECTS=$projects" >> "$GITHUB_ENV"
 
-      # The data the tests read, which their build fetches (tools/SimdJsonData.proj), kept from one run to the next. The
+      # The data the tests read, which their build fetches (tools/SimdJsonData.proj, tools/ParquetData.proj), kept from one run to the next. The
       # build checks every file against its SHA-256 and fetches again any that differs, so a cache entry cannot change
       # what the tests read; a release run uses no cache all the same, and fetches everything. (zizmor does not read the
       # condition, hence the ignore.)
@@ -105,7 +106,7 @@ jobs:
         if: github.event_name != 'release'
         with:
           path: artifacts/data
-          key: simdjson-data-${{ hashFiles('tools/SimdJsonData.*') }}
+          key: test-data-${{ hashFiles('tools/SimdJsonData.*', 'tools/ParquetData.*') }}
 
       # The whole solution, so that the benchmarks and the sample keep compiling. The benchmarks never run here: their
       # figures mean something on a quiet machine only.
@@ -122,6 +123,7 @@ jobs:
           dotnet test tests/Evariops.Formats.SimdJson.SourceGeneration.Tests -c Release --no-build
           dotnet test samples/Evariops.Formats.SimdJson.Recipes -c Release --no-build
           dotnet test tests/Evariops.Formats.SimdJson.AspNetCore.Tests -c Release --no-build
+          dotnet test tests/Evariops.Formats.Parquet.Tests -c Release --no-build
 
       # The same tests on lesser processors. Strings and numbers take the best path of the processor, whatever kernel a test
       # asks for: only these runs test their other paths. Each names the kernel it is for, and KernelTests fails if the
@@ -132,6 +134,9 @@ jobs:
           DOTNET_EnableAVX512=0 SIMDJSON_EXPECTED_KERNEL=Avx2 dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
           DOTNET_EnableAVX2=0 SIMDJSON_EXPECTED_KERNEL=Vector128 dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
           DOTNET_EnableHWIntrinsic=0 SIMDJSON_EXPECTED_KERNEL=Scalar dotnet test tests/Evariops.Formats.SimdJson.Tests -c Release --no-build
+          DOTNET_EnableAVX512=0 dotnet test tests/Evariops.Formats.Parquet.Tests -c Release --no-build
+          DOTNET_EnableAVX2=0 dotnet test tests/Evariops.Formats.Parquet.Tests -c Release --no-build
+          DOTNET_EnableHWIntrinsic=0 dotnet test tests/Evariops.Formats.Parquet.Tests -c Release --no-build
 
       # The generated code under Native AOT: the sample publishes without a trimming or AOT warning (warnings are
       # errors), then checks what it reads and writes.
@@ -197,6 +202,7 @@ jobs:
           check src/Evariops.Formats.SimdJson Evariops.Formats.SimdJson \
             'analyzers/dotnet/cs/Evariops\.Formats\.SimdJson\.SourceGeneration\.dll'
           check src/Evariops.Formats.SimdJson.AspNetCore Evariops.Formats.SimdJson.AspNetCore
+          check src/Evariops.Formats.Parquet Evariops.Formats.Parquet
           for package in artifacts/package/Evariops.Formats.SimdJson.AspNetCore.[0-9]*.nupkg; do
             # The whole dependency, analyzers included: the application gets SimdJson's source generator through it.
             if [ -f "$package" ] && ! unzip -p "$package" '*.nuspec' | grep 'dependency id="Evariops\.Formats\.SimdJson"' | grep -qv 'exclude='; then

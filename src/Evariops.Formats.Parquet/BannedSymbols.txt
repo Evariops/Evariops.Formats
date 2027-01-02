@@ -1,0 +1,6 @@
+T:System.Runtime.InteropServices.NativeMemory;No unmanaged memory
+T:System.Runtime.InteropServices.Marshal;No unmanaged memory or interop
+T:System.ThreadStaticAttribute;No state per thread: an async caller resumes on another one
+T:System.Buffers.ArrayPool`1;The caller gives the working memory, and counts it
+T:System.Buffers.MemoryPool`1;The caller gives the working memory, and counts it
+T:System.Threading.Tasks.Task;No work of its own: the caller decides what runs beside what

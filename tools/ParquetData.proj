@@ -1,0 +1,26 @@
+<Project>
+
+  <!--
+    The files Parquet's tests read: the reference files of apache/parquet-testing, from a fixed commit, listed with their
+    SHA-256 in ParquetData.sha256. It works as SimdJsonData.proj does, whose comment says more.
+
+    DataDir is the data directory: ParquetDataDir (Directory.Build.props), artifacts/data/parquet by default. A directory of its
+    own, so that a build of SimdJson's tests beside one of Parquet's does not wait for it.
+  -->
+
+  <PropertyGroup>
+    <Manifest>$(MSBuildThisFileDirectory)ParquetData.sha256</Manifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <DataSource Include="parquet-testing/" Url="https://raw.githubusercontent.com/apache/parquet-testing/56653c437c8092f704a092d0d1d4e600124cd49f/" />
+  </ItemGroup>
+
+  <Target Name="Fetch">
+    <Error Condition="'$(DataDir)' == ''" Text="ParquetData.proj: DataDir is not set." />
+    <FetchVerifiedFiles Directory="$(DataDir)" Manifest="$(Manifest)" Sources="@(DataSource)" />
+  </Target>
+
+  <Import Project="$(MSBuildThisFileDirectory)FetchVerifiedFiles.targets" />
+
+</Project>
