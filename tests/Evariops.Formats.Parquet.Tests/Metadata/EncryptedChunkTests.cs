@@ -5,9 +5,9 @@ namespace Evariops.Formats.Parquet.Tests;
 /// <summary>A chunk whose metadata is encrypted, beside the copy a plaintext footer keeps of it for older readers.</summary>
 public sealed class EncryptedChunkTests
 {
-    private sealed class Given(byte[] plaintext) : IChunkMetadataDecryptor
+    private sealed class Given(byte[]? plaintext) : IChunkMetadataDecryptor
     {
-        public ReadOnlyMemory<byte>? Decrypt(ParquetFooter footer, int rowGroup, int column, in ColumnChunkMetadata chunk) => plaintext;
+        public byte[]? Decrypt(ParquetFooter footer, int rowGroup, int column, in ColumnChunkMetadata chunk) => plaintext;
     }
 
     /// <summary>
@@ -26,6 +26,9 @@ public sealed class EncryptedChunkTests
         Assert.False(chunk.HasDictionaryPage || chunk.Statistics.IsPresent || chunk.Hidden);
         Assert.Equal((ChunkCrypto.FooterKey, 300L, 30, 400L, 40), (chunk.Crypto, chunk.OffsetIndexOffset, chunk.OffsetIndexLength, chunk.ColumnIndexOffset, chunk.ColumnIndexLength));
         Assert.Equal([1, 2, 3], chunk.EncryptedMetadata.Of(footer.Bytes).ToArray());
+
+        // A decryptor without its key leaves what the copy says.
+        Assert.Equal((50, 50, 1u << (int)ParquetEncoding.Plain, 70), Said(new ChunkDirectory(footer, new Given(null)).Chunk(0, 0)));
 
         static (long Dictionary, long Start, uint Encodings, long Bloom) Said(ColumnChunkMetadata chunk) =>
             (chunk.DictionaryPageOffset, chunk.Start, chunk.Encodings, chunk.BloomFilterOffset);

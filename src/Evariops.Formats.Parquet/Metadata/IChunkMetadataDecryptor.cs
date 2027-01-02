@@ -1,5 +1,3 @@
-using System;
-
 namespace Evariops.Formats.Parquet.Metadata;
 
 /// <summary>
@@ -17,5 +15,5 @@ public interface IChunkMetadataDecryptor
     /// <param name="rowGroup">The chunk's row group.</param>
     /// <param name="column">The chunk's column.</param>
     /// <param name="chunk">What the footer says of the chunk in plaintext.</param>
-    ReadOnlyMemory<byte>? Decrypt(ParquetFooter footer, int rowGroup, int column, in ColumnChunkMetadata chunk);
+    byte[]? Decrypt(ParquetFooter footer, int rowGroup, int column, in ColumnChunkMetadata chunk);
 }

@@ -22,10 +22,9 @@ public sealed class ChunkDirectory
     private readonly int[]?[] _chunkStarts;
 
     /// <summary>
-    /// Per row group, the chunks' encrypted metadata decrypted, each the first time it is asked for:
-    /// boxed, so that the threads that ask for it see a decryption whole or not at all.
+    /// Per row group, the chunks' encrypted metadata decrypted, each the first time it is asked for.
     /// </summary>
-    private readonly StrongBox<ReadOnlyMemory<byte>>?[]?[] _decrypted;
+    private readonly byte[]?[]?[] _decrypted;
 
     /// <summary>
     /// The plaintext chunks decoded, by row group then column, each kept once its bit in <see cref="_keptBits"/> is set
@@ -44,7 +43,7 @@ public sealed class ChunkDirectory
         Footer = footer;
         _decryptor = decryptor;
         _chunkStarts = new int[]?[footer.RowGroups.Length];
-        _decrypted = new StrongBox<ReadOnlyMemory<byte>>?[]?[footer.RowGroups.Length];
+        _decrypted = new byte[]?[]?[footer.RowGroups.Length];
     }
 
     /// <summary>The footer the chunks are of.</summary>
@@ -68,9 +67,9 @@ public sealed class ChunkDirectory
     /// <summary>The metadata of column <paramref name="column"/>'s chunk in row group <paramref name="rowGroup"/>.</summary>
     /// <remarks>
     /// A chunk whose metadata is encrypted with its column's key is read from the plaintext of it,
-    /// decrypted the first time and kept, where the decryptor has the key; else it is
-    /// <see cref="ColumnChunkMetadata.Hidden"/>, its plaintext footer's copy stripped of its statistics
-    /// or absent.
+    /// decrypted the first time and kept, where the decryptor has the key; else from the copy a plaintext
+    /// footer keeps, stripped of its statistics, and where there is none it is
+    /// <see cref="ColumnChunkMetadata.Hidden"/>.
     /// </remarks>
     public ColumnChunkMetadata Chunk(int rowGroup, int column)
     {
@@ -99,19 +98,19 @@ public sealed class ChunkDirectory
     }
 
     /// <summary>The metadata of an encrypted <paramref name="chunk"/>, decrypted once; null where there is no key for it.</summary>
-    private ReadOnlyMemory<byte>? Plaintext(int rowGroup, int column, in ColumnChunkMetadata chunk)
+    private byte[]? Plaintext(int rowGroup, int column, in ColumnChunkMetadata chunk)
     {
         if (_decryptor is null)
         {
             return null;
         }
 
-        StrongBox<ReadOnlyMemory<byte>>?[] decrypted = Volatile.Read(ref _decrypted[rowGroup])
-            ?? Interlocked.CompareExchange(ref _decrypted[rowGroup], new StrongBox<ReadOnlyMemory<byte>>?[Footer.RowGroups[rowGroup].ColumnCount], null)
+        byte[]?[] decrypted = Volatile.Read(ref _decrypted[rowGroup])
+            ?? Interlocked.CompareExchange(ref _decrypted[rowGroup], new byte[]?[Footer.RowGroups[rowGroup].ColumnCount], null)
             ?? _decrypted[rowGroup]!;
         if (Volatile.Read(ref decrypted[column]) is { } kept)
         {
-            return kept.Value;
+            return kept;
         }
 
         if (_decryptor.Decrypt(Footer, rowGroup, column, chunk) is not { } plaintext)
@@ -119,7 +118,7 @@ public sealed class ChunkDirectory
             return null;
         }
 
-        Volatile.Write(ref decrypted[column], new StrongBox<ReadOnlyMemory<byte>>(plaintext));
+        Volatile.Write(ref decrypted[column], plaintext);
         return plaintext;
     }
 

@@ -69,7 +69,7 @@ public sealed class FooterWriteTests
         Assert.Equal((crypto, !isFooterPlaintext, false), (hidden.Crypto, hidden.Hidden, hidden.Statistics.IsPresent));
         Assert.Equal(crypto == ChunkCrypto.ColumnKey ? "key" : "", Encoding.ASCII.GetString(hidden.KeyMetadata.Of(footer)));
         Assert.Equal([1, 2, 3], hidden.EncryptedMetadata.Of(footer).ToArray());
-        ColumnChunkMetadata whole = new ChunkDirectory(ParquetFooter.Read(footer), new Given(metadata.WrittenMemory)).Chunk(0, 0);
+        ColumnChunkMetadata whole = new ChunkDirectory(ParquetFooter.Read(footer), new Given(metadata.WrittenSpan.ToArray())).Chunk(0, 0);
         Assert.Equal("secret", Encoding.ASCII.GetString(whole.Statistics.MaxValue.Of(whole.Source.Span)));
     }
 
@@ -100,9 +100,9 @@ public sealed class FooterWriteTests
         Assert.Equal(crypto.KeyMetadata, read.KeyMetadata);
     }
 
-    private sealed class Given(ReadOnlyMemory<byte> plaintext) : IChunkMetadataDecryptor
+    private sealed class Given(byte[]? plaintext) : IChunkMetadataDecryptor
     {
-        public ReadOnlyMemory<byte>? Decrypt(ParquetFooter footer, int rowGroup, int column, in ColumnChunkMetadata chunk) => plaintext;
+        public byte[]? Decrypt(ParquetFooter footer, int rowGroup, int column, in ColumnChunkMetadata chunk) => plaintext;
     }
 
     private static WrittenChunk Secret(ChunkCrypto crypto) => new()

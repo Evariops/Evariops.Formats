@@ -15,8 +15,8 @@ namespace Evariops.Formats.Parquet.Codecs;
 /// <remarks>
 /// <para>
 /// An instance keeps the tables of ZSTD and of GZIP from one page to the next, each made at the first page that needs them: a
-/// caller that reads pages side by side gives each thread its own, and decides how many it keeps. One instance is used by one
-/// thread at a time.
+/// caller that reads pages side by side gives each thread its own, and decides how many it keeps. It keeps nothing of the other
+/// codecs, whose pages any number of threads may read with one instance.
 /// </para>
 /// <para>
 /// A page of ZSTD or of GZIP is one frame or member, or several one after the other, which the standard does not rule out, and

@@ -36,7 +36,7 @@ public struct ColumnChunkMetadata
     /// <summary>The chunk's <c>ColumnMetaData</c> encrypted with its column's key, in the footer.</summary>
     public ByteRange EncryptedMetadata;
 
-    /// <summary>Whether the chunk's metadata is encrypted and was not decrypted: its key was not given.</summary>
+    /// <summary>Whether nothing is known of the chunk but where its indexes lie: its metadata is encrypted, the footer has no copy of it in plaintext, and its key was not given.</summary>
     public bool Hidden;
 
     /// <summary>The column's physical type.</summary>

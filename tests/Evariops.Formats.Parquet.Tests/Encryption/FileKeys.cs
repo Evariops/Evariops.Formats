@@ -39,7 +39,7 @@ internal sealed class FileKeys(IReadOnlyDictionary<string, byte[]> keys, string 
         return signature[ModuleCipher.NonceLength..].SequenceEqual(tag);
     }
 
-    public ReadOnlyMemory<byte>? Decrypt(ParquetFooter footer, int rowGroup, int column, in ColumnChunkMetadata chunk)
+    public byte[]? Decrypt(ParquetFooter footer, int rowGroup, int column, in ColumnChunkMetadata chunk)
     {
         if (ColumnKey(footer, chunk) is not { } key)
         {

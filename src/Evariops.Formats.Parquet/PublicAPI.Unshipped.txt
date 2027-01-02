@@ -234,7 +234,7 @@ Evariops.Formats.Parquet.Metadata.GeospatialStatistics.ZMax.init -> void
 Evariops.Formats.Parquet.Metadata.GeospatialStatistics.ZMin.get -> double
 Evariops.Formats.Parquet.Metadata.GeospatialStatistics.ZMin.init -> void
 Evariops.Formats.Parquet.Metadata.IChunkMetadataDecryptor
-Evariops.Formats.Parquet.Metadata.IChunkMetadataDecryptor.Decrypt(Evariops.Formats.Parquet.Metadata.ParquetFooter! footer, int rowGroup, int column, in Evariops.Formats.Parquet.Metadata.ColumnChunkMetadata chunk) -> System.ReadOnlyMemory<byte>?
+Evariops.Formats.Parquet.Metadata.IChunkMetadataDecryptor.Decrypt(Evariops.Formats.Parquet.Metadata.ParquetFooter! footer, int rowGroup, int column, in Evariops.Formats.Parquet.Metadata.ColumnChunkMetadata chunk) -> byte[]?
 Evariops.Formats.Parquet.Metadata.LogicalTypeInfo
 Evariops.Formats.Parquet.Metadata.LogicalTypeInfo.BitWidth -> byte
 Evariops.Formats.Parquet.Metadata.LogicalTypeInfo.Crs -> string?
