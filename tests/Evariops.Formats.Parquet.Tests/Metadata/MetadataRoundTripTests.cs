@@ -204,14 +204,14 @@ public sealed class MetadataRoundTripTests
     public void AFooterIsReadFromManyThreadsAtOnce()
     {
         byte[] bytes = ReferenceFiles.Read("data/alltypes_tiny_pages.parquet");
-        ParquetFooter expected = WholeFile.Open(bytes).Footer;
-        int columns = expected.RowGroups[0].ColumnCount;
+        ChunkDirectory expected = WholeFile.Open(bytes).Chunks;
+        int columns = expected.Footer.RowGroups[0].ColumnCount;
         for (int round = 0; round < 50; round++)
         {
-            ParquetFooter footer = WholeFile.Open(bytes).Footer;
+            ChunkDirectory chunks = WholeFile.Open(bytes).Chunks;
             Parallel.For(0, 8 * columns, i =>
             {
-                ColumnChunkMetadata chunk = footer.Chunk(0, i % columns);
+                ColumnChunkMetadata chunk = chunks.Chunk(0, i % columns);
                 ColumnChunkMetadata one = expected.Chunk(0, i % columns);
                 Assert.Equal((one.DataPageOffset, one.TotalCompressedSize, one.Codec, one.ValueCount), (chunk.DataPageOffset, chunk.TotalCompressedSize, chunk.Codec, chunk.ValueCount));
             });

@@ -1,5 +1,6 @@
 using System;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Metadata;
 
@@ -24,17 +25,14 @@ public static class OffsetIndex
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
-            if (id != 1)
+            if (id != Ids.OffsetIndex.PageLocations)
             {
                 reader.Skip(type);
                 continue;
             }
 
-            ThriftCompactReader.Expect(type, ThriftType.List);
             // A location's three fields are required: three headers, three varints' first bytes, the stop.
-            int count = reader.ReadListHeader(out ThriftType element, leastBytes: 7);
-            ThriftCompactReader.Expect(element, ThriftType.Struct);
-            pages = new PageLocation[count];
+            pages = new PageLocation[reader.ReadListHeader(type, ThriftType.Struct, leastBytes: 7)];
             for (int i = 0; i < pages.Length; i++)
             {
                 pages[i] = ReadLocation(ref reader);
@@ -66,13 +64,13 @@ public static class OffsetIndex
     public static void Write(ref ThriftCompactWriter writer, ReadOnlySpan<PageLocation> pages, ChunkSizes? sizes = null)
     {
         short saved = writer.BeginStruct();
-        writer.WriteListField(1, ThriftType.Struct, pages.Length);
+        writer.WriteListField(Ids.OffsetIndex.PageLocations, ThriftType.Struct, pages.Length);
         foreach (PageLocation page in pages)
         {
             short location = writer.BeginStruct();
-            writer.WriteI64Field(1, page.Offset);
-            writer.WriteI32Field(2, page.Size);
-            writer.WriteI64Field(3, page.FirstRow);
+            writer.WriteI64Field(Ids.PageLocation.Offset, page.Offset);
+            writer.WriteI32Field(Ids.PageLocation.CompressedPageSize, page.Size);
+            writer.WriteI64Field(Ids.PageLocation.FirstRowIndex, page.FirstRow);
             writer.EndStruct(location);
         }
 
@@ -90,17 +88,14 @@ public static class OffsetIndex
         {
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    offset = reader.ReadI64();
+                case Ids.PageLocation.Offset:
+                    offset = reader.ReadI64(type);
                     break;
-                case 2:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    size = reader.ReadI32();
+                case Ids.PageLocation.CompressedPageSize:
+                    size = reader.ReadI32(type);
                     break;
-                case 3:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    firstRow = reader.ReadI64();
+                case Ids.PageLocation.FirstRowIndex:
+                    firstRow = reader.ReadI64(type);
                     break;
                 default:
                     reader.Skip(type);

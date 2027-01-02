@@ -35,7 +35,7 @@ public sealed class ReferenceFileTests
             Assert.Equal(file.Leaves.Length, entry.ColumnCount);
             for (int column = 0; column < file.Leaves.Length; column++)
             {
-                ColumnChunkMetadata chunk = file.Footer.Chunk(group, column);
+                ColumnChunkMetadata chunk = file.Chunks.Chunk(group, column);
                 Assert.Equal(file.Leaves[column].Type, chunk.Type);
                 ColumnEntries entries = new();
                 file.Read(group, column, entries);
@@ -56,7 +56,7 @@ public sealed class ReferenceFileTests
     public void AFileOfACodecTheStandardGivesNoFormatForStillHasItsFooterAndPages(string name)
     {
         WholeFile file = WholeFile.Open(ReferenceFiles.Read(name));
-        Assert.Equal(CompressionCodec.Lz4, file.Footer.Chunk(0, 0).Codec);
+        Assert.Equal(CompressionCodec.Lz4, file.Chunks.Chunk(0, 0).Codec);
         Assert.NotEmpty(file.Pages(0, 0));
         Assert.Throws<ParquetUnsupportedException>(() => file.Column(0));
     }
@@ -150,7 +150,7 @@ public sealed class ReferenceFileTests
     private const string FalseNullPages = "data/datapage_v1-";
 
     public static TheoryData<string> Indexed => [.. ReferenceFiles.Names("data", ".parquet").Where(name =>
-        name != Huge && !Unsupported.Contains(name) && !name.StartsWith(FalseNullPages, StringComparison.Ordinal) && WholeFile.Open(ReferenceFiles.Read(name)) is { } file && file.Footer.RowGroups.Length > 0 && file.Footer.Chunk(0, 0).OffsetIndexOffset >= 0)];
+        name != Huge && !Unsupported.Contains(name) && !name.StartsWith(FalseNullPages, StringComparison.Ordinal) && WholeFile.Open(ReferenceFiles.Read(name)) is { } file && file.Footer.RowGroups.Length > 0 && file.Chunks.Chunk(0, 0).OffsetIndexOffset >= 0)];
 
     /// <summary>
     /// The page index read: each page where the offset index says, its first row where its pages before end, its nulls and its
@@ -165,7 +165,7 @@ public sealed class ReferenceFileTests
         {
             for (int column = 0; column < file.Leaves.Length; column++)
             {
-                ColumnChunkMetadata chunk = file.Footer.Chunk(group, column);
+                ColumnChunkMetadata chunk = file.Chunks.Chunk(group, column);
                 if (chunk.OffsetIndexOffset < 0)
                 {
                     continue;
@@ -212,7 +212,7 @@ public sealed class ReferenceFileTests
     public void ABloomFiltersHeaderIsRead(string name, bool length)
     {
         WholeFile file = WholeFile.Open(ReferenceFiles.Read(name));
-        ColumnChunkMetadata chunk = file.Footer.Chunk(0, 0);
+        ColumnChunkMetadata chunk = file.Chunks.Chunk(0, 0);
         Assert.True(chunk.BloomFilterOffset > 0);
         Assert.True(BloomFilterHeader.TryRead(file.Bytes.Span[(int)chunk.BloomFilterOffset..], out int header, out int bits));
         Assert.Equal(0, bits % 32);
@@ -241,7 +241,7 @@ public sealed class ReferenceFileTests
         int compared = 0;
         for (int group = 0; group < file.Footer.RowGroups.Length; group++)
         {
-            ByteRange range = file.Footer.Chunk(group, column).GeospatialStatistics;
+            ByteRange range = file.Chunks.Chunk(group, column).GeospatialStatistics;
             if (!range.IsPresent)
             {
                 continue;
@@ -318,7 +318,7 @@ public sealed class ReferenceFileTests
     [Fact]
     public void ADictionaryOffsetOfZeroPlacesNone()
     {
-        ColumnChunkMetadata chunk = WholeFile.Open(ReferenceFiles.Read("data/dict-page-offset-zero.parquet")).Footer.Chunk(0, 0);
+        ColumnChunkMetadata chunk = WholeFile.Open(ReferenceFiles.Read("data/dict-page-offset-zero.parquet")).Chunks.Chunk(0, 0);
         Assert.Equal(0, chunk.DictionaryPageOffset);
         Assert.False(chunk.HasDictionaryPage);
         Assert.Equal(chunk.DataPageOffset, chunk.Start);

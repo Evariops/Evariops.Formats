@@ -144,8 +144,7 @@ public sealed class ThriftCompactTests
         Assert.Equal(-1, reader.ReadI64());
         Assert.Equal(0, reader.ReadI64());
         Assert.True(reader.ReadFieldHeader(out _, out _));
-        Assert.Equal(2, reader.ReadListHeader(out element));
-        ThriftCompactReader.ExpectBooleanElements(element);
+        Assert.Equal(2, reader.ReadListHeader(ThriftType.List, ThriftType.BooleanFalse));
         Assert.True(reader.ReadBooleanElement());
         Assert.False(reader.ReadBooleanElement());
         Assert.True(reader.ReadFieldHeader(out type, out id));
@@ -463,5 +462,69 @@ public sealed class ThriftCompactTests
         Assert.Equal(header.DefinitionLevelsLength, read.DefinitionLevelsLength);
         Assert.Equal(header.IsCompressed, read.IsCompressed);
         Assert.Equal(header.IsSorted, read.IsSorted);
+    }
+
+    /// <summary>A typed read takes the type its field's header gave: its own reads, another is a malformed file, whatever follows.</summary>
+    [Fact]
+    public void ATypedReadRefusesAFieldOfAnotherType()
+    {
+        byte[] input = new byte[16];
+        foreach (ThriftType type in Enum.GetValues<ThriftType>())
+        {
+            Refuses(type, ThriftType.Byte, (ref ThriftCompactReader reader) => reader.ReadByte(type));
+            Refuses(type, ThriftType.I32, (ref ThriftCompactReader reader) => reader.ReadI32(type));
+            Refuses(type, ThriftType.I64, (ref ThriftCompactReader reader) => reader.ReadI64(type));
+            Refuses(type, ThriftType.Binary, (ref ThriftCompactReader reader) => reader.ReadBinary(type));
+            Refuses(type, ThriftType.Binary, (ref ThriftCompactReader reader) => reader.ReadBinaryRange(type));
+        }
+
+        // A list of none, of elements of type 0, which is none.
+        Assert.Throws<ParquetFormatException>(() => new ThriftCompactReader(input).ReadListHeader(ThriftType.List, ThriftType.I32));
+        byte[] longs = Write((ref ThriftCompactWriter writer) => writer.WriteListHeader(ThriftType.I64, 0));
+        Assert.Equal(0, new ThriftCompactReader(longs).ReadListHeader(ThriftType.List, ThriftType.I64));
+        Assert.Throws<ParquetFormatException>(() => new ThriftCompactReader(longs).ReadListHeader(ThriftType.List, ThriftType.I32));
+        Assert.Throws<ParquetFormatException>(() => new ThriftCompactReader(longs).ReadListHeader(ThriftType.Set, ThriftType.I64));
+
+        void Refuses(ThriftType type, ThriftType own, Reading read)
+        {
+            Action reading = () =>
+            {
+                ThriftCompactReader reader = new(input);
+                read(ref reader);
+            };
+            if (type == own)
+            {
+                reading();
+            }
+            else
+            {
+                Assert.Throws<ParquetFormatException>(reading);
+            }
+        }
+    }
+
+
+    /// <summary>A range is of the bytes the input is cut from: its origin is added.</summary>
+    [Fact]
+    public void ARangeIsPlacedFromItsOrigin()
+    {
+        byte[] bytes = [9, 9, 9, 3, 1, 2, 3, 0x7F];
+        ThriftCompactReader reader = new(bytes.AsSpan(3));
+        ByteRange range = reader.ReadBinaryRange(ThriftType.Binary, origin: 3);
+        Assert.Equal(new ByteRange(4, 3), range);
+        Assert.Equal([1, 2, 3], range.Of(bytes).ToArray());
+        reader = new(bytes.AsSpan(3));
+        Assert.Equal(new ByteRange(3, 4), reader.SkipRange(ThriftType.Binary, origin: 3));
+        Assert.True(ByteRange.None.Of(bytes).IsEmpty);
+    }
+
+    /// <summary>A field no structure requires sets no bit of one that is, its id a multiple of 32 past it.</summary>
+    [Fact]
+    public void AFieldPastTheSetStandsForNoOther()
+    {
+        Assert.Equal(1u << 1, FieldSet.Of(1));
+        Assert.Equal(0u, FieldSet.Of(33));
+        Assert.Equal(0u, FieldSet.Of(-31));
+        Assert.Equal(0u, FieldSet.Of(short.MaxValue));
     }
 }

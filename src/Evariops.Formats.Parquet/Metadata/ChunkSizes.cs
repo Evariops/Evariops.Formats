@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Metadata;
 
@@ -16,7 +17,7 @@ public sealed record ChunkSizes(long[]? Bytes, long[]? Repetition, int Repetitio
     /// <summary>The chunk's <c>SizeStatistics</c>, field 16 of its metadata.</summary>
     public void WriteChunk(ref ThriftCompactWriter writer)
     {
-        short saved = writer.BeginStructField(16);
+        short saved = writer.BeginStructField(Ids.ColumnMetaData.SizeStatistics);
         if (Bytes is not null)
         {
             long total = 0;
@@ -25,23 +26,23 @@ public sealed record ChunkSizes(long[]? Bytes, long[]? Repetition, int Repetitio
                 total += bytes;
             }
 
-            writer.WriteI64Field(1, total);
+            writer.WriteI64Field(Ids.SizeStatistics.UnencodedByteArrayDataBytes, total);
         }
 
-        WriteTotals(ref writer, 2, Repetition, RepetitionLevels);
-        WriteTotals(ref writer, 3, Definition, DefinitionLevels);
+        WriteTotals(ref writer, Ids.SizeStatistics.RepetitionLevelHistogram, Repetition, RepetitionLevels);
+        WriteTotals(ref writer, Ids.SizeStatistics.DefinitionLevelHistogram, Definition, DefinitionLevels);
         writer.EndStruct(saved);
     }
 
     /// <summary>The pages' histograms, fields 6 and 7 of the column index, where the column has them.</summary>
     internal void WriteColumnIndex(ref ThriftCompactWriter writer)
     {
-        WriteAll(ref writer, 6, Repetition);
-        WriteAll(ref writer, 7, Definition);
+        WriteAll(ref writer, Ids.ColumnIndex.RepetitionLevelHistograms, Repetition);
+        WriteAll(ref writer, Ids.ColumnIndex.DefinitionLevelHistograms, Definition);
     }
 
     /// <summary>The pages' byte array bytes, field 2 of the offset index, where the column has them.</summary>
-    internal void WriteOffsetIndex(ref ThriftCompactWriter writer) => WriteAll(ref writer, 2, Bytes);
+    internal void WriteOffsetIndex(ref ThriftCompactWriter writer) => WriteAll(ref writer, Ids.OffsetIndex.UnencodedByteArrayDataBytes, Bytes);
 
     private static void WriteTotals(ref ThriftCompactWriter writer, short id, long[]? pages, int levels)
     {

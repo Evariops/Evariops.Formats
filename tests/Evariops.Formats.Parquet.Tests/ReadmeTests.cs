@@ -15,7 +15,7 @@ public sealed class ReadmeTests
         ParquetFooter footer = ParquetFooter.Read(file.AsMemory(file.Length - 8 - length, length));
 
         // The second column of the first row group: INT32, required, uncompressed, in one page.
-        ColumnChunkMetadata chunk = footer.Chunk(rowGroup: 0, column: 1);
+        ColumnChunkMetadata chunk = new ChunkDirectory(footer).Chunk(rowGroup: 0, column: 1);
         ReadOnlySpan<byte> bytes = file.AsSpan((int)chunk.Start);
         PageHeader page = PageHeader.Read(bytes);
 

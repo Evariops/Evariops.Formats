@@ -1,5 +1,6 @@
 using System;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Metadata;
 
@@ -33,16 +34,16 @@ public static class BloomFilterHeader
         {
             switch (id)
             {
-                case 1 when type == ThriftType.I32:
+                case Ids.BloomFilterHeader.NumBytes when type == ThriftType.I32:
                     bitsetBytes = reader.ReadI32();
                     break;
-                case 2 when type == ThriftType.Struct:
+                case Ids.BloomFilterHeader.Algorithm when type == ThriftType.Struct:
                     block = Member(ref reader, 1);
                     break;
-                case 3 when type == ThriftType.Struct:
+                case Ids.BloomFilterHeader.Hash when type == ThriftType.Struct:
                     xxHash = Member(ref reader, 1);
                     break;
-                case 4 when type == ThriftType.Struct:
+                case Ids.BloomFilterHeader.Compression when type == ThriftType.Struct:
                     uncompressed = Member(ref reader, 1);
                     break;
                 default:
@@ -62,10 +63,10 @@ public static class BloomFilterHeader
     public static void Write(ref ThriftCompactWriter writer, int bitsetBytes)
     {
         short saved = writer.BeginStruct();
-        writer.WriteI32Field(1, bitsetBytes);
-        EmptyMember(ref writer, 2);
-        EmptyMember(ref writer, 3);
-        EmptyMember(ref writer, 4);
+        writer.WriteI32Field(Ids.BloomFilterHeader.NumBytes, bitsetBytes);
+        EmptyMember(ref writer, Ids.BloomFilterHeader.Algorithm);
+        EmptyMember(ref writer, Ids.BloomFilterHeader.Hash);
+        EmptyMember(ref writer, Ids.BloomFilterHeader.Compression);
         writer.EndStruct(saved);
     }
 

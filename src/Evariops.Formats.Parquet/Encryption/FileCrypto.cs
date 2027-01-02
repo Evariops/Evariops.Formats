@@ -1,5 +1,6 @@
 using System;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Encryption;
 
@@ -30,18 +31,18 @@ public sealed class FileCrypto
     public bool SupplyAadPrefix { get; init; }
 
     /// <summary>The metadata of the key that encrypts or signs the footer.</summary>
-    public byte[] KeyMetadata { get; set; } = [];
+    public byte[] KeyMetadata { get; init; } = [];
 
-    /// <summary>Reads an <c>EncryptionAlgorithm</c> union, the reader at its first field.</summary>
-    public static FileCrypto ReadAlgorithm(ref ThriftCompactReader reader)
+    /// <summary>Reads an <c>EncryptionAlgorithm</c> union, the reader at its first field; the key's metadata, which lies beside it, is not its.</summary>
+    internal static FileCrypto ReadAlgorithm(ref ThriftCompactReader reader)
     {
         FileCrypto? crypto = null;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
-            if (id is 1 or 2 && type == ThriftType.Struct && crypto is null)
+            if (id is Ids.EncryptionAlgorithm.AesGcmV1 or Ids.EncryptionAlgorithm.AesGcmCtrV1 && type == ThriftType.Struct && crypto is null)
             {
-                crypto = ReadAes(ref reader, ctr: id == 2);
+                crypto = ReadAes(ref reader, ctr: id == Ids.EncryptionAlgorithm.AesGcmCtrV1);
             }
             else
             {
@@ -70,11 +71,12 @@ public sealed class FileCrypto
         {
             switch (id)
             {
-                case 1 when type == ThriftType.Struct:
+                case Ids.FileCryptoMetaData.EncryptionAlgorithm:
+                    ThriftCompactReader.Expect(type, ThriftType.Struct);
                     crypto = ReadAlgorithm(ref reader);
                     break;
-                case 2 when type == ThriftType.Binary:
-                    keyMetadata = reader.ReadBinary().ToArray();
+                case Ids.FileCryptoMetaData.KeyMetadata:
+                    keyMetadata = reader.ReadBinary(type).ToArray();
                     break;
                 default:
                     reader.Skip(type);
@@ -89,8 +91,50 @@ public sealed class FileCrypto
             ParquetThrow.Format("The file's crypto metadata names no encryption algorithm.");
         }
 
-        crypto.KeyMetadata = keyMetadata;
-        return crypto;
+        return crypto.Of(keyMetadata);
+    }
+
+    /// <summary>This algorithm, under the footer's key that <paramref name="keyMetadata"/> names.</summary>
+    internal FileCrypto Of(byte[] keyMetadata) => new()
+    {
+        Ctr = Ctr,
+        AadPrefix = AadPrefix,
+        AadFileUnique = AadFileUnique,
+        SupplyAadPrefix = SupplyAadPrefix,
+        KeyMetadata = keyMetadata,
+    };
+
+    /// <summary>Writes this as the <c>FileCryptoMetaData</c> that precedes an encrypted footer.</summary>
+    public void WriteFileCryptoMetaData(ref ThriftCompactWriter writer)
+    {
+        short saved = writer.BeginStruct();
+        WriteAlgorithm(ref writer, Ids.FileCryptoMetaData.EncryptionAlgorithm);
+        if (KeyMetadata.Length > 0)
+        {
+            writer.WriteBinaryField(Ids.FileCryptoMetaData.KeyMetadata, KeyMetadata);
+        }
+
+        writer.EndStruct(saved);
+    }
+
+    /// <summary>Writes the <c>EncryptionAlgorithm</c> union as field <paramref name="id"/>.</summary>
+    internal void WriteAlgorithm(ref ThriftCompactWriter writer, short id)
+    {
+        short union = writer.BeginStructField(id);
+        short member = writer.BeginStructField(Ctr ? Ids.EncryptionAlgorithm.AesGcmCtrV1 : Ids.EncryptionAlgorithm.AesGcmV1);
+        if (AadPrefix is { } prefix)
+        {
+            writer.WriteBinaryField(Ids.AesAlgorithm.AadPrefix, prefix);
+        }
+
+        writer.WriteBinaryField(Ids.AesAlgorithm.AadFileUnique, AadFileUnique);
+        if (SupplyAadPrefix)
+        {
+            writer.WriteBooleanField(Ids.AesAlgorithm.SupplyAadPrefix, true);
+        }
+
+        writer.EndStruct(member);
+        writer.EndStruct(union);
     }
 
     private static FileCrypto ReadAes(ref ThriftCompactReader reader, bool ctr)
@@ -103,13 +147,13 @@ public sealed class FileCrypto
         {
             switch (id)
             {
-                case 1 when type == ThriftType.Binary:
-                    prefix = AadPart(reader.ReadBinary(), "aad_prefix");
+                case Ids.AesAlgorithm.AadPrefix:
+                    prefix = AadPart(reader.ReadBinary(type), "aad_prefix");
                     break;
-                case 2 when type == ThriftType.Binary:
-                    unique = AadPart(reader.ReadBinary(), "aad_file_unique");
+                case Ids.AesAlgorithm.AadFileUnique:
+                    unique = AadPart(reader.ReadBinary(type), "aad_file_unique");
                     break;
-                case 3:
+                case Ids.AesAlgorithm.SupplyAadPrefix:
                     supply = ThriftCompactReader.BooleanField(type);
                     break;
                 default:

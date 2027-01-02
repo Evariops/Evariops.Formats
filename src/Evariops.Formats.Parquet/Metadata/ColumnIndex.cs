@@ -1,5 +1,6 @@
 using System;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Metadata;
 
@@ -42,21 +43,22 @@ public sealed class ColumnIndex
     /// <summary>Reads a column index of <paramref name="pages"/> pages, each list of it checked to hold one entry a page.</summary>
     public static ColumnIndex Read(ReadOnlyMemory<byte> bytes, int pages)
     {
+        const uint Required = (1u << Ids.ColumnIndex.NullPages) | (1u << Ids.ColumnIndex.MinValues) | (1u << Ids.ColumnIndex.MaxValues) | (1u << Ids.ColumnIndex.BoundaryOrder);
         ThriftCompactReader reader = new(bytes.Span);
-        bool[]? nullPages = null;
-        ByteRange[]? mins = null;
-        ByteRange[]? maxes = null;
+        bool[] nullPages = [];
+        ByteRange[] mins = [];
+        ByteRange[] maxes = [];
         long[]? nullCounts = null;
         BoundaryOrder order = BoundaryOrder.Unordered;
-        bool hasOrder = false;
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.List);
-                    ThriftCompactReader.ExpectBooleanElements(ReadCount(ref reader, pages));
+                case Ids.ColumnIndex.NullPages:
+                    RequirePages(reader.ReadListHeader(type, ThriftType.BooleanTrue), pages);
                     nullPages = new bool[pages];
                     for (int i = 0; i < pages; i++)
                     {
@@ -64,37 +66,18 @@ public sealed class ColumnIndex
                     }
 
                     break;
-                case 2:
-                case 3:
-                    ThriftCompactReader.Expect(type, ThriftType.List);
-                    ThriftType element = ReadCount(ref reader, pages);
-                    ThriftCompactReader.Expect(element, ThriftType.Binary);
-                    ByteRange[] ranges = new ByteRange[pages];
-                    for (int i = 0; i < pages; i++)
-                    {
-                        int length = reader.ReadBinary().Length;
-                        ranges[i] = new ByteRange(reader.Position - length, length);
-                    }
-
-                    if (id == 2)
-                    {
-                        mins = ranges;
-                    }
-                    else
-                    {
-                        maxes = ranges;
-                    }
-
+                case Ids.ColumnIndex.MinValues:
+                    mins = ReadBounds(ref reader, type, pages);
                     break;
-                case 4:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    int value = reader.ReadI32();
+                case Ids.ColumnIndex.MaxValues:
+                    maxes = ReadBounds(ref reader, type, pages);
+                    break;
+                case Ids.ColumnIndex.BoundaryOrder:
+                    int value = reader.ReadI32(type);
                     order = value is >= 0 and <= 2 ? (BoundaryOrder)value : BoundaryOrder.Unordered;
-                    hasOrder = true;
                     break;
-                case 5:
-                    ThriftCompactReader.Expect(type, ThriftType.List);
-                    ThriftCompactReader.Expect(ReadCount(ref reader, pages), ThriftType.I64);
+                case Ids.ColumnIndex.NullCounts when type == ThriftType.List:
+                    RequirePages(reader.ReadListHeader(type, ThriftType.I64), pages);
                     nullCounts = new long[pages];
                     for (int i = 0; i < pages; i++)
                     {
@@ -109,38 +92,54 @@ public sealed class ColumnIndex
         }
 
         reader.ExitStruct(saved);
-        if (nullPages is null || mins is null || maxes is null || !hasOrder)
+        FieldSet.Require(read, Required, "A column index lacks a field the standard requires of it.");
+        return new ColumnIndex(bytes, nullPages, mins, maxes, order, nullCounts);
+    }
+
+    private static ByteRange[] ReadBounds(ref ThriftCompactReader reader, ThriftType type, int pages)
+    {
+        RequirePages(reader.ReadListHeader(type, ThriftType.Binary), pages);
+        ByteRange[] bounds = new ByteRange[pages];
+        for (int i = 0; i < pages; i++)
         {
-            return ParquetThrow.Format<ColumnIndex>("A column index lacks a field the standard requires of it.");
+            bounds[i] = reader.ReadBinaryRange(ThriftType.Binary);
         }
 
-        return new ColumnIndex(bytes, nullPages, mins, maxes, order, nullCounts);
+        return bounds;
+    }
+
+    private static void RequirePages(int count, int pages)
+    {
+        if (count != pages)
+        {
+            ParquetThrow.Format($"A column index lists {count} pages where its offset index has {pages}.");
+        }
     }
 
     /// <summary>Writes a column index of <paramref name="pages"/>, their bounds run in <paramref name="order"/>.</summary>
     public static void Write(ref ThriftCompactWriter writer, ReadOnlySpan<PageStatistics> pages, BoundaryOrder order, ChunkSizes? sizes = null)
     {
         short saved = writer.BeginStruct();
-        writer.WriteListField(1, ThriftType.BooleanTrue, pages.Length);
+        writer.WriteListField(Ids.ColumnIndex.NullPages, ThriftType.BooleanTrue, pages.Length);
         foreach (PageStatistics page in pages)
         {
             writer.WriteBooleanElement(page.NullPage);
         }
 
-        writer.WriteListField(2, ThriftType.Binary, pages.Length);
+        writer.WriteListField(Ids.ColumnIndex.MinValues, ThriftType.Binary, pages.Length);
         foreach (PageStatistics page in pages)
         {
             writer.WriteBinaryElement(page.Min);
         }
 
-        writer.WriteListField(3, ThriftType.Binary, pages.Length);
+        writer.WriteListField(Ids.ColumnIndex.MaxValues, ThriftType.Binary, pages.Length);
         foreach (PageStatistics page in pages)
         {
             writer.WriteBinaryElement(page.Max);
         }
 
-        writer.WriteI32Field(4, (int)order);
-        writer.WriteListField(5, ThriftType.I64, pages.Length);
+        writer.WriteI32Field(Ids.ColumnIndex.BoundaryOrder, (int)order);
+        writer.WriteListField(Ids.ColumnIndex.NullCounts, ThriftType.I64, pages.Length);
         foreach (PageStatistics page in pages)
         {
             writer.WriteI64Element(page.Nulls);
@@ -148,17 +147,5 @@ public sealed class ColumnIndex
 
         sizes?.WriteColumnIndex(ref writer);
         writer.EndStruct(saved);
-    }
-
-    /// <summary>A list's header, its count required to be the pages'; its element type.</summary>
-    private static ThriftType ReadCount(ref ThriftCompactReader reader, int pages)
-    {
-        int count = reader.ReadListHeader(out ThriftType element);
-        if (count != pages)
-        {
-            ParquetThrow.Format($"A column index lists {count} pages where its offset index has {pages}.");
-        }
-
-        return element;
     }
 }

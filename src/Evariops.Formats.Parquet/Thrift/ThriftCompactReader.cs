@@ -22,6 +22,13 @@ namespace Evariops.Formats.Parquet.Thrift;
 /// A struct is read between <see cref="EnterStruct"/> and <see cref="ExitStruct"/>: a field header
 /// carries its id as a delta from the previous field of the same struct, which the reader keeps.
 /// </para>
+/// <para>
+/// A field whose wire type is not the standard's is read by one rule. Where the standard requires the
+/// field, or where it says how values are read (a length, a repetition, a dictionary's place, a key),
+/// the file is malformed: the reads that take the field's type check it. Where it only helps
+/// (statistics, an index's place, a checksum), it is skipped as a field this library does not know is,
+/// and the file still reads.
+/// </para>
 /// </remarks>
 [SkipLocalsInit]
 public ref struct ThriftCompactReader
@@ -136,6 +143,9 @@ public ref struct ThriftCompactReader
         return false;
     }
 
+    /// <summary>Whether <paramref name="type"/> is a boolean field's, which its value decides between two.</summary>
+    internal static bool IsBoolean(ThriftType type) => type is ThriftType.BooleanTrue or ThriftType.BooleanFalse;
+
     /// <summary>Reads an <c>i8</c>.</summary>
     public sbyte ReadByte() => (sbyte)ReadRawByte();
 
@@ -170,6 +180,73 @@ public ref struct ThriftCompactReader
         }
 
         return Take((int)length);
+    }
+
+    /// <summary>Reads the <c>i8</c> of a field of <paramref name="type"/>.</summary>
+    /// <exception cref="ParquetFormatException">The field is of another type.</exception>
+    public sbyte ReadByte(ThriftType type)
+    {
+        Expect(type, ThriftType.Byte);
+        return ReadByte();
+    }
+
+    /// <summary>Reads the <c>i32</c> or the enum of a field of <paramref name="type"/>.</summary>
+    /// <exception cref="ParquetFormatException">The field is of another type.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int ReadI32(ThriftType type)
+    {
+        Expect(type, ThriftType.I32);
+        return ReadI32();
+    }
+
+    /// <summary>Reads the <c>i64</c> of a field of <paramref name="type"/>.</summary>
+    /// <exception cref="ParquetFormatException">The field is of another type.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public long ReadI64(ThriftType type)
+    {
+        Expect(type, ThriftType.I64);
+        return ReadI64();
+    }
+
+    /// <summary>Reads the <c>binary</c> or the <c>string</c> of a field of <paramref name="type"/>, as a slice of the input.</summary>
+    /// <exception cref="ParquetFormatException">The field is of another type.</exception>
+    public ReadOnlySpan<byte> ReadBinary(ThriftType type)
+    {
+        Expect(type, ThriftType.Binary);
+        return ReadBinary();
+    }
+
+    /// <summary>Steps over the <c>binary</c> of a field of <paramref name="type"/>: where it lies, past <paramref name="origin"/>, where the input starts in the bytes the range is of.</summary>
+    /// <exception cref="ParquetFormatException">The field is of another type.</exception>
+    public ByteRange ReadBinaryRange(ThriftType type, int origin = 0)
+    {
+        int length = ReadBinary(type).Length;
+        return new ByteRange(origin + _position - length, length);
+    }
+
+    /// <summary>Steps over a field's value, of whatever <paramref name="type"/>: where it lies, past <paramref name="origin"/>.</summary>
+    public ByteRange SkipRange(ThriftType type, int origin = 0)
+    {
+        int start = _position;
+        Skip(type);
+        return new ByteRange(origin + start, _position - start);
+    }
+
+    /// <summary>
+    /// Reads the header of a list field of <paramref name="type"/>, whose elements are of <paramref name="elements"/>: their
+    /// count, which the bytes left bound at <paramref name="leastBytes"/> an element.
+    /// </summary>
+    /// <exception cref="ParquetFormatException">The field is no list, or one of other elements, or declares more than the input holds.</exception>
+    public int ReadListHeader(ThriftType type, ThriftType elements, int leastBytes = 1)
+    {
+        Expect(type, ThriftType.List);
+        int count = ReadListHeader(out ThriftType element, leastBytes);
+        if (!(IsBoolean(elements) && IsBoolean(element)))
+        {
+            Expect(element, elements);
+        }
+
+        return count;
     }
 
     /// <summary>Reads a list or set header: the element type and the count, which the bytes left bound.</summary>
@@ -212,25 +289,13 @@ public ref struct ThriftCompactReader
         return count;
     }
 
-    /// <summary>
-    /// Checks that a field's wire type is <paramref name="expected"/>; a list's element type is
-    /// checked against its own, a boolean list accepting either boolean type.
-    /// </summary>
+    /// <summary>Checks that a wire type, a field's or a list's elements', is <paramref name="expected"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void Expect(ThriftType actual, ThriftType expected)
+    internal static void Expect(ThriftType actual, ThriftType expected)
     {
         if (actual != expected)
         {
             ThrowWireType(actual, expected);
-        }
-    }
-
-    /// <summary>Checks that a list holds booleans, which either boolean type declares.</summary>
-    public static void ExpectBooleanElements(ThriftType elementType)
-    {
-        if (elementType is not (ThriftType.BooleanTrue or ThriftType.BooleanFalse))
-        {
-            ThrowWireType(elementType, ThriftType.BooleanTrue);
         }
     }
 

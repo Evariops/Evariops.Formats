@@ -101,7 +101,7 @@ public sealed class EncryptedFileTests
         keys.Remove("kc1");
         WholeFile file = Open(name, aes256: false, new FileKeys(keys));
         int hidden = file.Ordinal("double_field");
-        ColumnChunkMetadata chunk = file.Footer.Chunk(0, hidden);
+        ColumnChunkMetadata chunk = file.Chunks.Chunk(0, hidden);
         Assert.True(chunk.IsEncrypted);
         Assert.Equal(isHidden, chunk.Hidden);
         Assert.False(chunk.Statistics.IsPresent);
@@ -116,9 +116,9 @@ public sealed class EncryptedFileTests
         FileKeys keys = new(Keys128);
         WholeFile file = Open("encrypt_columns_and_footer", aes256: false, keys);
         int column = file.Ordinal("float_field");
-        long values = file.Footer.Chunk(0, column).ValueCount;
+        long values = file.Chunks.Chunk(0, column).ValueCount;
         Assert.Equal(1, keys.Decrypted);
-        Parallel.For(0, 64, _ => Assert.Equal(values, file.Footer.Chunk(0, column).ValueCount));
+        Parallel.For(0, 64, _ => Assert.Equal(values, file.Chunks.Chunk(0, column).ValueCount));
         Assert.Equal(1, keys.Decrypted);
     }
 

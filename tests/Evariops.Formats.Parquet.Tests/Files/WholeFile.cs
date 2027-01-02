@@ -57,6 +57,7 @@ internal sealed class WholeFile
         _bytes = bytes;
         _keys = keys;
         Footer = footer;
+        Chunks = new ChunkDirectory(footer, keys);
         List<Leaf> leaves = [];
         int at = 1;
         for (int child = 0; child < footer.Schema[0].ChildCount; child++)
@@ -68,6 +69,8 @@ internal sealed class WholeFile
     }
 
     internal ParquetFooter Footer { get; }
+
+    internal ChunkDirectory Chunks { get; }
 
     internal Leaf[] Leaves { get; }
 
@@ -103,7 +106,6 @@ internal sealed class WholeFile
         if (keys is not null && read.Algorithm is { } algorithm)
         {
             keys.Take(algorithm);
-            read.Decryptor = keys;
         }
 
         return new WholeFile(bytes, read, keys);
@@ -137,7 +139,7 @@ internal sealed class WholeFile
     /// <summary>The pages of a chunk, its dictionary's first, until its values are all told.</summary>
     internal IEnumerable<Page> Pages(int group, int column)
     {
-        ColumnChunkMetadata chunk = Footer.Chunk(group, column);
+        ColumnChunkMetadata chunk = Chunks.Chunk(group, column);
         PageModules? modules = chunk.IsEncrypted ? _keys!.Modules(Footer, group, column, chunk) : null;
         long at = chunk.Start;
 
@@ -193,7 +195,7 @@ internal sealed class WholeFile
     internal void Read(int group, int column, ColumnEntries entries)
     {
         Leaf leaf = Leaves[column];
-        ColumnChunkMetadata chunk = Footer.Chunk(group, column);
+        ColumnChunkMetadata chunk = Chunks.Chunk(group, column);
         byte[][] dictionary = [];
         foreach (Page page in Pages(group, column))
         {
@@ -222,11 +224,7 @@ internal sealed class WholeFile
             {
                 // The levels first, never compressed, their lengths in the header.
                 ReadOnlySpan<byte> body = page.Body.Span;
-                int levels = checked(header.RepetitionLevelsLength + header.DefinitionLevelsLength);
-                if (levels > body.Length || levels > header.UncompressedPageSize)
-                {
-                    throw new ParquetFormatException("A page's levels pass its bytes.");
-                }
+                int levels = header.LevelsLength;
 
                 Levels(body[..header.RepetitionLevelsLength], leaf.MaxRepetition, repetition);
                 Levels(body[header.RepetitionLevelsLength..levels], leaf.MaxDefinition, definition);

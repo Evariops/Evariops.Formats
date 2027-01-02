@@ -15,7 +15,7 @@ public sealed class StatisticsTests
     public void TruncatedBoundsSayTheyAre(string column, string min, bool minExact, string max, bool maxExact)
     {
         WholeFile file = WholeFile.Open(ReferenceFiles.Read("data/binary_truncated_min_max.parquet"));
-        ColumnStatistics statistics = file.Footer.Chunk(0, file.Ordinal(column)).Statistics;
+        ColumnStatistics statistics = file.Chunks.Chunk(0, file.Ordinal(column)).Statistics;
         Assert.True(statistics.IsPresent);
         ReadOnlySpan<byte> footer = file.Footer.Bytes;
         Assert.Equal((min, minExact), (Encoding.UTF8.GetString(statistics.MinValue.Of(footer)), statistics.IsMinValueExact));
@@ -35,7 +35,7 @@ public sealed class StatisticsTests
         {
             for (int column = 0; column < file.Leaves.Length; column++)
             {
-                ColumnStatistics statistics = file.Footer.Chunk(group, column).Statistics;
+                ColumnStatistics statistics = file.Chunks.Chunk(group, column).Statistics;
                 ColumnEntries entries = new();
                 file.Read(group, column, entries);
                 long nans = entries.Values.OfType<byte[]>().Count(value => file.Leaves[column].Type switch
@@ -66,7 +66,7 @@ public sealed class StatisticsTests
         {
             for (int column = 0; column < file.Leaves.Length; column++)
             {
-                ColumnChunkMetadata chunk = file.Footer.Chunk(group, column);
+                ColumnChunkMetadata chunk = file.Chunks.Chunk(group, column);
                 Assert.False(chunk.HasFilePath);
                 Assert.Equal(file.Leaves[column].Path.Length, chunk.PathLength);
                 ThriftCompactReader path = new(chunk.PathInSchema.Of(chunk.Source.Span));
@@ -150,8 +150,9 @@ public sealed class StatisticsTests
     [Fact]
     public void AFootersHeldBytesCoverItsOwn()
     {
-        ParquetFooter footer = WholeFile.Open(ReferenceFiles.Read("data/alltypes_plain.parquet")).Footer;
-        Assert.True(footer.HeldBytes > footer.Bytes.Length + (footer.RowGroups[0].ColumnCount * sizeof(int)));
+        WholeFile file = WholeFile.Open(ReferenceFiles.Read("data/alltypes_plain.parquet"));
+        ParquetFooter footer = file.Footer;
+        Assert.True(file.Chunks.HeldBytes > footer.Bytes.Length + (footer.RowGroups[0].ColumnCount * sizeof(int)));
         Assert.All(footer.RowGroups, group => Assert.True(group.TotalByteSize > 0 && group.ColumnsStart > 0));
     }
 

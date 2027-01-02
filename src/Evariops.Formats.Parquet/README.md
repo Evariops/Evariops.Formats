@@ -27,7 +27,7 @@ int length = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(file.Length - 8)
 ParquetFooter footer = ParquetFooter.Read(file.AsMemory(file.Length - 8 - length, length));
 
 // The second column of the first row group: INT32, required, uncompressed, in one page.
-ColumnChunkMetadata chunk = footer.Chunk(rowGroup: 0, column: 1);
+ColumnChunkMetadata chunk = new ChunkDirectory(footer).Chunk(rowGroup: 0, column: 1);
 ReadOnlySpan<byte> bytes = file.AsSpan((int)chunk.Start);
 PageHeader page = PageHeader.Read(bytes);
 
@@ -41,7 +41,7 @@ A real reader also checks what it slices, decompresses, and reads the levels tha
 
 | Namespace | What is in it |
 |:--|:--|
-| `Metadata` | the footer, indexed rather than read whole; column chunks, statistics, page headers, the offset and column indexes, Bloom filter headers |
+| `Metadata` | the footer, read by indexing it rather than whole, and written; column chunks, statistics, page headers, the offset and column indexes, Bloom filter headers |
 | `Encodings` | PLAIN's big-endian decimals, the RLE and bit-packing hybrid, the deprecated BIT_PACKED, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT, ALP |
 | `Codecs` | Snappy, both ways; GZIP and DEFLATE, decompression |
 | `Encryption` | the modules of AES_GCM_V1 and AES_GCM_CTR_V1, their AAD, the file's algorithm |
@@ -51,7 +51,7 @@ A real reader also checks what it slices, decompresses, and reads the levels tha
 What it leaves to its caller:
 
 - **ZSTD, LZ4_RAW, Brotli, and GZIP's compression**: the runtime and packages such as [ManagedCompressions](https://www.nuget.org/profiles/Evariops) have them, and which one to use, at which level, in how much memory, is the caller's choice.
-- **The keys of an encrypted file**: where they come from and how long they live. `ParquetFooter` asks for a column's metadata through `IChunkMetadataDecryptor`.
+- **The keys of an encrypted file**: where they come from and how long they live. `ChunkDirectory` asks for a column's metadata through `IChunkMetadataDecryptor`.
 - **ALP's search**: `Alp.WriteVector` writes a vector from values already encoded as integers.
 
 ## Files nobody vouches for

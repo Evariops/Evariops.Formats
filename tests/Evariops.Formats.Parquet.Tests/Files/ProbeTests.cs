@@ -47,7 +47,7 @@ public sealed class ProbeTests
                 ColumnChunkMetadata chunk;
                 try
                 {
-                    chunk = footer.Chunk(group, column);
+                    chunk = new ChunkDirectory(footer).Chunk(group, column);
                 }
                 catch (Exception e)
                 {

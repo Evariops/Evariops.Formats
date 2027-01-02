@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Metadata;
 
@@ -55,25 +56,27 @@ public sealed class GeospatialStatistics
     /// <exception cref="ParquetFormatException">The box lacks one of its four required bounds.</exception>
     public static GeospatialStatistics Read(ReadOnlySpan<byte> bytes)
     {
+        const uint XAndY = 0b0001_1110, Z = 0b0110_0000, M = 0b1_1000_0000;
         ThriftCompactReader reader = new(bytes);
         bool box = false;
-        double[] bounds = [double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN];
-        int found = 0;
+        Span<double> bounds = stackalloc double[8];
+        bounds.Fill(double.NaN);
+        uint found = 0;
         int[]? types = null;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
             switch (id)
             {
-                case 1 when type == ThriftType.Struct:
+                case Ids.GeospatialStatistics.Bbox when type == ThriftType.Struct:
                     box = true;
                     short inner = reader.EnterStruct();
                     while (reader.ReadFieldHeader(out ThriftType boundType, out short bound))
                     {
-                        if (bound is >= 1 and <= 8 && boundType == ThriftType.Double)
+                        if (bound is >= Ids.BoundingBox.XMin and <= Ids.BoundingBox.MMax && boundType == ThriftType.Double)
                         {
-                            bounds[bound - 1] = reader.ReadDouble();
-                            found |= 1 << (bound - 1);
+                            bounds[bound - Ids.BoundingBox.XMin] = reader.ReadDouble();
+                            found |= FieldSet.Of(bound);
                         }
                         else
                         {
@@ -84,16 +87,13 @@ public sealed class GeospatialStatistics
                     reader.ExitStruct(inner);
                     break;
 
-                case 2 when type == ThriftType.List:
-                    int count = reader.ReadListHeader(out ThriftType element);
-                    ThriftCompactReader.Expect(element, ThriftType.I32);
-                    List<int> codes = [];
-                    for (int i = 0; i < count; i++)
+                case Ids.GeospatialStatistics.GeospatialTypes when type == ThriftType.List:
+                    types = new int[reader.ReadListHeader(type, ThriftType.I32)];
+                    for (int i = 0; i < types.Length; i++)
                     {
-                        codes.Add(reader.ReadI32());
+                        types[i] = reader.ReadI32();
                     }
 
-                    types = [.. codes];
                     break;
 
                 default:
@@ -103,9 +103,9 @@ public sealed class GeospatialStatistics
         }
 
         reader.ExitStruct(saved);
-        if (box && (found & 0x0F) != 0x0F)
+        if (box)
         {
-            ParquetThrow.Format("A bounding box lacks one of xmin, xmax, ymin and ymax.");
+            FieldSet.Require(found, XAndY, "A bounding box lacks one of xmin, xmax, ymin and ymax.");
         }
 
         return new GeospatialStatistics
@@ -115,10 +115,10 @@ public sealed class GeospatialStatistics
             XMax = bounds[1],
             YMin = bounds[2],
             YMax = bounds[3],
-            HasZ = (found & 0x30) == 0x30,
+            HasZ = (found & Z) == Z,
             ZMin = bounds[4],
             ZMax = bounds[5],
-            HasM = (found & 0xC0) == 0xC0,
+            HasM = (found & M) == M,
             MMin = bounds[6],
             MMax = bounds[7],
             Types = types,
@@ -131,21 +131,21 @@ public sealed class GeospatialStatistics
         short saved = writer.BeginStructField(id);
         if (HasBox)
         {
-            short box = writer.BeginStructField(1);
-            writer.WriteDoubleField(1, XMin);
-            writer.WriteDoubleField(2, XMax);
-            writer.WriteDoubleField(3, YMin);
-            writer.WriteDoubleField(4, YMax);
+            short box = writer.BeginStructField(Ids.GeospatialStatistics.Bbox);
+            writer.WriteDoubleField(Ids.BoundingBox.XMin, XMin);
+            writer.WriteDoubleField(Ids.BoundingBox.XMin + 1, XMax);
+            writer.WriteDoubleField(Ids.BoundingBox.XMin + 2, YMin);
+            writer.WriteDoubleField(Ids.BoundingBox.XMin + 3, YMax);
             if (HasZ)
             {
-                writer.WriteDoubleField(5, ZMin);
-                writer.WriteDoubleField(6, ZMax);
+                writer.WriteDoubleField(Ids.BoundingBox.ZMin, ZMin);
+                writer.WriteDoubleField(Ids.BoundingBox.ZMin + 1, ZMax);
             }
 
             if (HasM)
             {
-                writer.WriteDoubleField(7, MMin);
-                writer.WriteDoubleField(8, MMax);
+                writer.WriteDoubleField(Ids.BoundingBox.MMin, MMin);
+                writer.WriteDoubleField(Ids.BoundingBox.MMax, MMax);
             }
 
             writer.EndStruct(box);
@@ -153,7 +153,7 @@ public sealed class GeospatialStatistics
 
         if (Types is { } types)
         {
-            writer.WriteListField(2, ThriftType.I32, types.Length);
+            writer.WriteListField(Ids.GeospatialStatistics.GeospatialTypes, ThriftType.I32, types.Length);
             foreach (int code in types)
             {
                 writer.WriteI32Element(code);

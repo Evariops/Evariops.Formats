@@ -19,11 +19,9 @@ public sealed class EncryptedChunkTests
     {
         byte[] own = Struct((ref ThriftCompactWriter writer) => Metadata(ref writer, ParquetEncoding.DeltaBinaryPacked, copy: false));
         ParquetFooter footer = ParquetFooter.Read(Footer());
-        Assert.Equal((50, 50, 1u << (int)ParquetEncoding.Plain, 70), Said(footer.Chunk(0, 0)));
+        Assert.Equal((50, 50, 1u << (int)ParquetEncoding.Plain, 70), Said(new ChunkDirectory(footer).Chunk(0, 0)));
 
-        footer = ParquetFooter.Read(Footer());
-        footer.Decryptor = new Given(own);
-        ColumnChunkMetadata chunk = footer.Chunk(0, 0);
+        ColumnChunkMetadata chunk = new ChunkDirectory(footer, new Given(own)).Chunk(0, 0);
         Assert.Equal((-1, 100, 1u << (int)ParquetEncoding.DeltaBinaryPacked, -1), Said(chunk));
         Assert.False(chunk.HasDictionaryPage || chunk.Statistics.IsPresent || chunk.Hidden);
         Assert.Equal((ChunkCrypto.FooterKey, 300L, 30, 400L, 40), (chunk.Crypto, chunk.OffsetIndexOffset, chunk.OffsetIndexLength, chunk.ColumnIndexOffset, chunk.ColumnIndexLength));

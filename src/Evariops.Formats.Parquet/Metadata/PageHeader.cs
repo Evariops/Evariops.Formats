@@ -1,5 +1,6 @@
 using System;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Metadata;
 
@@ -10,7 +11,8 @@ namespace Evariops.Formats.Parquet.Metadata;
 /// <remarks>
 /// Encodings are kept as the numbers the file wrote: a number this build does not know is refused by
 /// the decode that needs it, not by the header. Page statistics are not decoded; their place in the
-/// header is kept for a reader that wants them.
+/// header is kept for a reader that wants them. A v2 page's levels are held to its size here, so that
+/// what follows cuts them without a check.
 /// </remarks>
 public struct PageHeader
 {
@@ -59,11 +61,8 @@ public struct PageHeader
     /// <summary>Whether a dictionary page's entries ascend.</summary>
     public bool IsSorted;
 
-    /// <summary>Where the page's statistics start in its header, or -1.</summary>
-    public int StatisticsStart;
-
-    /// <summary>The length of the page's statistics in its header.</summary>
-    public int StatisticsLength;
+    /// <summary>The page's <c>Statistics</c>, a range of the header's bytes.</summary>
+    public ByteRange Statistics;
 
     /// <summary>The header's own length, in bytes: where the page's data starts after it.</summary>
     public int HeaderLength;
@@ -71,56 +70,53 @@ public struct PageHeader
     /// <summary>Whether this is a data page, of either version.</summary>
     public readonly bool IsDataPage => Type is PageType.DataPage or PageType.DataPageV2;
 
+    /// <summary>The bytes of a v2 data page's levels, both kinds: where its values start.</summary>
+    public readonly int LevelsLength => RepetitionLevelsLength + DefinitionLevelsLength;
+
+    private const uint Required = (1u << Ids.PageHeader.Type) | (1u << Ids.PageHeader.UncompressedPageSize) | (1u << Ids.PageHeader.CompressedPageSize);
+
+    /// <summary>The structs of a kind's own fields, one a kind: they fill the same fields here.</summary>
+    private const uint Kinds = (1u << Ids.PageHeader.DataPageHeader) | (1u << Ids.PageHeader.DictionaryPageHeader) | (1u << Ids.PageHeader.DataPageHeaderV2);
+
     /// <summary>Reads a page header from the start of <paramref name="bytes"/>.</summary>
+    /// <exception cref="ParquetFormatException">The header is cut short, lacks a field the standard requires, or declares what no page holds.</exception>
     public static PageHeader Read(ReadOnlySpan<byte> bytes)
     {
         ThriftCompactReader reader = new(bytes);
         PageHeader header = default;
-        header.StatisticsStart = -1;
+        header.Statistics = ByteRange.None;
         header.IsCompressed = true;
-        bool hasType = false, hasUncompressed = false, hasCompressed = false;
-
-        // The structs of a kind's own fields the header carries, whatever their place from its type: a bit per field id.
-        int kinds = 0;
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.Type = (PageType)reader.ReadI32();
-                    hasType = true;
+                case Ids.PageHeader.Type:
+                    header.Type = (PageType)reader.ReadI32(type);
                     break;
-                case 2:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.UncompressedPageSize = reader.ReadI32();
-                    hasUncompressed = true;
+                case Ids.PageHeader.UncompressedPageSize:
+                    header.UncompressedPageSize = reader.ReadI32(type);
                     break;
-                case 3:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.CompressedPageSize = reader.ReadI32();
-                    hasCompressed = true;
+                case Ids.PageHeader.CompressedPageSize:
+                    header.CompressedPageSize = reader.ReadI32(type);
                     break;
-                case 4:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
+                case Ids.PageHeader.Crc when type == ThriftType.I32:
                     header.Crc = reader.ReadI32();
                     header.HasCrc = true;
                     break;
-                case 5:
+                case Ids.PageHeader.DataPageHeader:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     ReadDataPageHeader(ref reader, ref header);
-                    kinds |= 1 << 5;
                     break;
-                case 7:
+                case Ids.PageHeader.DictionaryPageHeader:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     ReadDictionaryPageHeader(ref reader, ref header);
-                    kinds |= 1 << 7;
                     break;
-                case 8:
+                case Ids.PageHeader.DataPageHeaderV2:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     ReadDataPageHeaderV2(ref reader, ref header);
-                    kinds |= 1 << 8;
                     break;
                 default:
                     reader.Skip(type);
@@ -129,68 +125,68 @@ public struct PageHeader
         }
 
         reader.ExitStruct(saved);
-        if (!hasType || !hasUncompressed || !hasCompressed)
-        {
-            ParquetThrow.Format("A page header lacks its type or one of its sizes.");
-        }
-
+        FieldSet.Require(read, Required, "A page header lacks its type or one of its sizes.");
         if (header.UncompressedPageSize < 0 || header.CompressedPageSize < 0)
         {
             ParquetThrow.Format("A page header declares a negative size.");
         }
 
-        int own = header.Type switch
+        RequireOwnKind(header.Type, read & Kinds);
+        if (header.Type == PageType.DataPageV2 && Math.Min(header.CompressedPageSize, header.UncompressedPageSize) - (long)header.RepetitionLevelsLength < header.DefinitionLevelsLength)
         {
-            PageType.DataPage => 1 << 5,
-            PageType.DictionaryPage => 1 << 7,
-            PageType.DataPageV2 => 1 << 8,
-            _ => 0,
-        };
-        if (own != 0 && kinds != own)
-        {
-            // Two kinds' fields land on the same ones here: a page of both is no page of either.
-            ParquetThrow.Format((kinds & own) == 0
-                ? $"A {header.Type} page lacks the header of its kind."
-                : $"A {header.Type} page carries the header of another kind beside its own.");
+            ParquetThrow.Format($"A v2 data page declares {header.RepetitionLevelsLength} and {header.DefinitionLevelsLength} bytes of levels, past its own size.");
         }
 
         header.HeaderLength = reader.Position;
         return header;
     }
 
+    /// <summary>
+    /// Holds a page to the struct of its kind, and to no other's: wherever it lies from the type, which Thrift lets a writer put
+    /// after it. A page of a kind this build does not know needs none.
+    /// </summary>
+    private static void RequireOwnKind(PageType type, uint kinds)
+    {
+        uint own = type switch
+        {
+            PageType.DataPage => 1u << Ids.PageHeader.DataPageHeader,
+            PageType.DictionaryPage => 1u << Ids.PageHeader.DictionaryPageHeader,
+            PageType.DataPageV2 => 1u << Ids.PageHeader.DataPageHeaderV2,
+            _ => kinds,
+        };
+        if (kinds != own)
+        {
+            ParquetThrow.Format((kinds & own) == 0
+                ? $"A {type} page lacks the header of its kind."
+                : $"A {type} page carries the header of another kind beside its own.");
+        }
+    }
+
     private static void ReadDataPageHeader(ref ThriftCompactReader reader, ref PageHeader header)
     {
-        bool hasCount = false, hasEncoding = false, hasDefinition = false, hasRepetition = false;
+        const uint RequiredHere = (1u << Ids.DataPageHeader.NumValues) | (1u << Ids.DataPageHeader.Encoding)
+            | (1u << Ids.DataPageHeader.DefinitionLevelEncoding) | (1u << Ids.DataPageHeader.RepetitionLevelEncoding);
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.ValueCount = reader.ReadI32();
-                    hasCount = true;
+                case Ids.DataPageHeader.NumValues:
+                    header.ValueCount = reader.ReadI32(type);
                     break;
-                case 2:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.Encoding = (ParquetEncoding)reader.ReadI32();
-                    hasEncoding = true;
+                case Ids.DataPageHeader.Encoding:
+                    header.Encoding = (ParquetEncoding)reader.ReadI32(type);
                     break;
-                case 3:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.DefinitionLevelEncoding = (ParquetEncoding)reader.ReadI32();
-                    hasDefinition = true;
+                case Ids.DataPageHeader.DefinitionLevelEncoding:
+                    header.DefinitionLevelEncoding = (ParquetEncoding)reader.ReadI32(type);
                     break;
-                case 4:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.RepetitionLevelEncoding = (ParquetEncoding)reader.ReadI32();
-                    hasRepetition = true;
+                case Ids.DataPageHeader.RepetitionLevelEncoding:
+                    header.RepetitionLevelEncoding = (ParquetEncoding)reader.ReadI32(type);
                     break;
-                case 5:
-                    ThriftCompactReader.Expect(type, ThriftType.Struct);
-                    header.StatisticsStart = reader.Position;
-                    reader.Skip(type);
-                    header.StatisticsLength = reader.Position - header.StatisticsStart;
+                case Ids.DataPageHeader.Statistics when type == ThriftType.Struct:
+                    header.Statistics = reader.SkipRange(type);
                     break;
                 default:
                     reader.Skip(type);
@@ -199,11 +195,7 @@ public struct PageHeader
         }
 
         reader.ExitStruct(saved);
-        if (!hasCount || !hasEncoding || !hasDefinition || !hasRepetition)
-        {
-            ParquetThrow.Format("A data page header lacks one of its required fields.");
-        }
-
+        FieldSet.Require(read, RequiredHere, "A data page header lacks one of its required fields.");
         if (header.ValueCount < 0)
         {
             ParquetThrow.Format("A data page declares a negative value count.");
@@ -212,23 +204,21 @@ public struct PageHeader
 
     private static void ReadDictionaryPageHeader(ref ThriftCompactReader reader, ref PageHeader header)
     {
-        bool hasCount = false, hasEncoding = false;
+        const uint RequiredHere = (1u << Ids.DictionaryPageHeader.NumValues) | (1u << Ids.DictionaryPageHeader.Encoding);
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.ValueCount = reader.ReadI32();
-                    hasCount = true;
+                case Ids.DictionaryPageHeader.NumValues:
+                    header.ValueCount = reader.ReadI32(type);
                     break;
-                case 2:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.Encoding = (ParquetEncoding)reader.ReadI32();
-                    hasEncoding = true;
+                case Ids.DictionaryPageHeader.Encoding:
+                    header.Encoding = (ParquetEncoding)reader.ReadI32(type);
                     break;
-                case 3:
+                case Ids.DictionaryPageHeader.IsSorted when ThriftCompactReader.IsBoolean(type):
                     header.IsSorted = ThriftCompactReader.BooleanField(type);
                     break;
                 default:
@@ -238,11 +228,7 @@ public struct PageHeader
         }
 
         reader.ExitStruct(saved);
-        if (!hasCount || !hasEncoding)
-        {
-            ParquetThrow.Format("A dictionary page header lacks one of its required fields.");
-        }
-
+        FieldSet.Require(read, RequiredHere, "A dictionary page header lacks one of its required fields.");
         if (header.ValueCount < 0)
         {
             ParquetThrow.Format("A dictionary page declares a negative entry count.");
@@ -251,50 +237,38 @@ public struct PageHeader
 
     private static void ReadDataPageHeaderV2(ref ThriftCompactReader reader, ref PageHeader header)
     {
-        int found = 0;
+        const uint RequiredHere = (1u << Ids.DataPageHeaderV2.NumValues) | (1u << Ids.DataPageHeaderV2.NumNulls) | (1u << Ids.DataPageHeaderV2.NumRows)
+            | (1u << Ids.DataPageHeaderV2.Encoding) | (1u << Ids.DataPageHeaderV2.DefinitionLevelsByteLength) | (1u << Ids.DataPageHeaderV2.RepetitionLevelsByteLength);
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.ValueCount = reader.ReadI32();
-                    found |= 1;
+                case Ids.DataPageHeaderV2.NumValues:
+                    header.ValueCount = reader.ReadI32(type);
                     break;
-                case 2:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.NullCount = reader.ReadI32();
-                    found |= 2;
+                case Ids.DataPageHeaderV2.NumNulls:
+                    header.NullCount = reader.ReadI32(type);
                     break;
-                case 3:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.RowCount = reader.ReadI32();
-                    found |= 4;
+                case Ids.DataPageHeaderV2.NumRows:
+                    header.RowCount = reader.ReadI32(type);
                     break;
-                case 4:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.Encoding = (ParquetEncoding)reader.ReadI32();
-                    found |= 8;
+                case Ids.DataPageHeaderV2.Encoding:
+                    header.Encoding = (ParquetEncoding)reader.ReadI32(type);
                     break;
-                case 5:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.DefinitionLevelsLength = reader.ReadI32();
-                    found |= 16;
+                case Ids.DataPageHeaderV2.DefinitionLevelsByteLength:
+                    header.DefinitionLevelsLength = reader.ReadI32(type);
                     break;
-                case 6:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    header.RepetitionLevelsLength = reader.ReadI32();
-                    found |= 32;
+                case Ids.DataPageHeaderV2.RepetitionLevelsByteLength:
+                    header.RepetitionLevelsLength = reader.ReadI32(type);
                     break;
-                case 7:
+                case Ids.DataPageHeaderV2.IsCompressed:
                     header.IsCompressed = ThriftCompactReader.BooleanField(type);
                     break;
-                case 8:
-                    ThriftCompactReader.Expect(type, ThriftType.Struct);
-                    header.StatisticsStart = reader.Position;
-                    reader.Skip(type);
-                    header.StatisticsLength = reader.Position - header.StatisticsStart;
+                case Ids.DataPageHeaderV2.Statistics when type == ThriftType.Struct:
+                    header.Statistics = reader.SkipRange(type);
                     break;
                 default:
                     reader.Skip(type);
@@ -303,11 +277,7 @@ public struct PageHeader
         }
 
         reader.ExitStruct(saved);
-        if (found != 63)
-        {
-            ParquetThrow.Format("A v2 data page header lacks one of its required fields.");
-        }
-
+        FieldSet.Require(read, RequiredHere, "A v2 data page header lacks one of its required fields.");
         if (header.ValueCount < 0 || header.NullCount < 0 || header.RowCount < 0
             || header.NullCount > header.ValueCount
             || header.DefinitionLevelsLength < 0 || header.RepetitionLevelsLength < 0)
@@ -324,48 +294,48 @@ public struct PageHeader
     public readonly void Write(ref ThriftCompactWriter writer, ReadOnlySpan<byte> extension)
     {
         short saved = writer.BeginStruct();
-        writer.WriteI32Field(1, (int)Type);
-        writer.WriteI32Field(2, UncompressedPageSize);
-        writer.WriteI32Field(3, CompressedPageSize);
+        writer.WriteI32Field(Ids.PageHeader.Type, (int)Type);
+        writer.WriteI32Field(Ids.PageHeader.UncompressedPageSize, UncompressedPageSize);
+        writer.WriteI32Field(Ids.PageHeader.CompressedPageSize, CompressedPageSize);
         if (HasCrc)
         {
-            writer.WriteI32Field(4, Crc);
+            writer.WriteI32Field(Ids.PageHeader.Crc, Crc);
         }
 
         switch (Type)
         {
             case PageType.DataPageV2:
-                short v2 = writer.BeginStructField(8);
-                writer.WriteI32Field(1, ValueCount);
-                writer.WriteI32Field(2, NullCount);
-                writer.WriteI32Field(3, RowCount);
-                writer.WriteI32Field(4, (int)Encoding);
-                writer.WriteI32Field(5, DefinitionLevelsLength);
-                writer.WriteI32Field(6, RepetitionLevelsLength);
+                short v2 = writer.BeginStructField(Ids.PageHeader.DataPageHeaderV2);
+                writer.WriteI32Field(Ids.DataPageHeaderV2.NumValues, ValueCount);
+                writer.WriteI32Field(Ids.DataPageHeaderV2.NumNulls, NullCount);
+                writer.WriteI32Field(Ids.DataPageHeaderV2.NumRows, RowCount);
+                writer.WriteI32Field(Ids.DataPageHeaderV2.Encoding, (int)Encoding);
+                writer.WriteI32Field(Ids.DataPageHeaderV2.DefinitionLevelsByteLength, DefinitionLevelsLength);
+                writer.WriteI32Field(Ids.DataPageHeaderV2.RepetitionLevelsByteLength, RepetitionLevelsLength);
                 if (!IsCompressed)
                 {
-                    writer.WriteBooleanField(7, false);
+                    writer.WriteBooleanField(Ids.DataPageHeaderV2.IsCompressed, false);
                 }
 
                 writer.EndStruct(v2);
                 break;
             case PageType.DictionaryPage:
-                short dictionary = writer.BeginStructField(7);
-                writer.WriteI32Field(1, ValueCount);
-                writer.WriteI32Field(2, (int)Encoding);
+                short dictionary = writer.BeginStructField(Ids.PageHeader.DictionaryPageHeader);
+                writer.WriteI32Field(Ids.DictionaryPageHeader.NumValues, ValueCount);
+                writer.WriteI32Field(Ids.DictionaryPageHeader.Encoding, (int)Encoding);
                 if (IsSorted)
                 {
-                    writer.WriteBooleanField(3, true);
+                    writer.WriteBooleanField(Ids.DictionaryPageHeader.IsSorted, true);
                 }
 
                 writer.EndStruct(dictionary);
                 break;
             case PageType.DataPage:
-                short v1 = writer.BeginStructField(5);
-                writer.WriteI32Field(1, ValueCount);
-                writer.WriteI32Field(2, (int)Encoding);
-                writer.WriteI32Field(3, (int)DefinitionLevelEncoding);
-                writer.WriteI32Field(4, (int)RepetitionLevelEncoding);
+                short v1 = writer.BeginStructField(Ids.PageHeader.DataPageHeader);
+                writer.WriteI32Field(Ids.DataPageHeader.NumValues, ValueCount);
+                writer.WriteI32Field(Ids.DataPageHeader.Encoding, (int)Encoding);
+                writer.WriteI32Field(Ids.DataPageHeader.DefinitionLevelEncoding, (int)DefinitionLevelEncoding);
+                writer.WriteI32Field(Ids.DataPageHeader.RepetitionLevelEncoding, (int)RepetitionLevelEncoding);
                 writer.EndStruct(v1);
                 break;
             default:

@@ -27,9 +27,7 @@ internal sealed class FileKeys(IReadOnlyDictionary<string, byte[]> keys, string 
     internal ParquetFooter OpenEncryptedFooter(ReadOnlyMemory<byte> bytes)
     {
         Take(FileCrypto.ReadFileCryptoMetaData(bytes.Span, out int length));
-        ParquetFooter footer = ParquetFooter.Read(Gcm(Key(Crypto.KeyMetadata), bytes.Span[length..], ModuleType.Footer, -1, -1, -1, out _));
-        footer.Decryptor = this;
-        return footer;
+        return ParquetFooter.Read(Gcm(Key(Crypto.KeyMetadata), bytes.Span[length..], ModuleType.Footer, -1, -1, -1, out _));
     }
 
     /// <summary>Whether <paramref name="signature"/>, a nonce and a tag, signs <paramref name="footer"/>.</summary>

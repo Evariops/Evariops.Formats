@@ -1,131 +1,8 @@
 using System;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Metadata;
-
-/// <summary>A range of the footer's bytes: where a structure, a binary or a list lies in it.</summary>
-public readonly record struct ByteRange(int Start, int Length)
-{
-    /// <summary>The range of an absent field.</summary>
-    public static readonly ByteRange None = new(-1, 0);
-
-    /// <summary>Whether there is a field here at all.</summary>
-    public bool IsPresent => Start >= 0;
-
-    /// <summary>The bytes of the range in <paramref name="footer"/>; none when the field is absent.</summary>
-    public ReadOnlySpan<byte> Of(ReadOnlySpan<byte> footer) => IsPresent ? footer.Slice(Start, Length) : default;
-}
-
-/// <summary>
-/// A column chunk's <c>Statistics</c>, its bounds left as ranges of the footer's bytes: they are
-/// plain-encoded values whose meaning depends on the column's type and order, read when a plan
-/// needs them.
-/// </summary>
-public struct ColumnStatistics
-{
-    /// <summary>Whether there are statistics at all.</summary>
-    public bool IsPresent;
-
-    /// <summary>The deprecated maximum, whose order no writer agreed on for every type.</summary>
-    public ByteRange LegacyMax;
-
-    /// <summary>The deprecated minimum.</summary>
-    public ByteRange LegacyMin;
-
-    /// <summary>Whether the nulls are counted.</summary>
-    public bool HasNullCount;
-
-    /// <summary>The nulls, where <see cref="HasNullCount"/>.</summary>
-    public long NullCount;
-
-    /// <summary>Whether the distinct values are counted.</summary>
-    public bool HasDistinctCount;
-
-    /// <summary>The distinct values, where <see cref="HasDistinctCount"/>.</summary>
-    public long DistinctCount;
-
-    /// <summary>The upper bound, in PLAIN form.</summary>
-    public ByteRange MaxValue;
-
-    /// <summary>The lower bound, in PLAIN form.</summary>
-    public ByteRange MinValue;
-
-    /// <summary>Whether <see cref="MaxValue"/> is a value of the column, not only a bound.</summary>
-    public bool IsMaxValueExact;
-
-    /// <summary>Whether <see cref="MinValue"/> is a value of the column, not only a bound.</summary>
-    public bool IsMinValueExact;
-
-    /// <summary>Whether the NaN are counted.</summary>
-    public bool HasNanCount;
-
-    /// <summary>The NaN, where <see cref="HasNanCount"/>.</summary>
-    public long NanCount;
-
-    /// <summary>Reads a <c>Statistics</c> whose struct starts at <paramref name="origin"/> in the footer.</summary>
-    public static ColumnStatistics Read(ref ThriftCompactReader reader, int origin)
-    {
-        ColumnStatistics statistics = default;
-        statistics.IsPresent = true;
-        statistics.LegacyMax = ByteRange.None;
-        statistics.LegacyMin = ByteRange.None;
-        statistics.MaxValue = ByteRange.None;
-        statistics.MinValue = ByteRange.None;
-        short saved = reader.EnterStruct();
-        while (reader.ReadFieldHeader(out ThriftType type, out short id))
-        {
-            switch (id)
-            {
-                case 1:
-                    statistics.LegacyMax = ReadRange(ref reader, type, origin);
-                    break;
-                case 2:
-                    statistics.LegacyMin = ReadRange(ref reader, type, origin);
-                    break;
-                case 3:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    statistics.NullCount = reader.ReadI64();
-                    statistics.HasNullCount = statistics.NullCount >= 0;
-                    break;
-                case 4:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    statistics.DistinctCount = reader.ReadI64();
-                    statistics.HasDistinctCount = statistics.DistinctCount >= 0;
-                    break;
-                case 5:
-                    statistics.MaxValue = ReadRange(ref reader, type, origin);
-                    break;
-                case 6:
-                    statistics.MinValue = ReadRange(ref reader, type, origin);
-                    break;
-                case 7:
-                    statistics.IsMaxValueExact = ThriftCompactReader.BooleanField(type);
-                    break;
-                case 8:
-                    statistics.IsMinValueExact = ThriftCompactReader.BooleanField(type);
-                    break;
-                case 9:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    statistics.NanCount = reader.ReadI64();
-                    statistics.HasNanCount = statistics.NanCount >= 0;
-                    break;
-                default:
-                    reader.Skip(type);
-                    break;
-            }
-        }
-
-        reader.ExitStruct(saved);
-        return statistics;
-    }
-
-    private static ByteRange ReadRange(ref ThriftCompactReader reader, ThriftType type, int origin)
-    {
-        ThriftCompactReader.Expect(type, ThriftType.Binary);
-        int length = reader.ReadBinary().Length;
-        return new ByteRange(origin + reader.Position - length, length);
-    }
-}
 
 /// <summary>How a column chunk is encrypted, as its <c>crypto_metadata</c> says.</summary>
 public enum ChunkCrypto : byte
@@ -254,32 +131,32 @@ public struct ColumnChunkMetadata
         {
             switch (id)
             {
-                case 1 when type == ThriftType.Binary:
-                    chunk.HasFilePath = reader.ReadBinary().Length > 0;
+                case Ids.ColumnChunk.FilePath:
+                    chunk.HasFilePath = reader.ReadBinary(type).Length > 0;
                     break;
-                case 3:
+                case Ids.ColumnChunk.MetaData:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     ReadColumnMetaData(ref reader, ref chunk, origin);
                     hasMetadata = true;
                     break;
-                case 4 when type == ThriftType.I64:
+                case Ids.ColumnChunk.OffsetIndexOffset when type == ThriftType.I64:
                     chunk.OffsetIndexOffset = reader.ReadI64();
                     break;
-                case 5 when type == ThriftType.I32:
+                case Ids.ColumnChunk.OffsetIndexLength when type == ThriftType.I32:
                     chunk.OffsetIndexLength = reader.ReadI32();
                     break;
-                case 6 when type == ThriftType.I64:
+                case Ids.ColumnChunk.ColumnIndexOffset when type == ThriftType.I64:
                     chunk.ColumnIndexOffset = reader.ReadI64();
                     break;
-                case 7 when type == ThriftType.I32:
+                case Ids.ColumnChunk.ColumnIndexLength when type == ThriftType.I32:
                     chunk.ColumnIndexLength = reader.ReadI32();
                     break;
-                case 8 when type == ThriftType.Struct:
+                case Ids.ColumnChunk.CryptoMetadata:
+                    ThriftCompactReader.Expect(type, ThriftType.Struct);
                     ReadCrypto(ref reader, ref chunk, origin);
                     break;
-                case 9 when type == ThriftType.Binary:
-                    int length = reader.ReadBinary().Length;
-                    chunk.EncryptedMetadata = new ByteRange(origin + reader.Position - length, length);
+                case Ids.ColumnChunk.EncryptedColumnMetadata:
+                    chunk.EncryptedMetadata = reader.ReadBinaryRange(type, origin);
                     break;
                 default:
                     reader.Skip(type);
@@ -347,19 +224,18 @@ public struct ColumnChunkMetadata
         {
             switch (id)
             {
-                case 1 when type == ThriftType.Struct:
+                case Ids.ColumnCryptoMetaData.EncryptionWithFooterKey when type == ThriftType.Struct:
                     chunk.Crypto = ChunkCrypto.FooterKey;
                     reader.Skip(type);
                     break;
-                case 2 when type == ThriftType.Struct:
+                case Ids.ColumnCryptoMetaData.EncryptionWithColumnKey when type == ThriftType.Struct:
                     chunk.Crypto = ChunkCrypto.ColumnKey;
                     short inner = reader.EnterStruct();
                     while (reader.ReadFieldHeader(out ThriftType memberType, out short member))
                     {
-                        if (member == 2 && memberType == ThriftType.Binary)
+                        if (member == Ids.EncryptionWithColumnKey.KeyMetadata)
                         {
-                            int length = reader.ReadBinary().Length;
-                            chunk.KeyMetadata = new ByteRange(origin + reader.Position - length, length);
+                            chunk.KeyMetadata = reader.ReadBinaryRange(memberType, origin);
                         }
                         else
                         {
@@ -385,85 +261,66 @@ public struct ColumnChunkMetadata
 
     private static void ReadColumnMetaData(ref ThriftCompactReader reader, ref ColumnChunkMetadata chunk, int origin)
     {
-        int found = 0;
+        const uint Required = (1u << Ids.ColumnMetaData.Type) | (1u << Ids.ColumnMetaData.Encodings) | (1u << Ids.ColumnMetaData.PathInSchema) | (1u << Ids.ColumnMetaData.Codec)
+            | (1u << Ids.ColumnMetaData.NumValues) | (1u << Ids.ColumnMetaData.TotalUncompressedSize) | (1u << Ids.ColumnMetaData.TotalCompressedSize) | (1u << Ids.ColumnMetaData.DataPageOffset);
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    chunk.Type = (PhysicalType)reader.ReadI32();
-                    found |= 1;
+                case Ids.ColumnMetaData.Type:
+                    chunk.Type = (PhysicalType)reader.ReadI32(type);
                     break;
-                case 2:
-                    ThriftCompactReader.Expect(type, ThriftType.List);
-                    ReadEncodings(ref reader, ref chunk);
-                    found |= 2;
+                case Ids.ColumnMetaData.Encodings:
+                    ReadEncodings(ref reader, type, ref chunk);
                     break;
-                case 3:
-                    ThriftCompactReader.Expect(type, ThriftType.List);
+                case Ids.ColumnMetaData.PathInSchema:
                     int start = reader.Position;
-                    int count = reader.ReadListHeader(out ThriftType element);
-                    ThriftCompactReader.Expect(element, ThriftType.Binary);
-                    for (int i = 0; i < count; i++)
+                    chunk.PathLength = reader.ReadListHeader(type, ThriftType.Binary);
+                    for (int i = 0; i < chunk.PathLength; i++)
                     {
                         reader.ReadBinary();
                     }
 
                     chunk.PathInSchema = new ByteRange(origin + start, reader.Position - start);
-                    chunk.PathLength = count;
-                    found |= 4;
                     break;
-                case 4:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    chunk.Codec = (CompressionCodec)reader.ReadI32();
-                    found |= 8;
+                case Ids.ColumnMetaData.Codec:
+                    chunk.Codec = (CompressionCodec)reader.ReadI32(type);
                     break;
-                case 5:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    chunk.ValueCount = reader.ReadI64();
-                    found |= 16;
+                case Ids.ColumnMetaData.NumValues:
+                    chunk.ValueCount = reader.ReadI64(type);
                     break;
-                case 6:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    chunk.TotalUncompressedSize = reader.ReadI64();
-                    found |= 32;
+                case Ids.ColumnMetaData.TotalUncompressedSize:
+                    chunk.TotalUncompressedSize = reader.ReadI64(type);
                     break;
-                case 7:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    chunk.TotalCompressedSize = reader.ReadI64();
-                    found |= 64;
+                case Ids.ColumnMetaData.TotalCompressedSize:
+                    chunk.TotalCompressedSize = reader.ReadI64(type);
                     break;
-                case 9:
-                    ThriftCompactReader.Expect(type, ThriftType.I64);
-                    chunk.DataPageOffset = reader.ReadI64();
-                    found |= 128;
+                case Ids.ColumnMetaData.DataPageOffset:
+                    chunk.DataPageOffset = reader.ReadI64(type);
                     break;
-                case 11 when type == ThriftType.I64:
-                    chunk.DictionaryPageOffset = reader.ReadI64();
+                case Ids.ColumnMetaData.DictionaryPageOffset:
+                    chunk.DictionaryPageOffset = reader.ReadI64(type);
                     break;
-                case 12 when type == ThriftType.Struct:
+                case Ids.ColumnMetaData.Statistics when type == ThriftType.Struct:
                     chunk.Statistics = ColumnStatistics.Read(ref reader, origin);
                     break;
-                case 13 when type == ThriftType.List:
-                    ReadEncodingStats(ref reader, ref chunk);
+                case Ids.ColumnMetaData.EncodingStats when type == ThriftType.List:
+                    ReadEncodingStats(ref reader, type, ref chunk);
                     break;
-                case 14 when type == ThriftType.I64:
+                case Ids.ColumnMetaData.BloomFilterOffset when type == ThriftType.I64:
                     chunk.BloomFilterOffset = reader.ReadI64();
                     break;
-                case 15 when type == ThriftType.I32:
+                case Ids.ColumnMetaData.BloomFilterLength when type == ThriftType.I32:
                     chunk.BloomFilterLength = reader.ReadI32();
                     break;
-                case 16 when type == ThriftType.Struct:
-                    int sizeStart = reader.Position;
-                    reader.Skip(type);
-                    chunk.SizeStatistics = new ByteRange(origin + sizeStart, reader.Position - sizeStart);
+                case Ids.ColumnMetaData.SizeStatistics when type == ThriftType.Struct:
+                    chunk.SizeStatistics = reader.SkipRange(type, origin);
                     break;
-                case 17 when type == ThriftType.Struct:
-                    int geospatialStart = reader.Position;
-                    reader.Skip(type);
-                    chunk.GeospatialStatistics = new ByteRange(origin + geospatialStart, reader.Position - geospatialStart);
+                case Ids.ColumnMetaData.GeospatialStatistics when type == ThriftType.Struct:
+                    chunk.GeospatialStatistics = reader.SkipRange(type, origin);
                     break;
                 default:
                     reader.Skip(type);
@@ -472,21 +329,16 @@ public struct ColumnChunkMetadata
         }
 
         reader.ExitStruct(saved);
-        if (found != 255)
-        {
-            ParquetThrow.Format("A column chunk's metadata lacks one of its required fields.");
-        }
-
+        FieldSet.Require(read, Required, "A column chunk's metadata lacks one of its required fields.");
         if (chunk.ValueCount < 0 || chunk.TotalCompressedSize < 0 || chunk.TotalUncompressedSize < 0 || chunk.DataPageOffset < 0)
         {
             ParquetThrow.Format("A column chunk's metadata declares a negative count, size or offset.");
         }
     }
 
-    private static void ReadEncodings(ref ThriftCompactReader reader, ref ColumnChunkMetadata chunk)
+    private static void ReadEncodings(ref ThriftCompactReader reader, ThriftType type, ref ColumnChunkMetadata chunk)
     {
-        int count = reader.ReadListHeader(out ThriftType element);
-        ThriftCompactReader.Expect(element, ThriftType.I32);
+        int count = reader.ReadListHeader(type, ThriftType.I32);
         for (int i = 0; i < count; i++)
         {
             int encoding = reader.ReadI32();
@@ -501,43 +353,15 @@ public struct ColumnChunkMetadata
         }
     }
 
-    private static void ReadEncodingStats(ref ThriftCompactReader reader, ref ColumnChunkMetadata chunk)
+    private static void ReadEncodingStats(ref ThriftCompactReader reader, ThriftType list, ref ColumnChunkMetadata chunk)
     {
-        int count = reader.ReadListHeader(out ThriftType element);
-        ThriftCompactReader.Expect(element, ThriftType.Struct);
+        int count = reader.ReadListHeader(list, ThriftType.Struct);
         bool allDictionary = true;
         for (int i = 0; i < count; i++)
         {
-            int pageType = -1, encoding = -1, pages = 0;
-            short saved = reader.EnterStruct();
-            while (reader.ReadFieldHeader(out ThriftType type, out short id))
-            {
-                switch (id)
-                {
-                    case 1:
-                        ThriftCompactReader.Expect(type, ThriftType.I32);
-                        pageType = reader.ReadI32();
-                        break;
-                    case 2:
-                        ThriftCompactReader.Expect(type, ThriftType.I32);
-                        encoding = reader.ReadI32();
-                        break;
-                    case 3:
-                        ThriftCompactReader.Expect(type, ThriftType.I32);
-                        pages = reader.ReadI32();
-                        break;
-                    default:
-                        reader.Skip(type);
-                        break;
-                }
-            }
-
-            reader.ExitStruct(saved);
-            bool dataPage = pageType is (int)PageType.DataPage or (int)PageType.DataPageV2;
-            if (dataPage && pages > 0 && encoding is not ((int)ParquetEncoding.RleDictionary or (int)ParquetEncoding.PlainDictionary))
-            {
-                allDictionary = false;
-            }
+            PageEncodingStats stats = PageEncodingStats.Read(ref reader);
+            allDictionary &= stats.Type is not (PageType.DataPage or PageType.DataPageV2) || stats.Count <= 0
+                || stats.Encoding is ParquetEncoding.RleDictionary or ParquetEncoding.PlainDictionary;
         }
 
         chunk.HasEncodingStats = true;

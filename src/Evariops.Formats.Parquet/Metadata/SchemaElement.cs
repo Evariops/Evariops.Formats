@@ -1,5 +1,6 @@
 using System.Text;
 using Evariops.Formats.Parquet.Thrift;
+using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
 namespace Evariops.Formats.Parquet.Metadata;
 
@@ -36,12 +37,13 @@ public struct LogicalTypeInfo
     /// <summary>A <c>GEOGRAPHY</c>'s edge interpolation algorithm, or -1 for the default.</summary>
     public int EdgeAlgorithm;
 
+    /// <summary>No annotation: what an element without one reads as, and what an annotation starts from.</summary>
+    public static LogicalTypeInfo None => new() { VariantVersion = -1, EdgeAlgorithm = -1 };
+
     /// <summary>Reads the <c>LogicalType</c> union; a member this build does not know is <see cref="LogicalTypeKind.Unrecognized"/>.</summary>
     public static LogicalTypeInfo Read(ref ThriftCompactReader reader)
     {
-        LogicalTypeInfo info = default;
-        info.VariantVersion = -1;
-        info.EdgeAlgorithm = -1;
+        LogicalTypeInfo info = None;
         int members = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
@@ -104,21 +106,18 @@ public struct LogicalTypeInfo
 
     private static void ReadDecimal(ref ThriftCompactReader reader, ref LogicalTypeInfo info)
     {
-        int found = 0;
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    info.Scale = reader.ReadI32();
-                    found |= 1;
+                case Ids.DecimalType.Scale:
+                    info.Scale = reader.ReadI32(type);
                     break;
-                case 2:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    info.Precision = reader.ReadI32();
-                    found |= 2;
+                case Ids.DecimalType.Precision:
+                    info.Precision = reader.ReadI32(type);
                     break;
                 default:
                     reader.Skip(type);
@@ -127,28 +126,24 @@ public struct LogicalTypeInfo
         }
 
         reader.ExitStruct(saved);
-        if (found != 3)
-        {
-            ParquetThrow.Format("A DECIMAL annotation lacks its scale or its precision.");
-        }
+        FieldSet.Require(read, (1u << Ids.DecimalType.Scale) | (1u << Ids.DecimalType.Precision), "A DECIMAL annotation lacks its scale or its precision.");
     }
 
     private static void ReadTemporal(ref ThriftCompactReader reader, ref LogicalTypeInfo info)
     {
-        int found = 0;
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
+                case Ids.TemporalType.IsAdjustedToUtc:
                     info.IsAdjustedToUtc = ThriftCompactReader.BooleanField(type);
-                    found |= 1;
                     break;
-                case 2:
+                case Ids.TemporalType.Unit:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     info.Unit = ReadTimeUnit(ref reader);
-                    found |= 2;
                     break;
                 default:
                     reader.Skip(type);
@@ -157,10 +152,7 @@ public struct LogicalTypeInfo
         }
 
         reader.ExitStruct(saved);
-        if (found != 3)
-        {
-            ParquetThrow.Format($"A {info.Kind} annotation lacks its UTC adjustment or its unit.");
-        }
+        FieldSet.Require(read, (1u << Ids.TemporalType.IsAdjustedToUtc) | (1u << Ids.TemporalType.Unit), "A TIME or TIMESTAMP annotation lacks its UTC adjustment or its unit.");
 
         if (info.Unit == 0)
         {
@@ -191,20 +183,18 @@ public struct LogicalTypeInfo
 
     private static void ReadInteger(ref ThriftCompactReader reader, ref LogicalTypeInfo info)
     {
-        int found = 0;
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.Byte);
-                    info.BitWidth = (byte)reader.ReadByte();
-                    found |= 1;
+                case Ids.IntType.BitWidth:
+                    info.BitWidth = (byte)reader.ReadByte(type);
                     break;
-                case 2:
+                case Ids.IntType.IsSigned:
                     info.IsSigned = ThriftCompactReader.BooleanField(type);
-                    found |= 2;
                     break;
                 default:
                     reader.Skip(type);
@@ -213,10 +203,7 @@ public struct LogicalTypeInfo
         }
 
         reader.ExitStruct(saved);
-        if (found != 3)
-        {
-            ParquetThrow.Format("An INTEGER annotation lacks its width or its sign.");
-        }
+        FieldSet.Require(read, (1u << Ids.IntType.BitWidth) | (1u << Ids.IntType.IsSigned), "An INTEGER annotation lacks its width or its sign.");
     }
 
     private static void ReadVariant(ref ThriftCompactReader reader, ref LogicalTypeInfo info)
@@ -224,10 +211,9 @@ public struct LogicalTypeInfo
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
-            if (id == 1)
+            if (id == Ids.VariantType.SpecificationVersion)
             {
-                ThriftCompactReader.Expect(type, ThriftType.Byte);
-                info.VariantVersion = reader.ReadByte();
+                info.VariantVersion = reader.ReadByte(type);
             }
             else
             {
@@ -245,13 +231,11 @@ public struct LogicalTypeInfo
         {
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.Binary);
-                    info.Crs = Encoding.UTF8.GetString(reader.ReadBinary());
+                case Ids.GeospatialType.Crs:
+                    info.Crs = Encoding.UTF8.GetString(reader.ReadBinary(type));
                     break;
-                case 2 when info.Kind == LogicalTypeKind.Geography:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    info.EdgeAlgorithm = reader.ReadI32();
+                case Ids.GeospatialType.Algorithm when info.Kind == LogicalTypeKind.Geography:
+                    info.EdgeAlgorithm = reader.ReadI32(type);
                     break;
                 default:
                     reader.Skip(type);
@@ -270,25 +254,25 @@ public struct LogicalTypeInfo
         switch (Kind)
         {
             case LogicalTypeKind.Decimal:
-                writer.WriteI32Field(1, Scale);
-                writer.WriteI32Field(2, Precision);
+                writer.WriteI32Field(Ids.DecimalType.Scale, Scale);
+                writer.WriteI32Field(Ids.DecimalType.Precision, Precision);
                 break;
             case LogicalTypeKind.Time:
             case LogicalTypeKind.Timestamp:
-                writer.WriteBooleanField(1, IsAdjustedToUtc);
-                short unit = writer.BeginStructField(2);
+                writer.WriteBooleanField(Ids.TemporalType.IsAdjustedToUtc, IsAdjustedToUtc);
+                short unit = writer.BeginStructField(Ids.TemporalType.Unit);
                 short empty = writer.BeginStructField((short)Unit);
                 writer.EndStruct(empty);
                 writer.EndStruct(unit);
                 break;
             case LogicalTypeKind.Integer:
-                writer.WriteByteField(1, (sbyte)BitWidth);
-                writer.WriteBooleanField(2, IsSigned);
+                writer.WriteByteField(Ids.IntType.BitWidth, (sbyte)BitWidth);
+                writer.WriteBooleanField(Ids.IntType.IsSigned, IsSigned);
                 break;
             case LogicalTypeKind.Variant:
                 if (VariantVersion >= 0)
                 {
-                    writer.WriteByteField(1, (sbyte)VariantVersion);
+                    writer.WriteByteField(Ids.VariantType.SpecificationVersion, (sbyte)VariantVersion);
                 }
 
                 break;
@@ -296,12 +280,12 @@ public struct LogicalTypeInfo
             case LogicalTypeKind.Geography:
                 if (Crs is { } crs)
                 {
-                    writer.WriteStringField(1, crs);
+                    writer.WriteStringField(Ids.GeospatialType.Crs, crs);
                 }
 
                 if (Kind == LogicalTypeKind.Geography && EdgeAlgorithm >= 0)
                 {
-                    writer.WriteI32Field(2, EdgeAlgorithm);
+                    writer.WriteI32Field(Ids.GeospatialType.Algorithm, EdgeAlgorithm);
                 }
 
                 break;
@@ -363,55 +347,45 @@ public struct SchemaElement
         element.ConvertedType = -1;
         element.Scale = -1;
         element.Precision = -1;
-        element.LogicalType.VariantVersion = -1;
-        element.LogicalType.EdgeAlgorithm = -1;
-        bool hasName = false;
+        element.LogicalType = LogicalTypeInfo.None;
+        uint read = 0;
         short saved = reader.EnterStruct();
         while (reader.ReadFieldHeader(out ThriftType type, out short id))
         {
+            read |= FieldSet.Of(id);
             switch (id)
             {
-                case 1:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    element.Type = (PhysicalType)reader.ReadI32();
+                case Ids.SchemaElement.Type:
+                    element.Type = (PhysicalType)reader.ReadI32(type);
                     element.HasType = true;
                     break;
-                case 2:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    element.TypeLength = reader.ReadI32();
+                case Ids.SchemaElement.TypeLength:
+                    element.TypeLength = reader.ReadI32(type);
                     break;
-                case 3:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    element.Repetition = (FieldRepetition)reader.ReadI32();
+                case Ids.SchemaElement.RepetitionType:
+                    element.Repetition = (FieldRepetition)reader.ReadI32(type);
                     element.HasRepetition = true;
                     break;
-                case 4:
-                    ThriftCompactReader.Expect(type, ThriftType.Binary);
-                    element.Name = Encoding.UTF8.GetString(reader.ReadBinary());
-                    hasName = true;
+                case Ids.SchemaElement.Name:
+                    element.Name = Encoding.UTF8.GetString(reader.ReadBinary(type));
                     break;
-                case 5:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    element.ChildCount = reader.ReadI32();
+                case Ids.SchemaElement.NumChildren:
+                    element.ChildCount = reader.ReadI32(type);
                     break;
-                case 6:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    element.ConvertedType = reader.ReadI32();
+                case Ids.SchemaElement.ConvertedType:
+                    element.ConvertedType = reader.ReadI32(type);
                     break;
-                case 7:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    element.Scale = reader.ReadI32();
+                case Ids.SchemaElement.Scale:
+                    element.Scale = reader.ReadI32(type);
                     break;
-                case 8:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
-                    element.Precision = reader.ReadI32();
+                case Ids.SchemaElement.Precision:
+                    element.Precision = reader.ReadI32(type);
                     break;
-                case 9:
-                    ThriftCompactReader.Expect(type, ThriftType.I32);
+                case Ids.SchemaElement.FieldId when type == ThriftType.I32:
                     element.FieldId = reader.ReadI32();
                     element.HasFieldId = true;
                     break;
-                case 10:
+                case Ids.SchemaElement.LogicalType:
                     ThriftCompactReader.Expect(type, ThriftType.Struct);
                     element.LogicalType = LogicalTypeInfo.Read(ref reader);
                     break;
@@ -422,11 +396,7 @@ public struct SchemaElement
         }
 
         reader.ExitStruct(saved);
-        if (!hasName)
-        {
-            ParquetThrow.Format("A schema element has no name.");
-        }
-
+        FieldSet.Require(read, 1u << Ids.SchemaElement.Name, "A schema element has no name.");
         return element;
     }
 
@@ -436,48 +406,48 @@ public struct SchemaElement
         short saved = writer.BeginStruct();
         if (HasType)
         {
-            writer.WriteI32Field(1, (int)Type);
+            writer.WriteI32Field(Ids.SchemaElement.Type, (int)Type);
         }
 
         if (TypeLength >= 0)
         {
-            writer.WriteI32Field(2, TypeLength);
+            writer.WriteI32Field(Ids.SchemaElement.TypeLength, TypeLength);
         }
 
         if (HasRepetition)
         {
-            writer.WriteI32Field(3, (int)Repetition);
+            writer.WriteI32Field(Ids.SchemaElement.RepetitionType, (int)Repetition);
         }
 
-        writer.WriteStringField(4, Name);
+        writer.WriteStringField(Ids.SchemaElement.Name, Name);
         if (ChildCount >= 0)
         {
-            writer.WriteI32Field(5, ChildCount);
+            writer.WriteI32Field(Ids.SchemaElement.NumChildren, ChildCount);
         }
 
         if (ConvertedType >= 0)
         {
-            writer.WriteI32Field(6, ConvertedType);
+            writer.WriteI32Field(Ids.SchemaElement.ConvertedType, ConvertedType);
         }
 
         if (Scale >= 0)
         {
-            writer.WriteI32Field(7, Scale);
+            writer.WriteI32Field(Ids.SchemaElement.Scale, Scale);
         }
 
         if (Precision >= 0)
         {
-            writer.WriteI32Field(8, Precision);
+            writer.WriteI32Field(Ids.SchemaElement.Precision, Precision);
         }
 
         if (HasFieldId)
         {
-            writer.WriteI32Field(9, FieldId);
+            writer.WriteI32Field(Ids.SchemaElement.FieldId, FieldId);
         }
 
         if (LogicalType.Kind is not (LogicalTypeKind.None or LogicalTypeKind.Unrecognized))
         {
-            writer.WriteFieldHeader(ThriftType.Struct, 10);
+            writer.WriteFieldHeader(ThriftType.Struct, Ids.SchemaElement.LogicalType);
             LogicalType.Write(ref writer);
         }
 
