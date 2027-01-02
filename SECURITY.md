@@ -14,4 +14,4 @@ SimdJson is built to read untrusted JSON. Any of these is a bug, and is treated 
 - data of an earlier parse or of another document returned where the documentation promises an exception;
 - invalid JSON accepted, or a typed read that runs a setter or a constructor with a value that stands for an error.
 
-The library is verifiable code: no `unsafe`, no `Unsafe` or `MemoryMarshal` (a build-time check), so an access out of its buffers is an exception, never a read or a write of other memory. How that holds, and what the source generator writes into user assemblies, is set out in [docs/simdjson/architecture.md](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/architecture.md#safety).
+SimdJson is verifiable code: no `unsafe`, no `Unsafe` or `MemoryMarshal` (a build-time check), so an access out of its buffers is an exception, never a read or a write of other memory. How that holds, and what the source generator writes into user assemblies, is set out in [docs/simdjson/architecture.md](https://github.com/Evariops/Evariops.Formats/blob/main/docs/simdjson/architecture.md#safety).

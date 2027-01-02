@@ -17,6 +17,8 @@
       elsewhere, such as a larger disk for the benchmarks' datasets.
     -->
     <SimdJsonDataDir Condition="'$(SimdJsonDataDir)' == ''">$(MSBuildThisFileDirectory)artifacts/data</SimdJsonDataDir>
+    <!-- The same for Parquet's: apache/parquet-testing's files (see tools/ParquetData.proj). -->
+    <ParquetDataDir Condition="'$(ParquetDataDir)' == ''">$(MSBuildThisFileDirectory)artifacts/data/parquet</ParquetDataDir>
   </PropertyGroup>
 
   <!-- Package metadata, for the libraries. Nothing here sets a version: the number belongs to a release, and CI passes
