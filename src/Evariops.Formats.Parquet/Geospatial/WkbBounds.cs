@@ -54,13 +54,13 @@ public sealed class WkbBounds
     private double _gapHigh = double.NegativeInfinity;
     private long _inGap;
 
-    /// <summary>Whether a value was not ISO WKB this build reads, which leaves the box and the types unknown.</summary>
-    public bool Unknown => _unknown;
-
     /// <summary>The X added strictly between the ends <see cref="Gap"/> set.</summary>
     public long InGap => _inGap;
 
-    /// <summary>Counts every X added from now on that falls strictly between <paramref name="low"/> and <paramref name="high"/>.</summary>
+    /// <summary>
+    /// Counts every X added from now on that falls strictly between <paramref name="low"/> and <paramref name="high"/>, where a
+    /// box that wraps says no value is: a check of a file's statistics, which one box of every value does not answer.
+    /// </summary>
     public void Gap(double low, double high)
     {
         _gapLow = low;
@@ -95,8 +95,9 @@ public sealed class WkbBounds
     }
 
     /// <summary>
-    /// The statistics of the values added, the gathering started over; null when a value left them
-    /// unknown. A GEOGRAPHY's box is given only where no value has an edge.
+    /// The statistics of the values added, the gathering started over; null when a value was not ISO WKB this build reads. A
+    /// GEOGRAPHY's box is given only where no value has an edge. A dimension no value has is bounded from infinity down to
+    /// minus infinity.
     /// </summary>
     public GeospatialStatistics? Close(bool geography)
     {
@@ -137,22 +138,6 @@ public sealed class WkbBounds
         _edges = false;
         return statistics;
     }
-
-    /// <summary>The bounds of every coordinate the values hold, X and Y in <paramref name="bounds"/>'s first four, Z and M after; NaN where none.</summary>
-    public void Bounds(Span<double> bounds)
-    {
-        bounds[0] = _xMin;
-        bounds[1] = _xMax;
-        bounds[2] = _yMin;
-        bounds[3] = _yMax;
-        bounds[4] = _zMin;
-        bounds[5] = _zMax;
-        bounds[6] = _mMin;
-        bounds[7] = _mMax;
-    }
-
-    /// <summary>The type codes seen, as the bits of <see cref="Close"/>'s list.</summary>
-    public uint TypeBits => _types;
 
     /// <summary>Reads one geometry at <paramref name="at"/>, which it advances; false when it is not ISO WKB this build reads.</summary>
     private bool Geometry(ReadOnlySpan<byte> wkb, ref int at, int depth)

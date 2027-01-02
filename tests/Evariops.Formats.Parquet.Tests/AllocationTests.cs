@@ -43,7 +43,7 @@ public sealed class AllocationTests
         using System.Security.Cryptography.Aes aes = System.Security.Cryptography.Aes.Create();
         aes.Key = key;
         byte[] module = new byte[plain.Length + ModuleCipher.CtrOverhead];
-        cipher.EncryptCtr(plain, module);
+        cipher.Encrypt(ModuleType.DataPage, plain, [], module);
         byte[] blocks = new byte[4_096];
         byte[] stream = new byte[4_096];
         long runtime = Allocated(() =>
@@ -53,7 +53,7 @@ public sealed class AllocationTests
                 aes.EncryptEcb(blocks, stream, System.Security.Cryptography.PaddingMode.None);
             }
         });
-        Assert.Equal(runtime, Allocated(() => cipher.DecryptCtr(module, plain)));
+        Assert.Equal(runtime, Allocated(() => cipher.Decrypt(ModuleType.DataPage, module, [], plain)));
     }
 
     private static byte[] Gzipped(byte[] bytes)

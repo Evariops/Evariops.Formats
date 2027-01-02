@@ -21,15 +21,15 @@ public sealed class ModuleCipherTests
         {
             byte[] plaintext = RandomNumberGenerator.GetBytes(length);
             byte[] module = new byte[length + ModuleCipher.GcmOverhead];
-            writer.Encrypt(plaintext, "aad"u8, module);
+            writer.Encrypt(ModuleType.DataPage, plaintext, "aad"u8, module);
             Assert.Equal(module.Length, ModuleCipher.ModuleBytes(module, ModuleCipher.GcmOverhead));
             byte[] read = new byte[length];
-            reader.Decrypt(module, "aad"u8, read);
+            reader.Decrypt(ModuleType.DataPage, module, "aad"u8, read);
             Assert.Equal(plaintext, read);
 
-            Assert.Throws<ParquetFormatException>(() => reader.Decrypt(module, "another"u8, read));
+            Assert.Throws<ParquetFormatException>(() => reader.Decrypt(ModuleType.DataPage, module, "another"u8, read));
             module[^1] ^= 1;
-            Assert.Throws<ParquetFormatException>(() => reader.Decrypt(module, "aad"u8, read));
+            Assert.Throws<ParquetFormatException>(() => reader.Decrypt(ModuleType.DataPage, module, "aad"u8, read));
         }
     }
 
@@ -49,7 +49,7 @@ public sealed class ModuleCipherTests
         {
             byte[] plaintext = RandomNumberGenerator.GetBytes(length);
             byte[] module = new byte[length + ModuleCipher.CtrOverhead];
-            cipher.EncryptCtr(plaintext, module);
+            cipher.Encrypt(ModuleType.DataPage, plaintext, [], module);
             Assert.Equal(module.Length, ModuleCipher.ModuleBytes(module, ModuleCipher.CtrOverhead));
 
             byte[] expected = new byte[length];
@@ -67,24 +67,44 @@ public sealed class ModuleCipherTests
 
             Assert.Equal(expected, module[ModuleCipher.CtrOverhead..]);
             byte[] read = new byte[length];
-            cipher.DecryptCtr(module, read);
+            cipher.Decrypt(ModuleType.DataPage, module, [], read);
             Assert.Equal(plaintext, read);
         }
     }
 
-    [Fact]
-    public void ACipherMadeForGcmAloneHasNoCounterMode()
+    /// <summary>A file of <c>AES_GCM_CTR_V1</c> has its pages' bodies in counter mode, and everything else, their headers among it, authenticated.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheModulesTypeSaysItsCipher(bool counterMode)
     {
-        using ModuleCipher cipher = new(new byte[16]);
-        Assert.Throws<InvalidOperationException>(() => cipher.EncryptCtr(new byte[4], new byte[4 + ModuleCipher.CtrOverhead]));
+        using ModuleCipher cipher = new(new byte[16], counterMode);
+        foreach (ModuleType type in Enum.GetValues<ModuleType>())
+        {
+            bool counted = counterMode && type is ModuleType.DataPage or ModuleType.DictionaryPage;
+            Assert.Equal(counted ? 16 : 32, cipher.Overhead(type));
+            byte[] module = new byte[5 + cipher.Overhead(type)];
+            cipher.Encrypt(type, "plain"u8, "aad"u8, module);
+            Assert.Equal(module.Length, ModuleCipher.ModuleBytes(module, cipher.Overhead(type)));
+            byte[] read = new byte[5];
+            cipher.Decrypt(type, module, "aad"u8, read);
+            Assert.Equal("plain"u8, read);
+            if (!counted)
+            {
+                Assert.Throws<ParquetFormatException>(() => cipher.Decrypt(type, module, "another"u8, read));
+            }
+        }
     }
 
     [Theory]
     [InlineData(0)]
     [InlineData(15)]
     [InlineData(33)]
-    public void AKeyOfAnotherLengthIsRefused(int length) =>
+    public void AKeyOfAnotherLengthIsRefused(int length)
+    {
         Assert.Equal(ParquetComponentKind.Encryption, Assert.Throws<ParquetUnsupportedException>(() => new ModuleCipher(new byte[length])).Kind);
+        Assert.Equal(ParquetComponentKind.Encryption, Assert.Throws<ParquetUnsupportedException>(() => ModuleCipher.RequireKey(new byte[length])).Kind);
+    }
 
     [Fact]
     public void AModulesLengthIsHeldToItsBytes()

@@ -14,6 +14,7 @@ const Evariops.Formats.Parquet.Encryption.ModuleCipher.GcmOverhead = 32 -> int
 const Evariops.Formats.Parquet.Encryption.ModuleCipher.NonceLength = 12 -> int
 const Evariops.Formats.Parquet.Encryption.ModuleCipher.TagLength = 16 -> int
 const Evariops.Formats.Parquet.Metadata.PageHeader.ExtensionFieldId = 32767 -> short
+const Evariops.Formats.Parquet.Metadata.SchemaTree.MaxDepth = 64 -> int
 const Evariops.Formats.Parquet.Thrift.ThriftCompactReader.MaxDepth = 64 -> int
 Evariops.Formats.Parquet.Codecs.Gzip
 Evariops.Formats.Parquet.Codecs.Inflate
@@ -24,6 +25,7 @@ Evariops.Formats.Parquet.Encodings.BitPacking
 Evariops.Formats.Parquet.Encodings.ByteStreamSplit
 Evariops.Formats.Parquet.Encodings.DeltaBinaryPacked
 Evariops.Formats.Parquet.Encodings.DeltaByteArrays
+Evariops.Formats.Parquet.Encodings.EncodingRules
 Evariops.Formats.Parquet.Encodings.LegacyBitPacked
 Evariops.Formats.Parquet.Encodings.RleHybridDecoder
 Evariops.Formats.Parquet.Encodings.RleHybridDecoder.BitWidth.get -> int
@@ -49,12 +51,11 @@ Evariops.Formats.Parquet.Encryption.FileCrypto.SupplyAadPrefix.init -> void
 Evariops.Formats.Parquet.Encryption.FileCrypto.WriteFileCryptoMetaData(ref Evariops.Formats.Parquet.Thrift.ThriftCompactWriter writer) -> void
 Evariops.Formats.Parquet.Encryption.ModuleAad
 Evariops.Formats.Parquet.Encryption.ModuleCipher
-Evariops.Formats.Parquet.Encryption.ModuleCipher.Decrypt(System.ReadOnlySpan<byte> module, System.ReadOnlySpan<byte> aad, System.Span<byte> plaintext) -> void
-Evariops.Formats.Parquet.Encryption.ModuleCipher.DecryptCtr(System.ReadOnlySpan<byte> module, System.Span<byte> plaintext) -> void
+Evariops.Formats.Parquet.Encryption.ModuleCipher.Decrypt(Evariops.Formats.Parquet.Encryption.ModuleType type, System.ReadOnlySpan<byte> module, System.ReadOnlySpan<byte> aad, System.Span<byte> plaintext) -> void
 Evariops.Formats.Parquet.Encryption.ModuleCipher.Dispose() -> void
-Evariops.Formats.Parquet.Encryption.ModuleCipher.Encrypt(System.ReadOnlySpan<byte> plaintext, System.ReadOnlySpan<byte> aad, System.Span<byte> module) -> void
-Evariops.Formats.Parquet.Encryption.ModuleCipher.EncryptCtr(System.ReadOnlySpan<byte> plaintext, System.Span<byte> module) -> void
+Evariops.Formats.Parquet.Encryption.ModuleCipher.Encrypt(Evariops.Formats.Parquet.Encryption.ModuleType type, System.ReadOnlySpan<byte> plaintext, System.ReadOnlySpan<byte> aad, System.Span<byte> module) -> void
 Evariops.Formats.Parquet.Encryption.ModuleCipher.ModuleCipher(System.ReadOnlySpan<byte> key, bool counterMode = false) -> void
+Evariops.Formats.Parquet.Encryption.ModuleCipher.Overhead(Evariops.Formats.Parquet.Encryption.ModuleType type) -> int
 Evariops.Formats.Parquet.Encryption.ModuleCipher.Sign(System.ReadOnlySpan<byte> plaintext, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> aad, System.Span<byte> scratch, System.Span<byte> tag) -> void
 Evariops.Formats.Parquet.Encryption.ModuleType
 Evariops.Formats.Parquet.Encryption.ModuleType.BloomFilterBitset = 9 -> Evariops.Formats.Parquet.Encryption.ModuleType
@@ -70,12 +71,9 @@ Evariops.Formats.Parquet.Encryption.ModuleType.OffsetIndex = 7 -> Evariops.Forma
 Evariops.Formats.Parquet.Geospatial.WkbBounds
 Evariops.Formats.Parquet.Geospatial.WkbBounds.Add(System.ReadOnlySpan<byte> wkb) -> void
 Evariops.Formats.Parquet.Geospatial.WkbBounds.AddPlain(System.ReadOnlySpan<byte> plain, int values) -> void
-Evariops.Formats.Parquet.Geospatial.WkbBounds.Bounds(System.Span<double> bounds) -> void
 Evariops.Formats.Parquet.Geospatial.WkbBounds.Close(bool geography) -> Evariops.Formats.Parquet.Metadata.GeospatialStatistics?
 Evariops.Formats.Parquet.Geospatial.WkbBounds.Gap(double low, double high) -> void
 Evariops.Formats.Parquet.Geospatial.WkbBounds.InGap.get -> long
-Evariops.Formats.Parquet.Geospatial.WkbBounds.TypeBits.get -> uint
-Evariops.Formats.Parquet.Geospatial.WkbBounds.Unknown.get -> bool
 Evariops.Formats.Parquet.Geospatial.WkbBounds.WkbBounds() -> void
 Evariops.Formats.Parquet.Metadata.BloomFilterHeader
 Evariops.Formats.Parquet.Metadata.BoundaryOrder
@@ -400,6 +398,26 @@ Evariops.Formats.Parquet.Metadata.SchemaElement.SchemaElement() -> void
 Evariops.Formats.Parquet.Metadata.SchemaElement.Type -> Evariops.Formats.Parquet.Metadata.PhysicalType
 Evariops.Formats.Parquet.Metadata.SchemaElement.TypeLength -> int
 Evariops.Formats.Parquet.Metadata.SchemaElement.Write(ref Evariops.Formats.Parquet.Thrift.ThriftCompactWriter writer) -> void
+Evariops.Formats.Parquet.Metadata.SchemaNode
+Evariops.Formats.Parquet.Metadata.SchemaNode.DefinitionLevel.get -> int
+Evariops.Formats.Parquet.Metadata.SchemaNode.DefinitionLevel.init -> void
+Evariops.Formats.Parquet.Metadata.SchemaNode.End.get -> int
+Evariops.Formats.Parquet.Metadata.SchemaNode.End.init -> void
+Evariops.Formats.Parquet.Metadata.SchemaNode.FirstLeaf.get -> int
+Evariops.Formats.Parquet.Metadata.SchemaNode.FirstLeaf.init -> void
+Evariops.Formats.Parquet.Metadata.SchemaNode.LeafCount.get -> int
+Evariops.Formats.Parquet.Metadata.SchemaNode.LeafCount.init -> void
+Evariops.Formats.Parquet.Metadata.SchemaNode.Parent.get -> int
+Evariops.Formats.Parquet.Metadata.SchemaNode.Parent.init -> void
+Evariops.Formats.Parquet.Metadata.SchemaNode.RepetitionLevel.get -> int
+Evariops.Formats.Parquet.Metadata.SchemaNode.RepetitionLevel.init -> void
+Evariops.Formats.Parquet.Metadata.SchemaNode.SchemaNode() -> void
+Evariops.Formats.Parquet.Metadata.SchemaTree
+Evariops.Formats.Parquet.Metadata.SchemaTree.Elements.get -> System.ReadOnlySpan<Evariops.Formats.Parquet.Metadata.SchemaElement>
+Evariops.Formats.Parquet.Metadata.SchemaTree.Leaves.get -> System.ReadOnlySpan<int>
+Evariops.Formats.Parquet.Metadata.SchemaTree.Nodes.get -> System.ReadOnlySpan<Evariops.Formats.Parquet.Metadata.SchemaNode>
+Evariops.Formats.Parquet.Metadata.SchemaTree.Path(int index) -> string![]!
+Evariops.Formats.Parquet.Metadata.SchemaTree.SchemaTree(Evariops.Formats.Parquet.Metadata.SchemaElement[]! elements) -> void
 Evariops.Formats.Parquet.Metadata.SortingColumn
 Evariops.Formats.Parquet.Metadata.SortingColumn.Column.get -> int
 Evariops.Formats.Parquet.Metadata.SortingColumn.Column.init -> void
@@ -411,6 +429,7 @@ Evariops.Formats.Parquet.Metadata.SortingColumn.NullsFirst.get -> bool
 Evariops.Formats.Parquet.Metadata.SortingColumn.NullsFirst.init -> void
 Evariops.Formats.Parquet.Metadata.SortingColumn.SortingColumn() -> void
 Evariops.Formats.Parquet.Metadata.SortingColumn.SortingColumn(int Column, bool Descending, bool NullsFirst) -> void
+Evariops.Formats.Parquet.Metadata.StandardNames
 Evariops.Formats.Parquet.Metadata.WrittenBounds
 Evariops.Formats.Parquet.Metadata.WrittenBounds.Deconstruct(out System.ReadOnlyMemory<byte> Min, out System.ReadOnlyMemory<byte> Max, out bool IsMinExact, out bool IsMaxExact) -> void
 Evariops.Formats.Parquet.Metadata.WrittenBounds.Equals(Evariops.Formats.Parquet.Metadata.WrittenBounds other) -> bool
@@ -649,6 +668,8 @@ static Evariops.Formats.Parquet.Encodings.DeltaByteArrays.Prefixes(System.ReadOn
 static Evariops.Formats.Parquet.Encodings.DeltaByteArrays.Rebuild(System.ReadOnlySpan<byte> suffixData, System.ReadOnlySpan<int> prefixes, System.ReadOnlySpan<int> suffixes, System.Span<byte> heap, System.Span<int> lengths) -> void
 static Evariops.Formats.Parquet.Encodings.DeltaByteArrays.SizeLengths(System.ReadOnlySpan<int> lengths, int dataBytes) -> int
 static Evariops.Formats.Parquet.Encodings.DeltaByteArrays.SizePrefixes(System.ReadOnlySpan<int> prefixes, System.ReadOnlySpan<int> suffixes, int suffixBytes) -> int
+static Evariops.Formats.Parquet.Encodings.EncodingRules.Of(Evariops.Formats.Parquet.Metadata.PhysicalType type) -> System.ReadOnlySpan<Evariops.Formats.Parquet.Metadata.ParquetEncoding>
+static Evariops.Formats.Parquet.Encodings.EncodingRules.Takes(Evariops.Formats.Parquet.Metadata.PhysicalType type, Evariops.Formats.Parquet.Metadata.ParquetEncoding encoding) -> bool
 static Evariops.Formats.Parquet.Encodings.LegacyBitPacked.Bytes(int count, int width) -> int
 static Evariops.Formats.Parquet.Encodings.LegacyBitPacked.ReadBits(System.ReadOnlySpan<byte> data, int count, System.Span<byte> bits) -> int
 static Evariops.Formats.Parquet.Encodings.LegacyBitPacked.ReadLevels(System.ReadOnlySpan<byte> data, int width, System.Span<byte> levels) -> void
@@ -662,6 +683,7 @@ static Evariops.Formats.Parquet.Encodings.RleHybridEncoder.SizeBits(System.ReadO
 static Evariops.Formats.Parquet.Encryption.FileCrypto.ReadFileCryptoMetaData(System.ReadOnlySpan<byte> bytes, out int length) -> Evariops.Formats.Parquet.Encryption.FileCrypto!
 static Evariops.Formats.Parquet.Encryption.ModuleAad.Write(System.Span<byte> into, System.ReadOnlySpan<byte> file, Evariops.Formats.Parquet.Encryption.ModuleType type, int rowGroup, int column, int page) -> int
 static Evariops.Formats.Parquet.Encryption.ModuleCipher.ModuleBytes(System.ReadOnlySpan<byte> bytes, int overhead) -> int
+static Evariops.Formats.Parquet.Encryption.ModuleCipher.RequireKey(System.ReadOnlySpan<byte> key) -> void
 static Evariops.Formats.Parquet.Metadata.BloomFilterHeader.TryRead(System.ReadOnlySpan<byte> bytes, out int headerLength, out int bitsetBytes) -> bool
 static Evariops.Formats.Parquet.Metadata.BloomFilterHeader.Write(ref Evariops.Formats.Parquet.Thrift.ThriftCompactWriter writer, int bitsetBytes) -> void
 static Evariops.Formats.Parquet.Metadata.ChunkSizes.operator !=(Evariops.Formats.Parquet.Metadata.ChunkSizes? left, Evariops.Formats.Parquet.Metadata.ChunkSizes? right) -> bool
@@ -686,6 +708,11 @@ static Evariops.Formats.Parquet.Metadata.ParquetFooter.Read(System.ReadOnlyMemor
 static Evariops.Formats.Parquet.Metadata.SchemaElement.Read(ref Evariops.Formats.Parquet.Thrift.ThriftCompactReader reader) -> Evariops.Formats.Parquet.Metadata.SchemaElement
 static Evariops.Formats.Parquet.Metadata.SortingColumn.operator !=(Evariops.Formats.Parquet.Metadata.SortingColumn left, Evariops.Formats.Parquet.Metadata.SortingColumn right) -> bool
 static Evariops.Formats.Parquet.Metadata.SortingColumn.operator ==(Evariops.Formats.Parquet.Metadata.SortingColumn left, Evariops.Formats.Parquet.Metadata.SortingColumn right) -> bool
+static Evariops.Formats.Parquet.Metadata.StandardNames.Of(Evariops.Formats.Parquet.Metadata.CompressionCodec codec) -> string!
+static Evariops.Formats.Parquet.Metadata.StandardNames.Of(Evariops.Formats.Parquet.Metadata.LogicalTypeKind kind) -> string!
+static Evariops.Formats.Parquet.Metadata.StandardNames.Of(Evariops.Formats.Parquet.Metadata.ParquetEncoding encoding) -> string!
+static Evariops.Formats.Parquet.Metadata.StandardNames.Of(Evariops.Formats.Parquet.Metadata.ParquetTimeUnit unit) -> string!
+static Evariops.Formats.Parquet.Metadata.StandardNames.Of(Evariops.Formats.Parquet.Metadata.PhysicalType type) -> string!
 static Evariops.Formats.Parquet.Metadata.WrittenBounds.operator !=(Evariops.Formats.Parquet.Metadata.WrittenBounds left, Evariops.Formats.Parquet.Metadata.WrittenBounds right) -> bool
 static Evariops.Formats.Parquet.Metadata.WrittenBounds.operator ==(Evariops.Formats.Parquet.Metadata.WrittenBounds left, Evariops.Formats.Parquet.Metadata.WrittenBounds right) -> bool
 static Evariops.Formats.Parquet.Thrift.ByteRange.operator !=(Evariops.Formats.Parquet.Thrift.ByteRange left, Evariops.Formats.Parquet.Thrift.ByteRange right) -> bool

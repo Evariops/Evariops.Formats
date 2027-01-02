@@ -41,8 +41,8 @@ A real reader also checks what it slices, decompresses, and reads the levels tha
 
 | Namespace | What is in it |
 |:--|:--|
-| `Metadata` | the footer, read by indexing it rather than whole, and written; column chunks, statistics, page headers, the offset and column indexes, Bloom filter headers |
-| `Encodings` | PLAIN's big-endian decimals, the RLE and bit-packing hybrid, the deprecated BIT_PACKED, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT, ALP |
+| `Metadata` | the footer, read by indexing it rather than whole, and written; the schema as a tree, with each column's path and levels; column chunks, statistics, page headers, the offset and column indexes, Bloom filter headers |
+| `Encodings` | PLAIN's big-endian decimals, the RLE and bit-packing hybrid, the deprecated BIT_PACKED, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT, ALP; which of them the standard gives each type |
 | `Codecs` | Snappy, both ways; GZIP and DEFLATE, decompression |
 | `Encryption` | the modules of AES_GCM_V1 and AES_GCM_CTR_V1, their AAD, the file's algorithm |
 | `Geospatial` | the bounding box and types of WKB values, as the statistics of GEOMETRY and GEOGRAPHY hold them |

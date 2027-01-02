@@ -6,40 +6,6 @@ using System.Security.Cryptography;
 
 namespace Evariops.Formats.Parquet.Encryption;
 
-/// <summary>The kinds of module the standard's AAD suffix names, by their byte.</summary>
-public enum ModuleType : byte
-{
-    /// <summary>The footer.</summary>
-    Footer = 0,
-
-    /// <summary>A chunk's metadata.</summary>
-    ColumnMetaData = 1,
-
-    /// <summary>A data page's body.</summary>
-    DataPage = 2,
-
-    /// <summary>A dictionary page's body.</summary>
-    DictionaryPage = 3,
-
-    /// <summary>A data page's header.</summary>
-    DataPageHeader = 4,
-
-    /// <summary>A dictionary page's header.</summary>
-    DictionaryPageHeader = 5,
-
-    /// <summary>A chunk's column index.</summary>
-    ColumnIndex = 6,
-
-    /// <summary>A chunk's offset index.</summary>
-    OffsetIndex = 7,
-
-    /// <summary>A Bloom filter's header.</summary>
-    BloomFilterHeader = 8,
-
-    /// <summary>A Bloom filter's bits.</summary>
-    BloomFilterBitset = 9,
-}
-
 /// <summary>
 /// The ciphers of one key: AES-GCM for every module, and AES in counter mode for the pages of a file
 /// encrypted <c>AES_GCM_CTR_V1</c>, each module as the standard serializes it.
@@ -93,12 +59,7 @@ public sealed class ModuleCipher : IDisposable
     /// <exception cref="ParquetUnsupportedException">The key is of another length.</exception>
     public ModuleCipher(ReadOnlySpan<byte> key, bool counterMode = false)
     {
-        if (key.Length is not (16 or 24 or 32))
-        {
-            throw new ParquetUnsupportedException("key", ParquetComponentKind.Encryption,
-                $"A key of {key.Length} bytes is given; AES takes 16, 24 or 32.");
-        }
-
+        RequireKey(key);
         _gcm = new AesGcm(key, TagLength);
         if (counterMode)
         {
@@ -107,7 +68,26 @@ public sealed class ModuleCipher : IDisposable
         }
     }
 
-    /// <summary>The length a module at the start of <paramref name="bytes"/> declares, and the bytes it takes with it.</summary>
+    /// <summary>Throws unless AES takes a key of <paramref name="key"/>'s length, for a caller that is given one before it has anything to decrypt.</summary>
+    /// <exception cref="ParquetUnsupportedException">The key is not of 16, 24 or 32 bytes.</exception>
+    public static void RequireKey(ReadOnlySpan<byte> key)
+    {
+        if (key.Length is not (16 or 24 or 32))
+        {
+            throw new ParquetUnsupportedException("key", ParquetComponentKind.Encryption,
+                $"A key of {key.Length} bytes is given; AES takes 16, 24 or 32.");
+        }
+    }
+
+    /// <summary>The bytes a module of <paramref name="type"/> adds to its plaintext: <see cref="CtrOverhead"/> for a page's body in counter mode, <see cref="GcmOverhead"/> for everything else.</summary>
+    public int Overhead(ModuleType type) => InCounterMode(type) ? CtrOverhead : GcmOverhead;
+
+    /// <summary>Whether modules of <paramref name="type"/> are in counter mode: the pages' bodies alone, and where the file's algorithm has it.</summary>
+    private bool InCounterMode(ModuleType type) => _aes is not null && type is ModuleType.DataPage or ModuleType.DictionaryPage;
+
+    /// <summary>The bytes the module at the start of <paramref name="bytes"/> declares, and the bytes it takes with it.</summary>
+    /// <param name="bytes">The module, and what follows it.</param>
+    /// <param name="overhead">What a module of its type adds to its plaintext: see <see cref="Overhead"/>.</param>
     /// <exception cref="ParquetFormatException">The module is cut short, or its length is less than <paramref name="overhead"/> allows.</exception>
     public static int ModuleBytes(ReadOnlySpan<byte> bytes, int overhead)
     {
@@ -125,16 +105,25 @@ public sealed class ModuleCipher : IDisposable
         return LengthBytes + (int)length;
     }
 
-    /// <summary>Decrypts the GCM module that starts <paramref name="module"/> into <paramref name="plaintext"/>, its ciphertext's length.</summary>
+    /// <summary>Decrypts a module of <paramref name="type"/>.</summary>
+    /// <param name="type">What the module holds, which says its cipher.</param>
+    /// <param name="module">The module, from its length on.</param>
+    /// <param name="aad">The module's AAD: see <see cref="ModuleAad"/>. Counter mode authenticates nothing, and does not read it.</param>
+    /// <param name="plaintext">Where the plaintext goes: <see cref="ModuleBytes"/> less <see cref="Overhead"/>.</param>
     /// <exception cref="ParquetFormatException">The module fails its authentication: altered, or not under this key and AAD.</exception>
-    public void Decrypt(ReadOnlySpan<byte> module, ReadOnlySpan<byte> aad, Span<byte> plaintext)
+    public void Decrypt(ModuleType type, ReadOnlySpan<byte> module, ReadOnlySpan<byte> aad, Span<byte> plaintext)
     {
         ReadOnlySpan<byte> nonce = module.Slice(LengthBytes, NonceLength);
         ReadOnlySpan<byte> ciphertext = module.Slice(LengthBytes + NonceLength, plaintext.Length);
-        ReadOnlySpan<byte> tag = module.Slice(LengthBytes + NonceLength + plaintext.Length, TagLength);
+        if (InCounterMode(type))
+        {
+            Ctr(nonce, ciphertext, plaintext);
+            return;
+        }
+
         try
         {
-            _gcm.Decrypt(nonce, ciphertext, tag, plaintext, aad);
+            _gcm.Decrypt(nonce, ciphertext, module.Slice(LengthBytes + NonceLength + plaintext.Length, TagLength), plaintext, aad);
         }
         catch (AuthenticationTagMismatchException)
         {
@@ -142,13 +131,25 @@ public sealed class ModuleCipher : IDisposable
         }
     }
 
-    /// <summary>Encrypts <paramref name="plaintext"/> as a GCM module into <paramref name="module"/>, of <see cref="GcmOverhead"/> bytes more, under a fresh nonce.</summary>
-    public void Encrypt(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> module)
+    /// <summary>Encrypts a module of <paramref name="type"/>, under a fresh nonce.</summary>
+    /// <param name="type">What the module holds, which says its cipher.</param>
+    /// <param name="plaintext">What is encrypted.</param>
+    /// <param name="aad">The module's AAD: see <see cref="ModuleAad"/>. Counter mode authenticates nothing, and does not read it.</param>
+    /// <param name="module">Where the module goes: <see cref="Overhead"/> bytes more than <paramref name="plaintext"/>.</param>
+    public void Encrypt(ModuleType type, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> module)
     {
-        BinaryPrimitives.WriteUInt32LittleEndian(module, (uint)(plaintext.Length + NonceLength + TagLength));
+        BinaryPrimitives.WriteUInt32LittleEndian(module, (uint)(plaintext.Length + Overhead(type) - LengthBytes));
         Span<byte> nonce = module.Slice(LengthBytes, NonceLength);
+        Span<byte> ciphertext = module.Slice(LengthBytes + NonceLength, plaintext.Length);
         RandomNumberGenerator.Fill(nonce);
-        _gcm.Encrypt(nonce, plaintext, module.Slice(LengthBytes + NonceLength, plaintext.Length), module.Slice(LengthBytes + NonceLength + plaintext.Length, TagLength), aad);
+        if (InCounterMode(type))
+        {
+            Ctr(nonce, plaintext, ciphertext);
+        }
+        else
+        {
+            _gcm.Encrypt(nonce, plaintext, ciphertext, module.Slice(LengthBytes + NonceLength + plaintext.Length, TagLength), aad);
+        }
     }
 
     /// <summary>
@@ -163,23 +164,10 @@ public sealed class ModuleCipher : IDisposable
     public void Sign(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad, Span<byte> scratch, Span<byte> tag) =>
         _gcm.Encrypt(nonce, plaintext, scratch[..plaintext.Length], tag, aad);
 
-    /// <summary>Decrypts the CTR module that starts <paramref name="module"/> into <paramref name="plaintext"/>, its ciphertext's length.</summary>
-    public void DecryptCtr(ReadOnlySpan<byte> module, Span<byte> plaintext) =>
-        Ctr(module.Slice(LengthBytes, NonceLength), module.Slice(CtrOverhead, plaintext.Length), plaintext);
-
-    /// <summary>Encrypts <paramref name="plaintext"/> as a CTR module into <paramref name="module"/>, of <see cref="CtrOverhead"/> bytes more, under a fresh nonce.</summary>
-    public void EncryptCtr(ReadOnlySpan<byte> plaintext, Span<byte> module)
-    {
-        BinaryPrimitives.WriteUInt32LittleEndian(module, (uint)(plaintext.Length + NonceLength));
-        Span<byte> nonce = module.Slice(LengthBytes, NonceLength);
-        RandomNumberGenerator.Fill(nonce);
-        Ctr(nonce, plaintext, module.Slice(CtrOverhead, plaintext.Length));
-    }
-
     /// <summary>XORs <paramref name="input"/> with the keystream of <paramref name="nonce"/> into <paramref name="output"/>.</summary>
     private void Ctr(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> input, Span<byte> output)
     {
-        Aes aes = _aes ?? throw new InvalidOperationException("The cipher was not made for counter mode.");
+        Aes aes = _aes!;
         byte[] counters = _counters ??= new byte[Blocks * Block];
         byte[] stream = _stream ??= new byte[Blocks * Block];
         uint counter = 1;
@@ -226,42 +214,5 @@ public sealed class ModuleCipher : IDisposable
     {
         _gcm.Dispose();
         _aes?.Dispose();
-    }
-}
-
-/// <summary>
-/// A module's AAD: the file's prefix, its unique part, the module's type, and the row group, column
-/// and page ordinals the type takes, each two bytes little-endian.
-/// </summary>
-public static class ModuleAad
-{
-    /// <summary>The most bytes an AAD's suffix past the file's own parts takes.</summary>
-    public const int SuffixBytes = 7;
-
-    /// <summary>
-    /// Writes the AAD of a module of <paramref name="type"/> into <paramref name="into"/>: the row
-    /// group and column ordinals unless the module is the footer, the page ordinal for a data page and
-    /// its header. An ordinal is cut to its low 16 bits, as the standard's 2-byte short.
-    /// </summary>
-    public static int Write(Span<byte> into, ReadOnlySpan<byte> file, ModuleType type, int rowGroup, int column, int page)
-    {
-        file.CopyTo(into);
-        int at = file.Length;
-        into[at++] = (byte)type;
-        if (type == ModuleType.Footer)
-        {
-            return at;
-        }
-
-        BinaryPrimitives.WriteInt16LittleEndian(into[at..], unchecked((short)rowGroup));
-        BinaryPrimitives.WriteInt16LittleEndian(into[(at + 2)..], unchecked((short)column));
-        at += 4;
-        if (type is ModuleType.DataPage or ModuleType.DataPageHeader)
-        {
-            BinaryPrimitives.WriteInt16LittleEndian(into[at..], unchecked((short)page));
-            at += 2;
-        }
-
-        return at;
     }
 }

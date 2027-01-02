@@ -27,7 +27,7 @@ internal sealed class FileKeys(IReadOnlyDictionary<string, byte[]> keys, string 
     internal ParquetFooter OpenEncryptedFooter(ReadOnlyMemory<byte> bytes)
     {
         Take(FileCrypto.ReadFileCryptoMetaData(bytes.Span, out int length));
-        return ParquetFooter.Read(Gcm(Key(Crypto.KeyMetadata), bytes.Span[length..], ModuleType.Footer, -1, -1, -1, out _));
+        return ParquetFooter.Read(Open(Key(Crypto.KeyMetadata), bytes.Span[length..], ModuleType.Footer, -1, -1, -1, out _));
     }
 
     /// <summary>Whether <paramref name="signature"/>, a nonce and a tag, signs <paramref name="footer"/>.</summary>
@@ -47,7 +47,7 @@ internal sealed class FileKeys(IReadOnlyDictionary<string, byte[]> keys, string 
         }
 
         Decrypted++;
-        return Gcm(key, chunk.EncryptedMetadata.Of(footer.Bytes), ModuleType.ColumnMetaData, footer.Ordinal(rowGroup), column, -1, out _);
+        return Open(key, chunk.EncryptedMetadata.Of(footer.Bytes), ModuleType.ColumnMetaData, footer.Ordinal(rowGroup), column, -1, out _);
     }
 
     /// <summary>What reads the pages of a chunk, one after the other.</summary>
@@ -56,13 +56,13 @@ internal sealed class FileKeys(IReadOnlyDictionary<string, byte[]> keys, string 
             ? new PageModules(this, key, footer.Ordinal(rowGroup), column, chunk.HasDictionaryPage)
             : throw new ParquetUnsupportedException("column key", ParquetComponentKind.Encryption, "No key is given for the column.");
 
-    /// <summary>The plaintext of the GCM module at the head of <paramref name="bytes"/>.</summary>
-    internal byte[] Gcm(byte[] key, ReadOnlySpan<byte> bytes, ModuleType type, int rowGroup, int column, int page, out int length)
+    /// <summary>The plaintext of the module at the head of <paramref name="bytes"/>.</summary>
+    internal byte[] Open(byte[] key, ReadOnlySpan<byte> bytes, ModuleType type, int rowGroup, int column, int page, out int length)
     {
-        using ModuleCipher cipher = new(key);
-        length = ModuleCipher.ModuleBytes(bytes, ModuleCipher.GcmOverhead);
-        byte[] plaintext = new byte[length - ModuleCipher.GcmOverhead];
-        cipher.Decrypt(bytes[..length], Aad(type, rowGroup, column, page), plaintext);
+        using ModuleCipher cipher = new(key, Crypto.Ctr);
+        length = ModuleCipher.ModuleBytes(bytes, cipher.Overhead(type));
+        byte[] plaintext = new byte[length - cipher.Overhead(type)];
+        cipher.Decrypt(type, bytes[..length], Aad(type, rowGroup, column, page), plaintext);
         return plaintext;
     }
 
@@ -89,18 +89,8 @@ internal sealed class PageModules(FileKeys file, byte[] key, int rowGroup, int c
         bool dictionary = _dictionary;
         _dictionary = false;
         int ordinal = dictionary ? -1 : _ordinal++;
-        PageHeader header = PageHeader.Read(file.Gcm(key, bytes, dictionary ? ModuleType.DictionaryPageHeader : ModuleType.DataPageHeader, rowGroup, column, ordinal, out int headerBytes));
-        ReadOnlySpan<byte> rest = bytes[headerBytes..];
-        if (!file.Crypto.Ctr)
-        {
-            byte[] body = file.Gcm(key, rest, dictionary ? ModuleType.DictionaryPage : ModuleType.DataPage, rowGroup, column, ordinal, out int bodyBytes);
-            return (header, body, headerBytes + bodyBytes);
-        }
-
-        using ModuleCipher cipher = new(key, counterMode: true);
-        int length = ModuleCipher.ModuleBytes(rest, ModuleCipher.CtrOverhead);
-        byte[] plaintext = new byte[length - ModuleCipher.CtrOverhead];
-        cipher.DecryptCtr(rest[..length], plaintext);
-        return (header, plaintext, headerBytes + length);
+        PageHeader header = PageHeader.Read(file.Open(key, bytes, dictionary ? ModuleType.DictionaryPageHeader : ModuleType.DataPageHeader, rowGroup, column, ordinal, out int headerBytes));
+        byte[] body = file.Open(key, bytes[headerBytes..], dictionary ? ModuleType.DictionaryPage : ModuleType.DataPage, rowGroup, column, ordinal, out int bodyBytes);
+        return (header, body, headerBytes + bodyBytes);
     }
 }

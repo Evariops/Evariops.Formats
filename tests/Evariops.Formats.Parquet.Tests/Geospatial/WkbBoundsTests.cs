@@ -56,7 +56,7 @@ public sealed class WkbBoundsTests
         Assert.Equal((z ? 3.0 : double.PositiveInfinity, m ? (z ? 4.0 : 3.0) : double.PositiveInfinity), (statistics.ZMin, statistics.MMin));
     }
 
-    /// <summary>The coordinates a box that wraps past the antimeridian leaves out, strictly between its ends, and the raw bounds a check reads.</summary>
+    /// <summary>The coordinates a box that wraps past the antimeridian leaves out, strictly between its ends, and the statistics beside them as without a gap.</summary>
     [Fact]
     public void CoordinatesInAGapAreCounted()
     {
@@ -65,10 +65,10 @@ public sealed class WkbBoundsTests
         bounds.Add(LineString((-10, 1), (-9, 2), (0, 3), (10, 4), (170, 5)));
         bounds.Add(Point(5, -6));
         Assert.Equal(3, bounds.InGap);
-        Assert.Equal(0b11u, bounds.TypeBits);
-        double[] raw = new double[8];
-        bounds.Bounds(raw);
-        Assert.Equal([-10, 170, -6, 5, double.PositiveInfinity, double.NegativeInfinity, double.PositiveInfinity, double.NegativeInfinity], raw);
+        GeospatialStatistics found = bounds.Close(geography: false)!;
+        Assert.Equal([1, 2], found.Types!);
+        Assert.Equal((-10.0, 170.0, -6.0, 5.0), (found.XMin, found.XMax, found.YMin, found.YMax));
+        Assert.Equal((double.PositiveInfinity, double.NegativeInfinity, double.PositiveInfinity, double.NegativeInfinity), (found.ZMin, found.ZMax, found.MMin, found.MMax));
     }
 
     /// <summary>A box that missed a value would prune its row.</summary>
@@ -84,7 +84,6 @@ public sealed class WkbBoundsTests
         Assert.Null(Gather(geography: false, Point(1, 2), value));
         WkbBounds bounds = new();
         bounds.Add(value);
-        Assert.True(bounds.Unknown);
 
         // The gathering starts over once closed.
         Assert.Null(bounds.Close(geography: false));

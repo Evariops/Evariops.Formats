@@ -58,14 +58,14 @@ internal sealed class WholeFile
         _keys = keys;
         Footer = footer;
         Chunks = new ChunkDirectory(footer, keys);
-        List<Leaf> leaves = [];
-        int at = 1;
-        for (int child = 0; child < footer.Schema[0].ChildCount; child++)
+        SchemaTree tree = new(footer.Schema);
+        Leaves = new Leaf[tree.Leaves.Length];
+        for (int leaf = 0; leaf < Leaves.Length; leaf++)
         {
-            Descend(footer.Schema, ref at, [], 0, 0, leaves);
+            int index = tree.Leaves[leaf];
+            SchemaElement element = tree.Elements[index];
+            Leaves[leaf] = new Leaf(tree.Path(index), element.Type, element.TypeLength, tree.Nodes[index].DefinitionLevel, tree.Nodes[index].RepetitionLevel);
         }
-
-        Leaves = [.. leaves];
     }
 
     internal ParquetFooter Footer { get; }
@@ -109,29 +109,6 @@ internal sealed class WholeFile
         }
 
         return new WholeFile(bytes, read, keys);
-    }
-
-    private static void Descend(SchemaElement[] schema, ref int at, string[] path, int definition, int repetition, List<Leaf> leaves)
-    {
-        if (at >= schema.Length || path.Length > 100)
-        {
-            throw new ParquetFormatException("The schema's children pass its elements.");
-        }
-
-        SchemaElement element = schema[at++];
-        string[] own = [.. path, element.Name];
-        definition += element.HasRepetition && element.Repetition != FieldRepetition.Required ? 1 : 0;
-        repetition += element.HasRepetition && element.Repetition == FieldRepetition.Repeated ? 1 : 0;
-        if (element.HasType)
-        {
-            leaves.Add(new Leaf(own, element.Type, element.TypeLength, definition, repetition));
-            return;
-        }
-
-        for (int child = 0; child < element.ChildCount; child++)
-        {
-            Descend(schema, ref at, own, definition, repetition, leaves);
-        }
     }
 
     internal int Ordinal(string name) => Array.FindIndex(Leaves, leaf => leaf.Name == name);
@@ -324,12 +301,17 @@ internal sealed class WholeFile
             case CompressionCodec.Brotli:
                 return BrotliDecoder.TryDecompress(source, into, out int brotli) && brotli == length ? into : throw new ParquetFormatException("A Brotli page is corrupt.");
             default:
-                throw new ParquetUnsupportedException(codec.ToString(), ParquetComponentKind.Codec);
+                throw new ParquetUnsupportedException(StandardNames.Of(codec), ParquetComponentKind.Codec);
         }
     }
 
     private static byte[][] Values(Leaf leaf, ParquetEncoding encoding, byte[] data, int count, byte[][] dictionary)
     {
+        if (!EncodingRules.Takes(leaf.Type, encoding))
+        {
+            throw new ParquetUnsupportedException(StandardNames.Of(encoding), ParquetComponentKind.Encoding, $"A page of {StandardNames.Of(leaf.Type)} values is in {StandardNames.Of(encoding)}.");
+        }
+
         switch (encoding)
         {
             case ParquetEncoding.Plain:
@@ -343,7 +325,7 @@ internal sealed class WholeFile
                 uint[] codes = new uint[count];
                 new RleHybridDecoder(data.Length == 0 ? throw new ParquetFormatException("A page has no bit width.") : data[0]).Read(data.AsSpan(1), codes);
                 return [.. codes.Select(code => code < (uint)dictionary.Length ? dictionary[code] : throw new ParquetFormatException("A code passes its dictionary."))];
-            case ParquetEncoding.Rle when leaf.Type == PhysicalType.Boolean:
+            case ParquetEncoding.Rle:
                 byte[] booleans = new byte[count];
                 LevelsV1(data, 1, ParquetEncoding.Rle, booleans);
                 return [.. booleans.Select(b => new[] { b })];
@@ -351,7 +333,7 @@ internal sealed class WholeFile
                 int[] ints = new int[count];
                 DeltaBinaryPacked.Decode32(data, ints);
                 return [.. ints.Select(BitConverter.GetBytes)];
-            case ParquetEncoding.DeltaBinaryPacked when leaf.Type == PhysicalType.Int64:
+            case ParquetEncoding.DeltaBinaryPacked:
                 long[] longs = new long[count];
                 DeltaBinaryPacked.Decode64(data, longs);
                 return [.. longs.Select(BitConverter.GetBytes)];
@@ -372,7 +354,7 @@ internal sealed class WholeFile
                 int[] rebuilt = new int[count];
                 DeltaByteArrays.Rebuild(data.AsSpan(suffixStart), prefixes, suffixes, heap, rebuilt);
                 return Cut(heap, rebuilt);
-            case ParquetEncoding.ByteStreamSplit when leaf.Width > 0:
+            case ParquetEncoding.ByteStreamSplit:
                 byte[] gathered = new byte[data.Length];
                 ByteStreamSplit.Decode(data, leaf.Width, gathered);
                 return Plain(leaf, gathered, count);
@@ -380,12 +362,12 @@ internal sealed class WholeFile
                 float[] singles = new float[count];
                 Alp.Decode(data, singles, new uint[Alp.VectorSize(data)]);
                 return [.. singles.Select(BitConverter.GetBytes)];
-            case ParquetEncoding.Alp when leaf.Type == PhysicalType.Double:
+            case ParquetEncoding.Alp:
                 double[] doubles = new double[count];
                 Alp.Decode(data, doubles, new ulong[Alp.VectorSize(data)]);
                 return [.. doubles.Select(BitConverter.GetBytes)];
             default:
-                throw new ParquetUnsupportedException(encoding.ToString(), ParquetComponentKind.Encoding);
+                throw new ParquetUnsupportedException(StandardNames.Of(encoding), ParquetComponentKind.Encoding);
         }
     }
 
