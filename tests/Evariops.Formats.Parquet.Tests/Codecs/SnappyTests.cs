@@ -89,7 +89,8 @@ public sealed class SnappyTests
     [InlineData(new byte[] { 0x03, 0x08, 0x61, 0x62, 0x63, 0xFC, 0xFE, 0xFF, 0xFF, 0x7F })]
     public void ACorruptSnappyStreamIsRefused(byte[] stream)
     {
-        byte[] read = new byte[Math.Max(Snappy.UncompressedLength(stream), 0)];
+        // As many bytes as the preamble declares: one byte of varint in each of these.
+        byte[] read = new byte[stream[0]];
         Assert.Throws<ParquetFormatException>(() => Snappy.Decompress(stream, read));
     }
 

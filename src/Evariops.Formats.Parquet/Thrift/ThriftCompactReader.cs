@@ -485,17 +485,17 @@ public ref struct ThriftCompactReader
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowTooDeep() =>
-        throw new ParquetFormatException($"Thrift structures nest deeper than {MaxDepth} levels.");
+        ParquetThrow.Format($"Thrift structures nest deeper than {MaxDepth} levels.");
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowFieldType(byte header) =>
-        throw new ParquetFormatException($"A Thrift field header declares the unknown type {header & 0x0F}.");
+        ParquetThrow.Format($"A Thrift field header declares the unknown type {header & 0x0F}.");
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowWireType(ThriftType actual, ThriftType expected) =>
-        throw new ParquetFormatException($"A Thrift field has wire type {actual} where {expected} is expected.");
+        ParquetThrow.Format($"A Thrift field has wire type {actual} where {expected} is expected.");
 
     private struct SkipFrame
     {

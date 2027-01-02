@@ -217,11 +217,13 @@ public sealed class ThriftCompactTests
                 w.EndStruct(element);
             }
 
-            // Parquet's structures hold no map and no set, but a skip must walk both.
+            // Parquet's structures hold no map and no set, but a skip must walk both. A map is its size, then, unless it is empty,
+            // its keys' and its values' types in a byte.
             w.WriteFieldHeader(ThriftType.Map, 10);
-            w.WriteMapHeader(ThriftType.Binary, ThriftType.Struct, 0);
+            w.WriteRawByte(0);
             w.WriteFieldHeader(ThriftType.Map, 11);
-            w.WriteMapHeader(ThriftType.Binary, ThriftType.Struct, 2);
+            w.WriteRawByte(2);
+            w.WriteRawByte((byte)(((int)ThriftType.Binary << 4) | (int)ThriftType.Struct));
             w.WriteBinaryElement("a"u8);
             short first = w.BeginStruct();
             w.WriteI32Field(1, 1);

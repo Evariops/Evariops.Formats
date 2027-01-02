@@ -69,13 +69,6 @@ public static class Snappy
     /// <summary>The most bytes <paramref name="length"/> bytes compress to.</summary>
     public static int MaxCompressedLength(int length) => 32 + length + length / 6;
 
-    /// <summary>The uncompressed length a stream declares in its preamble.</summary>
-    internal static int UncompressedLength(ReadOnlySpan<byte> source)
-    {
-        int position = 0;
-        return ReadLength(source, ref position);
-    }
-
     /// <summary>Decompresses <paramref name="source"/> into all of <paramref name="destination"/>.</summary>
     public static unsafe void Decompress(ReadOnlySpan<byte> source, Span<byte> destination)
     {
@@ -96,7 +89,7 @@ public static class Snappy
             while (ip < ipEnd)
             {
                 // As far as the elements go without checks of their own lengths, then one with them.
-                (nint fastIn, nint fastOut) = FastElements(ip, FastLimit(input, source.Length, FastInput), op, FastLimit(output, destination.Length, FastOutput), output);
+                (nint fastIn, nint fastOut) = FastElements(ip, FastLoops.Limit(input, source.Length, FastInput), op, FastLoops.Limit(output, destination.Length, FastOutput), output);
                 ip = (byte*)fastIn;
                 op = (byte*)fastOut;
                 if (ip >= ipEnd)
@@ -116,7 +109,7 @@ public static class Snappy
                             int extra = (int)length - 60;
                             if (ipEnd - ip < extra)
                             {
-                                ThrowCorrupt();
+                                throw Corrupt();
                             }
 
                             uint value = 0;
@@ -128,7 +121,7 @@ public static class Snappy
                             // One more than a 32-bit address counts to is 0 there, which every room holds.
                             if (value >= int.MaxValue)
                             {
-                                ThrowCorrupt();
+                                throw Corrupt();
                             }
 
                             ip += extra;
@@ -137,7 +130,7 @@ public static class Snappy
 
                         if ((nuint)(ipEnd - ip) < length || (nuint)(opEnd - op) < length)
                         {
-                            ThrowCorrupt();
+                            throw Corrupt();
                         }
 
                         if (length <= 16 && ipEnd - ip >= 16 && opEnd - op >= 16)
@@ -155,7 +148,7 @@ public static class Snappy
                     case 1:
                         if (ip >= ipEnd)
                         {
-                            ThrowCorrupt();
+                            throw Corrupt();
                         }
 
                         length = ((tag >> 2) & 7) + 4;
@@ -164,7 +157,7 @@ public static class Snappy
                     case 2:
                         if (ipEnd - ip < 2)
                         {
-                            ThrowCorrupt();
+                            throw Corrupt();
                         }
 
                         length = (tag >> 2) + 1;
@@ -179,7 +172,7 @@ public static class Snappy
                     default:
                         if (ipEnd - ip < 4)
                         {
-                            ThrowCorrupt();
+                            throw Corrupt();
                         }
 
                         length = (tag >> 2) + 1;
@@ -190,7 +183,7 @@ public static class Snappy
 
                 if (offset == 0 || offset > (nuint)(op - output) || length > (nuint)(opEnd - op))
                 {
-                    ThrowCorrupt();
+                    throw Corrupt();
                 }
 
                 op = Copy(op, opEnd, offset, length);
@@ -302,14 +295,6 @@ public static class Snappy
 
         return ((nint)ip, (nint)op);
     }
-
-    /// <summary>
-    /// The first position of a buffer of <paramref name="length"/> bytes from <paramref name="start"/>
-    /// with no more than <paramref name="room"/> bytes after it, which the fast elements stop at; the
-    /// start itself where the buffer is shorter. Never a limit taken off a shorter buffer's end: an
-    /// empty one is a null pointer, which the subtraction would wrap past every other.
-    /// </summary>
-    private static unsafe byte* FastLimit(byte* start, int length, int room) => length > room ? start + (length - room) : start;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     [DoesNotReturn]
@@ -577,7 +562,7 @@ public static class Snappy
         uint length = Varint.Read32<LengthErrors>(source, ref position);
         if (length > int.MaxValue)
         {
-            ThrowCorrupt();
+            throw Corrupt();
         }
 
         return (int)length;
@@ -591,12 +576,7 @@ public static class Snappy
         public static ulong Malformed(int position, byte value) => ParquetThrow.Format<ulong>("A Snappy page declares a length past 32 bits.");
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    [DoesNotReturn]
-    private static void ThrowCorrupt() => throw Corrupt();
-
     /// <summary>What a corrupt stream throws, made apart from the loop that throws it, which then holds nothing past the throw.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ParquetFormatException Corrupt() => new("A Snappy page is corrupt: a literal or a copy reaches past its data.");
-
 }

@@ -602,7 +602,6 @@ Evariops.Formats.Parquet.Thrift.ThriftCompactWriter.WriteI64Element(long value) 
 Evariops.Formats.Parquet.Thrift.ThriftCompactWriter.WriteI64Field(short id, long value) -> void
 Evariops.Formats.Parquet.Thrift.ThriftCompactWriter.WriteListField(short id, Evariops.Formats.Parquet.Thrift.ThriftType elementType, int count) -> void
 Evariops.Formats.Parquet.Thrift.ThriftCompactWriter.WriteListHeader(Evariops.Formats.Parquet.Thrift.ThriftType elementType, int count) -> void
-Evariops.Formats.Parquet.Thrift.ThriftCompactWriter.WriteMapHeader(Evariops.Formats.Parquet.Thrift.ThriftType keyType, Evariops.Formats.Parquet.Thrift.ThriftType valueType, int count) -> void
 Evariops.Formats.Parquet.Thrift.ThriftCompactWriter.WriteStringElement(string! value) -> void
 Evariops.Formats.Parquet.Thrift.ThriftCompactWriter.WriteStringField(short id, string! value) -> void
 Evariops.Formats.Parquet.Thrift.ThriftType
@@ -670,7 +669,6 @@ static Evariops.Formats.Parquet.Encodings.DeltaByteArrays.SizeLengths(System.Rea
 static Evariops.Formats.Parquet.Encodings.DeltaByteArrays.SizePrefixes(System.ReadOnlySpan<int> prefixes, System.ReadOnlySpan<int> suffixes, int suffixBytes) -> int
 static Evariops.Formats.Parquet.Encodings.EncodingRules.Of(Evariops.Formats.Parquet.Metadata.PhysicalType type) -> System.ReadOnlySpan<Evariops.Formats.Parquet.Metadata.ParquetEncoding>
 static Evariops.Formats.Parquet.Encodings.EncodingRules.Takes(Evariops.Formats.Parquet.Metadata.PhysicalType type, Evariops.Formats.Parquet.Metadata.ParquetEncoding encoding) -> bool
-static Evariops.Formats.Parquet.Encodings.LegacyBitPacked.Bytes(int count, int width) -> int
 static Evariops.Formats.Parquet.Encodings.LegacyBitPacked.ReadBits(System.ReadOnlySpan<byte> data, int count, System.Span<byte> bits) -> int
 static Evariops.Formats.Parquet.Encodings.LegacyBitPacked.ReadLevels(System.ReadOnlySpan<byte> data, int width, System.Span<byte> levels) -> void
 static Evariops.Formats.Parquet.Encodings.RleHybridEncoder.Encode(System.ReadOnlySpan<byte> values, int bitWidth, System.Span<byte> destination) -> int

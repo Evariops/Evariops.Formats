@@ -74,7 +74,7 @@ public sealed class ModuleCipher : IDisposable
     {
         if (key.Length is not (16 or 24 or 32))
         {
-            throw new ParquetUnsupportedException("key", ParquetComponentKind.Encryption,
+            ParquetThrow.Unsupported("key", ParquetComponentKind.Encryption,
                 $"A key of {key.Length} bytes is given; AES takes 16, 24 or 32.");
         }
     }

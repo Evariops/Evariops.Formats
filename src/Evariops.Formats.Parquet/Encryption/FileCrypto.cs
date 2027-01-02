@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Evariops.Formats.Parquet.Thrift;
 using Ids = Evariops.Formats.Parquet.Metadata.FieldIds;
 
@@ -48,7 +49,7 @@ public sealed class FileCrypto
             {
                 if (type == ThriftType.Struct)
                 {
-                    throw new ParquetUnsupportedException(id.ToString(System.Globalization.CultureInfo.InvariantCulture), ParquetComponentKind.Encryption,
+                    ParquetThrow.Unsupported(id.ToString(CultureInfo.InvariantCulture), ParquetComponentKind.Encryption,
                         "The file is encrypted by an algorithm the standard does not define; AES_GCM_V1 and AES_GCM_CTR_V1 are read.");
                 }
 

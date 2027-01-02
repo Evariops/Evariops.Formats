@@ -13,7 +13,7 @@ public sealed class LegacyBitPackedTests
             {
                 byte[] levels = [.. Enumerable.Range(0, count).Select(_ => (byte)random.Next(1 << width))];
                 byte[] packed = Pack(levels, width);
-                Assert.Equal(packed.Length, LegacyBitPacked.Bytes(count, width));
+                Assert.Equal(packed.Length, BitPacking.PackedBytes(count, width));
                 byte[] read = new byte[count];
                 LegacyBitPacked.ReadLevels(packed, width, read);
                 Assert.Equal(levels, read);

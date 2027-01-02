@@ -254,7 +254,7 @@ public struct ColumnChunkMetadata
         reader.ExitStruct(saved);
         if (chunk.Crypto == ChunkCrypto.None)
         {
-            throw new ParquetUnsupportedException("crypto_metadata", ParquetComponentKind.Encryption,
+            ParquetThrow.Unsupported("crypto_metadata", ParquetComponentKind.Encryption,
                 "A column chunk is encrypted by a means the standard does not define.");
         }
     }

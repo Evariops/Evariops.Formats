@@ -141,20 +141,6 @@ public ref struct ThriftCompactWriter
         }
     }
 
-    /// <summary>
-    /// Writes a map header: the size as a varint, then, unless the map is empty, the key and value
-    /// types in one byte. Parquet's structures hold no map; the method exists so that a skip over
-    /// one can be tested.
-    /// </summary>
-    public void WriteMapHeader(ThriftType keyType, ThriftType valueType, int count)
-    {
-        WriteVarint32((uint)count);
-        if (count > 0)
-        {
-            WriteRawByte((byte)(((int)keyType << 4) | (int)valueType));
-        }
-    }
-
     /// <summary>Writes a boolean element of a list: 1 for true, 2 for false.</summary>
     public void WriteBooleanElement(bool value) => WriteRawByte(value ? (byte)1 : (byte)2);
 
@@ -215,7 +201,7 @@ public ref struct ThriftCompactWriter
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void WriteRawByte(byte value)
+    internal void WriteRawByte(byte value)
     {
         Reserve(1)[0] = value;
         _used++;

@@ -4,13 +4,11 @@ namespace Evariops.Formats.Parquet.Encodings;
 
 /// <summary>
 /// BIT_PACKED, the deprecated encoding of the levels of older files' v1 pages: values back to back
-/// at a fixed width, packed from each byte's most significant bit, the reverse of the hybrid's order.
+/// at a fixed width, packed from each byte's most significant bit, the reverse of the hybrid's order,
+/// in the same <see cref="BitPacking.PackedBytes"/>.
 /// </summary>
 public static class LegacyBitPacked
 {
-    /// <summary>The bytes <paramref name="count"/> values of <paramref name="width"/> bits take.</summary>
-    public static int Bytes(int count, int width) => (int)(((long)count * width + 7) >> 3);
-
     /// <summary>
     /// Decodes <paramref name="count"/> levels of one bit, MSB first, into a least-significant-first
     /// bitmap; the levels set.
@@ -18,7 +16,7 @@ public static class LegacyBitPacked
     /// <exception cref="ParquetFormatException">The data holds fewer than <paramref name="count"/> levels.</exception>
     public static int ReadBits(ReadOnlySpan<byte> data, int count, Span<byte> bits)
     {
-        int bytes = Bytes(count, 1);
+        int bytes = (int)BitPacking.PackedBytes(count, 1);
         if (data.Length < bytes)
         {
             ParquetThrow.Truncated("BIT_PACKED levels");
@@ -53,7 +51,7 @@ public static class LegacyBitPacked
             ParquetThrow.Format($"BIT_PACKED levels of {width} bits do not fit a byte.");
         }
 
-        if (data.Length < Bytes(levels.Length, width))
+        if (data.Length < BitPacking.PackedBytes(levels.Length, width))
         {
             ParquetThrow.Truncated("BIT_PACKED levels");
         }

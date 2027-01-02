@@ -252,7 +252,7 @@ internal sealed class WholeFile
         {
             LegacyBitPacked.ReadLevels(body, Width(max), into);
             Check(max, into);
-            return LegacyBitPacked.Bytes(into.Length, Width(max));
+            return (int)BitPacking.PackedBytes(into.Length, Width(max));
         }
 
         int length = body.Length < 4 ? -1 : BinaryPrimitives.ReadInt32LittleEndian(body);

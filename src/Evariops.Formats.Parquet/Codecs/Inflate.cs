@@ -160,7 +160,7 @@ public static class Inflate
                         throw Corrupt();
                 }
 
-                if (!Fast(ref bits, ref count, ref inNext, FastLimit(input, source.Length, FastInput), output, ref outNext, FastLimit(output, destination.Length, FastOutput), litlen, offsets))
+                if (!Fast(ref bits, ref count, ref inNext, FastLoops.Limit(input, source.Length, FastInput), output, ref outNext, FastLoops.Limit(output, destination.Length, FastOutput), litlen, offsets))
                 {
                     Slow(ref bits, ref count, ref inNext, inEnd, ref overread, output, ref outNext, outEnd, litlen, offsets);
                 }
@@ -181,7 +181,7 @@ public static class Inflate
     /// <summary>
     /// A block's symbols, from <paramref name="outNextRef"/>, while the input is before
     /// <paramref name="inFast"/> and the output before <paramref name="outFast"/>, where
-    /// <see cref="FastLimit"/> puts them, with no check but the codes' and the distances': true at the
+    /// <see cref="FastLoops.Limit"/> puts them, with no check but the codes' and the distances': true at the
     /// block's end, false where either limit stops them first.
     /// </summary>
     /// <remarks>
@@ -401,14 +401,6 @@ public static class Inflate
             outNext += length;
         }
     }
-
-    /// <summary>
-    /// The first position of a buffer of <paramref name="length"/> bytes from <paramref name="start"/>
-    /// with fewer than <paramref name="room"/> bytes after it, which the fast loops stop at; the start
-    /// itself where the buffer is shorter. Never a limit taken off a shorter buffer's end: an empty one
-    /// is a null pointer, which the subtraction would wrap past every other.
-    /// </summary>
-    private static unsafe byte* FastLimit(byte* start, int length, int room) => length >= room ? start + (length - room + 1) : start;
 
     /// <summary>
     /// Copies a match of <paramref name="length"/> bytes from <paramref name="distance"/> back, which may

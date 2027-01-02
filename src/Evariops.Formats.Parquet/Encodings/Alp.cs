@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -232,13 +233,13 @@ public static class Alp
     {
         if (page[0] != 0)
         {
-            throw new ParquetUnsupportedException(page[0].ToString(System.Globalization.CultureInfo.InvariantCulture), ParquetComponentKind.Encoding,
+            ParquetThrow.Unsupported(page[0].ToString(CultureInfo.InvariantCulture), ParquetComponentKind.Encoding,
                 $"An ALP page is in compression mode {page[0]}, which this reader does not decode; mode 0 is ALP itself.");
         }
 
         if (page[1] != 0)
         {
-            throw new ParquetUnsupportedException(page[1].ToString(System.Globalization.CultureInfo.InvariantCulture), ParquetComponentKind.Encoding,
+            ParquetThrow.Unsupported(page[1].ToString(CultureInfo.InvariantCulture), ParquetComponentKind.Encoding,
                 $"An ALP page's integers are in encoding {page[1]}, which this reader does not decode; encoding 0 is a frame of reference and bit-packing.");
         }
 

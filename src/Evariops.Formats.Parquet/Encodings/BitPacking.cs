@@ -880,7 +880,7 @@ public static class BitPacking
     [MethodImpl(MethodImplOptions.NoInlining)]
     [DoesNotReturn]
     private static void ThrowWidth(int bitWidth, int most) =>
-        throw new ParquetFormatException($"A bit width of {bitWidth} passes the {most} bits the values hold.");
+        ParquetThrow.Format($"A bit width of {bitWidth} passes the {most} bits the values hold.");
 
     /// <summary>
     /// The AVX2 and NEON tables, per width up to <see cref="VectorWidth32"/>: for each of a group's
