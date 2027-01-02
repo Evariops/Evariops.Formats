@@ -42,6 +42,44 @@ public static class BitPacking
     /// <summary>The widest a value of the vector paths may be: its bits, shifted by at most 7, stay within its 32-bit lane.</summary>
     private const int VectorWidth32 = 25;
 
+    /// <summary><see cref="Unpack8"/>, <see cref="Unpack32"/> or <see cref="Unpack64"/>, by the size of a value, which the JIT settles.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void Unpack<T>(ReadOnlySpan<byte> source, int bitWidth, Span<T> destination)
+        where T : unmanaged
+    {
+        if (Unsafe.SizeOf<T>() == sizeof(byte))
+        {
+            Unpack8(source, bitWidth, MemoryMarshal.Cast<T, byte>(destination));
+        }
+        else if (Unsafe.SizeOf<T>() == sizeof(uint))
+        {
+            Unpack32(source, bitWidth, MemoryMarshal.Cast<T, uint>(destination));
+        }
+        else
+        {
+            Unpack64(source, bitWidth, MemoryMarshal.Cast<T, ulong>(destination));
+        }
+    }
+
+    /// <summary><see cref="Pack8"/>, <see cref="Pack32"/> or <see cref="Pack64"/>, by the size of a value, which the JIT settles.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void Pack<T>(ReadOnlySpan<T> values, int bitWidth, Span<byte> destination)
+        where T : unmanaged
+    {
+        if (Unsafe.SizeOf<T>() == sizeof(byte))
+        {
+            Pack8(MemoryMarshal.Cast<T, byte>(values), bitWidth, destination);
+        }
+        else if (Unsafe.SizeOf<T>() == sizeof(uint))
+        {
+            Pack32(MemoryMarshal.Cast<T, uint>(values), bitWidth, destination);
+        }
+        else
+        {
+            Pack64(MemoryMarshal.Cast<T, ulong>(values), bitWidth, destination);
+        }
+    }
+
     /// <summary>
     /// Unpacks <c>destination.Length</c> values of <paramref name="bitWidth"/> bits, 0 to 32, from
     /// <paramref name="source"/>, which holds at least <see cref="PackedBytes"/> of them.
@@ -79,7 +117,7 @@ public static class BitPacking
         int done = 0;
         if (bitWidth <= VectorWidth32)
         {
-            if (Avx512Vbmi.IsSupported && Avx512F.IsSupported)
+            if (BytePermutes.IsSupported)
             {
                 done = Unpack32Avx512(source, bitWidth, destination);
             }
@@ -128,7 +166,7 @@ public static class BitPacking
         // A group of eight values is bitWidth bytes, at most seven: one word holds it, and PDEP lays
         // each value in a byte of its own, after the vectors, which take the most of a long run.
         int groups = count >> 3;
-        int group = count < (Avx512Vbmi.IsSupported ? LongRun : Vector128<byte>.Count) ? 0 : Unpack8Vectors(source, bitWidth, destination) >> 3;
+        int group = count < (BytePermutes.IsSupported ? LongRun : Vector128<byte>.Count) ? 0 : Unpack8Vectors(source, bitWidth, destination) >> 3;
         ref byte input = ref MemoryMarshal.GetReference(source);
         ref byte output = ref MemoryMarshal.GetReference(destination);
         if (FastBitDeposits.IsSupported && BitConverter.IsLittleEndian)
@@ -188,7 +226,7 @@ public static class BitPacking
         ref byte from = ref MemoryMarshal.GetReference(source);
         ref byte to = ref MemoryMarshal.GetReference(destination);
         byte mask = (byte)((1 << bitWidth) - 1);
-        if (Avx512Vbmi.IsSupported)
+        if (BytePermutes.IsSupported)
         {
             Vector512<byte> index = Bytes512.Index[bitWidth];
             Vector512<byte> shifts = Bytes512.Shifts[bitWidth];
@@ -314,7 +352,7 @@ public static class BitPacking
         ref ulong to = ref MemoryMarshal.GetReference(destination);
         ulong mask = (1UL << bitWidth) - 1;
         int i = 0;
-        if (Avx512Vbmi.IsSupported)
+        if (BytePermutes.IsSupported)
         {
             Vector512<byte> index = Blocks8.Index[bitWidth];
             Vector512<ulong> shifts = Blocks8.Shifts[bitWidth];
@@ -498,7 +536,7 @@ public static class BitPacking
         where T : unmanaged
     {
         int count = values.Length;
-        if (!Avx512Vbmi.IsSupported || (uint)(bitWidth - 1) > 56 || count < 8 || destination.Length < 64)
+        if (!BytePermutes.IsSupported || (uint)(bitWidth - 1) > 56 || count < 8 || destination.Length < 64)
         {
             return 0;
         }

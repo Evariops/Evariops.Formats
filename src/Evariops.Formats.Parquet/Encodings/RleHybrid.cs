@@ -138,12 +138,12 @@ public struct RleHybridDecoder
                 _packedIndex += laid;
                 if (laid < take)
                 {
-                    UnpackBytes(data, destination.Slice(done + laid, take - laid));
+                    Unpack(data, destination.Slice(done + laid, take - laid));
                 }
             }
             else
             {
-                UnpackBytes(data, destination.Slice(done, take));
+                Unpack(data, destination.Slice(done, take));
             }
 
             _remaining -= take;
@@ -296,7 +296,8 @@ public struct RleHybridDecoder
         }
     }
 
-    private void Unpack(ReadOnlySpan<byte> data, Span<uint> destination)
+    private void Unpack<T>(ReadOnlySpan<byte> data, Span<T> destination)
+        where T : unmanaged
     {
         // A run that starts mid-group continues from its value index: unpack from the group it is
         // in and drop the values before it, at most seven.
@@ -306,42 +307,17 @@ public struct RleHybridDecoder
         ReadOnlySpan<byte> run = data.Slice(_packedStart + group * _bitWidth);
         if (skip == 0)
         {
-            BitPacking.Unpack32(run, _bitWidth, destination);
+            BitPacking.Unpack(run, _bitWidth, destination);
         }
         else
         {
-            Span<uint> head = stackalloc uint[8];
+            Span<T> head = stackalloc T[8];
             int fromHead = Math.Min(8 - skip, destination.Length);
-            BitPacking.Unpack32(run, _bitWidth, head);
+            BitPacking.Unpack(run, _bitWidth, head);
             head.Slice(skip, fromHead).CopyTo(destination);
             if (destination.Length > fromHead)
             {
-                BitPacking.Unpack32(run.Slice(_bitWidth), _bitWidth, destination[fromHead..]);
-            }
-        }
-
-        _packedIndex += destination.Length;
-    }
-
-    private void UnpackBytes(ReadOnlySpan<byte> data, Span<byte> destination)
-    {
-        int first = _packedIndex;
-        int group = first >> 3;
-        int skip = first & 7;
-        ReadOnlySpan<byte> run = data.Slice(_packedStart + group * _bitWidth);
-        if (skip == 0)
-        {
-            BitPacking.Unpack8(run, _bitWidth, destination);
-        }
-        else
-        {
-            Span<byte> head = stackalloc byte[8];
-            int fromHead = Math.Min(8 - skip, destination.Length);
-            BitPacking.Unpack8(run, _bitWidth, head);
-            head.Slice(skip, fromHead).CopyTo(destination);
-            if (destination.Length > fromHead)
-            {
-                BitPacking.Unpack8(run.Slice(_bitWidth), _bitWidth, destination[fromHead..]);
+                BitPacking.Unpack(run.Slice(_bitWidth), _bitWidth, destination[fromHead..]);
             }
         }
 
@@ -376,15 +352,13 @@ public struct RleHybridDecoder
 public static class RleHybridEncoder
 {
     /// <summary>The bytes <see cref="Encode(ReadOnlySpan{uint}, int, Span{byte})"/> writes for <paramref name="values"/>.</summary>
-    public static int Size(ReadOnlySpan<uint> values, int bitWidth)
-    {
-        Sizer sizer = new(bitWidth);
-        Plan(values, bitWidth, ref sizer);
-        return sizer.Bytes;
-    }
+    public static int Size(ReadOnlySpan<uint> values, int bitWidth) => Size<uint>(values, bitWidth);
 
     /// <summary>The bytes <see cref="Encode(ReadOnlySpan{byte}, int, Span{byte})"/> writes for <paramref name="values"/>.</summary>
-    public static int Size(ReadOnlySpan<byte> values, int bitWidth)
+    public static int Size(ReadOnlySpan<byte> values, int bitWidth) => Size<byte>(values, bitWidth);
+
+    private static int Size<T>(ReadOnlySpan<T> values, int bitWidth)
+        where T : unmanaged, IEquatable<T>
     {
         Sizer sizer = new(bitWidth);
         Plan(values, bitWidth, ref sizer);
@@ -404,17 +378,15 @@ public static class RleHybridEncoder
         checked((((count >> 3) + 1) * (bitWidth + Varint.MaxLength32 + Varint.MaxLength32 + sizeof(uint))) + Varint.MaxLength32);
 
     /// <summary>Encodes <paramref name="values"/>, each below 2^<paramref name="bitWidth"/>, returning the bytes written.</summary>
-    public static int Encode(ReadOnlySpan<uint> values, int bitWidth, Span<byte> destination)
-    {
-        Writer<uint> writer = new(values, bitWidth, destination);
-        Plan(values, bitWidth, ref writer);
-        return writer.Written;
-    }
+    public static int Encode(ReadOnlySpan<uint> values, int bitWidth, Span<byte> destination) => Encode<uint>(values, bitWidth, destination);
 
     /// <summary>Encodes byte-wide <paramref name="values"/>: levels.</summary>
-    public static int Encode(ReadOnlySpan<byte> values, int bitWidth, Span<byte> destination)
+    public static int Encode(ReadOnlySpan<byte> values, int bitWidth, Span<byte> destination) => Encode<byte>(values, bitWidth, destination);
+
+    private static int Encode<T>(ReadOnlySpan<T> values, int bitWidth, Span<byte> destination)
+        where T : unmanaged, IEquatable<T>
     {
-        Writer<byte> writer = new(values, bitWidth, destination);
+        Writer<T> writer = new(values, bitWidth, destination);
         Plan(values, bitWidth, ref writer);
         return writer.Written;
     }
@@ -659,7 +631,6 @@ public static class RleHybridEncoder
         where T : unmanaged =>
         Unsafe.SizeOf<T>() == 1 ? Unsafe.As<T, byte>(ref value) : Unsafe.As<T, uint>(ref value);
 
-
     private struct Sizer(int bitWidth) : IRunSink
     {
         internal int Bytes;
@@ -686,17 +657,9 @@ public static class RleHybridEncoder
             int groups = (count + 7) >> 3;
             Written += Varint.Write(_destination[Written..], ((uint)groups << 1) | 1);
             Span<byte> body = _destination.Slice(Written, groups * bitWidth);
-            if (Unsafe.SizeOf<T>() == 1)
-            {
-                ReadOnlySpan<byte> bytes = System.Runtime.InteropServices.MemoryMarshal.Cast<T, byte>(_values.Slice(start, count));
-                BitPacking.Pack8(bytes, bitWidth, body);
-            }
-            else
-            {
-                // Into the rest of the destination, which the runs after this one write over.
-                ReadOnlySpan<uint> words = System.Runtime.InteropServices.MemoryMarshal.Cast<T, uint>(_values.Slice(start, count));
-                BitPacking.Pack32(words, bitWidth, _destination[Written..]);
-            }
+
+            // Into the rest of the destination, which the runs after this one write over.
+            BitPacking.Pack(_values.Slice(start, count), bitWidth, _destination[Written..]);
 
             // The values that pad the last group are zero.
             int used = (int)BitPacking.PackedBytes(count, bitWidth);

@@ -188,11 +188,19 @@ public static class DeltaBinaryPacked
 
     /// <summary>Decodes INT32 values into all of <paramref name="destination"/>; the bytes the encoding took.</summary>
     /// <exception cref="ParquetFormatException">The encoding is malformed, or holds another number of values.</exception>
+    public static int Decode32(ReadOnlySpan<byte> data, Span<int> destination) => Decode(data, destination);
+
+    /// <summary>Decodes INT64 values into all of <paramref name="destination"/>; the bytes the encoding took.</summary>
+    /// <exception cref="ParquetFormatException">The encoding is malformed, or holds another number of values.</exception>
+    public static int Decode64(ReadOnlySpan<byte> data, Span<long> destination) => Decode(data, destination);
+
+    /// <summary><see cref="Decode32"/> and <see cref="Decode64"/>.</summary>
     /// <remarks>
     /// A block's deltas are unpacked where its values go, each run of miniblocks of one width by one call of the kernel, then
     /// summed in place by another: what a call takes to start is paid a block, not a miniblock of 32 values.
     /// </remarks>
-    public static int Decode32(ReadOnlySpan<byte> data, Span<int> destination)
+    private static int Decode<T>(ReadOnlySpan<byte> data, Span<T> destination)
+        where T : unmanaged, IBinaryInteger<T>
     {
         Header header = ReadHeader(data);
         RequireCount(header, destination.Length);
@@ -202,30 +210,30 @@ public static class DeltaBinaryPacked
         }
 
         int position = header.Length;
-        uint last = (uint)header.First;
-        destination[0] = (int)last;
-        Span<uint> values = MemoryMarshal.Cast<int, uint>(destination)[1..];
+        T last = T.CreateTruncating(header.First);
+        destination[0] = last;
+        Span<T> values = destination[1..];
         while (!values.IsEmpty)
         {
-            uint minimum = (uint)Varint.ZigZagDecode64(Varint.Read64<Errors>(data, ref position));
+            T minimum = T.CreateTruncating(Varint.ZigZagDecode64(Varint.Read64<Errors>(data, ref position)));
             ReadOnlySpan<byte> widths = Take(data, ref position, header.Miniblocks);
-            Span<uint> block = values[..Math.Min(header.BlockValues, values.Length)];
+            Span<T> block = values[..Math.Min(header.BlockValues, values.Length)];
             values = values[block.Length..];
             if (!widths.ContainsAnyExcept((byte)0))
             {
                 // Every delta of the block is its minimum: a progression, written at once.
-                Progression.Fill(block, last + minimum, minimum);
-                last += minimum * (uint)block.Length;
+                Progression.Fill(block, unchecked(last + minimum), minimum);
+                last = block[^1];
                 continue;
             }
 
-            Span<uint> deltas = block;
+            Span<T> deltas = block;
             for (int m = 0; !deltas.IsEmpty;)
             {
                 int width = widths[m];
-                if (width > 32)
+                if (width > Unsafe.SizeOf<T>() * 8)
                 {
-                    ParquetThrow.Format($"A DELTA_BINARY_PACKED miniblock of INT32 values is {width} bits wide.");
+                    ParquetThrow.Format($"A DELTA_BINARY_PACKED miniblock of INT{Unsafe.SizeOf<T>() * 8} values is {width} bits wide.");
                 }
 
                 // The kernel is given the rest of the page, so that its wide loads stay on their fast path past the run's
@@ -233,67 +241,24 @@ public static class DeltaBinaryPacked
                 int run = Run(header, widths, m, deltas.Length, data.Length - position, out int bytes);
                 m += run;
                 int take = (int)Math.Min((long)run * (header.BlockValues / header.Miniblocks), deltas.Length);
-                BitPacking.Unpack32(data[position..], width, deltas[..take]);
+                BitPacking.Unpack(data[position..], width, deltas[..take]);
                 position += bytes;
                 deltas = deltas[take..];
             }
 
-            last = RunningSums(block, minimum, last, MemoryMarshal.Cast<uint, int>(block));
+            last = RunningSums(block, minimum, last);
         }
 
         return position;
     }
 
-    /// <summary>Decodes INT64 values into all of <paramref name="destination"/>, as <see cref="Decode32"/> does INT32 ones; the bytes the encoding took.</summary>
-    /// <exception cref="ParquetFormatException">The encoding is malformed, or holds another number of values.</exception>
-    public static int Decode64(ReadOnlySpan<byte> data, Span<long> destination)
-    {
-        Header header = ReadHeader(data);
-        RequireCount(header, destination.Length);
-        if (header.Count == 0)
-        {
-            return header.Length;
-        }
-
-        int position = header.Length;
-        ulong last = (ulong)header.First;
-        destination[0] = (long)last;
-        Span<ulong> values = MemoryMarshal.Cast<long, ulong>(destination)[1..];
-        while (!values.IsEmpty)
-        {
-            ulong minimum = (ulong)Varint.ZigZagDecode64(Varint.Read64<Errors>(data, ref position));
-            ReadOnlySpan<byte> widths = Take(data, ref position, header.Miniblocks);
-            Span<ulong> block = values[..Math.Min(header.BlockValues, values.Length)];
-            values = values[block.Length..];
-            if (!widths.ContainsAnyExcept((byte)0))
-            {
-                Progression.Fill(block, last + minimum, minimum);
-                last += minimum * (ulong)block.Length;
-                continue;
-            }
-
-            Span<ulong> deltas = block;
-            for (int m = 0; !deltas.IsEmpty;)
-            {
-                int width = widths[m];
-                if (width > 64)
-                {
-                    ParquetThrow.Format($"A DELTA_BINARY_PACKED miniblock of INT64 values is {width} bits wide.");
-                }
-
-                int run = Run(header, widths, m, deltas.Length, data.Length - position, out int bytes);
-                m += run;
-                int take = (int)Math.Min((long)run * (header.BlockValues / header.Miniblocks), deltas.Length);
-                BitPacking.Unpack64(data[position..], width, deltas[..take]);
-                position += bytes;
-                deltas = deltas[take..];
-            }
-
-            last = RunningSums(block, minimum, last, MemoryMarshal.Cast<ulong, long>(block));
-        }
-
-        return position;
-    }
+    /// <summary>The running sums of <paramref name="block"/>'s deltas in their own place, by the kernel of their width; the last value.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T RunningSums<T>(Span<T> block, T minimum, T last)
+        where T : unmanaged, IBinaryInteger<T> =>
+        Unsafe.SizeOf<T>() == sizeof(uint)
+            ? T.CreateTruncating(RunningSums(MemoryMarshal.Cast<T, uint>(block), uint.CreateTruncating(minimum), uint.CreateTruncating(last), MemoryMarshal.Cast<T, int>(block)))
+            : T.CreateTruncating(RunningSums(MemoryMarshal.Cast<T, ulong>(block), ulong.CreateTruncating(minimum), ulong.CreateTruncating(last), MemoryMarshal.Cast<T, long>(block)));
 
     /// <summary>
     /// The miniblocks from <paramref name="first"/> on of its width, those of the block's <paramref name="left"/> values left
@@ -327,35 +292,31 @@ public static class DeltaBinaryPacked
     public static int MaxSize64(int count) => MaxSize(count, sizeof(long));
 
     /// <summary>The bytes <see cref="Encode32"/> writes for <paramref name="values"/>.</summary>
-    public static int Size32(ReadOnlySpan<int> values)
-    {
-        Output output = new(default, measure: true);
-        Write32(values, ref output);
-        return output.Position;
-    }
+    public static int Size32(ReadOnlySpan<int> values) => Size(values);
 
     /// <summary>Encodes <paramref name="values"/> into <paramref name="destination"/>, which holds <see cref="Size32"/>; the bytes written.</summary>
-    public static int Encode32(ReadOnlySpan<int> values, Span<byte> destination)
-    {
-        Output output = new(destination, measure: false);
-        Write32(values, ref output);
-        return output.Position;
-    }
+    public static int Encode32(ReadOnlySpan<int> values, Span<byte> destination) => Encode(values, destination);
 
     /// <summary>The bytes <see cref="Encode64"/> writes for <paramref name="values"/>.</summary>
-    public static int Size64(ReadOnlySpan<long> values)
-    {
-        Output output = new(default, measure: true);
-        Write64(values, ref output);
-        return output.Position;
-    }
+    public static int Size64(ReadOnlySpan<long> values) => Size(values);
 
     /// <summary>Encodes <paramref name="values"/> into <paramref name="destination"/>, which holds <see cref="Size64"/>; the bytes written.</summary>
-    public static int Encode64(ReadOnlySpan<long> values, Span<byte> destination)
+    public static int Encode64(ReadOnlySpan<long> values, Span<byte> destination) => Encode(values, destination);
+
+    private static int Size<T>(ReadOnlySpan<T> values)
+        where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
     {
-        Output output = new(destination, measure: false);
-        Write64(values, ref output);
-        return output.Position;
+        Sizer sizer = default;
+        Write(values, ref sizer);
+        return sizer.Bytes;
+    }
+
+    private static int Encode<T>(ReadOnlySpan<T> values, Span<byte> destination)
+        where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+    {
+        Writer writer = new(destination);
+        Write(values, ref writer);
+        return writer.Written;
     }
 
     /// <summary>
@@ -368,53 +329,32 @@ public static class DeltaBinaryPacked
         return 5 + 5 + 5 + 10 + (blocks * (10 + MiniblocksPerBlock + (BlockValues * width)));
     }
 
-    private static void Write32(ReadOnlySpan<int> values, ref Output output)
+    /// <summary>The blocks of <paramref name="values"/>, told to <paramref name="sink"/>, which prices them or writes them.</summary>
+    private static void Write<T, TSink>(ReadOnlySpan<T> values, ref TSink sink)
+        where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        where TSink : struct, IBlockSink, allows ref struct
     {
-        output.Varint(BlockValues);
-        output.Varint(MiniblocksPerBlock);
-        output.Varint((uint)values.Length);
-        output.Varint(Varint.ZigZagEncode64(values.IsEmpty ? 0 : values[0]));
-        Span<uint> deltas = stackalloc uint[BlockValues];
+        sink.Number(BlockValues);
+        sink.Number(MiniblocksPerBlock);
+        sink.Number((uint)values.Length);
+        sink.Number(Varint.ZigZagEncode64(values.IsEmpty ? 0 : long.CreateTruncating(values[0])));
+        Span<T> deltas = stackalloc T[BlockValues];
         Span<byte> widths = stackalloc byte[MiniblocksPerBlock];
         for (int start = 1; start < values.Length; start += BlockValues)
         {
             int count = Math.Min(BlockValues, values.Length - start);
 
             // The deltas wrap, and so does their distance from the least of them.
-            int minimum = Deltas(values.Slice(start - 1, count + 1), deltas);
-            output.Varint(Varint.ZigZagEncode64(minimum));
-            Widths(deltas, count, (uint)minimum, widths);
-            output.Bytes(widths);
+            T minimum = Deltas(values.Slice(start - 1, count + 1), deltas);
+            sink.Number(Varint.ZigZagEncode64(long.CreateTruncating(minimum)));
+            Widths(deltas, count, minimum, widths);
+            sink.Widths(widths);
             for (int m = 0; m * MiniblockValues < count; m++)
             {
                 // A short last miniblock is padded with zeroes to its full length.
-                Span<uint> block = deltas.Slice(m * MiniblockValues, MiniblockValues);
+                Span<T> block = deltas.Slice(m * MiniblockValues, MiniblockValues);
                 block[Math.Min(MiniblockValues, count - (m * MiniblockValues))..].Clear();
-                output.Pack32(block, widths[m]);
-            }
-        }
-    }
-
-    private static void Write64(ReadOnlySpan<long> values, ref Output output)
-    {
-        output.Varint(BlockValues);
-        output.Varint(MiniblocksPerBlock);
-        output.Varint((uint)values.Length);
-        output.Varint(Varint.ZigZagEncode64(values.IsEmpty ? 0 : values[0]));
-        Span<ulong> deltas = stackalloc ulong[BlockValues];
-        Span<byte> widths = stackalloc byte[MiniblocksPerBlock];
-        for (int start = 1; start < values.Length; start += BlockValues)
-        {
-            int count = Math.Min(BlockValues, values.Length - start);
-            long minimum = Deltas(values.Slice(start - 1, count + 1), deltas);
-            output.Varint(Varint.ZigZagEncode64(minimum));
-            Widths(deltas, count, (ulong)minimum, widths);
-            output.Bytes(widths);
-            for (int m = 0; m * MiniblockValues < count; m++)
-            {
-                Span<ulong> block = deltas.Slice(m * MiniblockValues, MiniblockValues);
-                block[Math.Min(MiniblockValues, count - (m * MiniblockValues))..].Clear();
-                output.Pack64(block, widths[m]);
+                sink.Miniblock<T>(block, widths[m]);
             }
         }
     }
@@ -424,18 +364,7 @@ public static class DeltaBinaryPacked
     /// <paramref name="deltas"/>, one fewer than the values; the least of them. A vector of values
     /// less the same vector loaded a value earlier, the minimum by lanes.
     /// </summary>
-    private static int Deltas(ReadOnlySpan<int> values, Span<uint> deltas) =>
-        DeltasOf(values, MemoryMarshal.Cast<uint, int>(deltas));
-
-    /// <inheritdoc cref="Deltas(ReadOnlySpan{int}, Span{uint})"/>
-    private static long Deltas(ReadOnlySpan<long> values, Span<ulong> deltas) =>
-        DeltasOf(values, MemoryMarshal.Cast<ulong, long>(deltas));
-
-    /// <summary>
-    /// <see cref="Deltas(ReadOnlySpan{int}, Span{uint})"/> of either width, in 256-bit vectors, or 128-bit ones where
-    /// those are the machine's widest: a 256-bit vector alone left ARM64, whose widest are 128 bits, a value at a time.
-    /// </summary>
-    private static T DeltasOf<T>(ReadOnlySpan<T> values, Span<T> deltas)
+    private static T Deltas<T>(ReadOnlySpan<T> values, Span<T> deltas)
         where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
     {
         int count = values.Length - 1;
@@ -443,34 +372,19 @@ public static class DeltaBinaryPacked
         int i = 0;
         ref T value = ref MemoryMarshal.GetReference(values);
         ref T delta = ref MemoryMarshal.GetReference(deltas);
-        if (Vector256.IsHardwareAccelerated && count >= Vector256<T>.Count)
+        if (Vector.IsHardwareAccelerated && count >= Vector<T>.Count)
         {
-            Vector256<T> least = Vector256.Create(T.MaxValue);
-            for (; i <= count - Vector256<T>.Count; i += Vector256<T>.Count)
+            Vector<T> least = new(T.MaxValue);
+            for (; i <= count - Vector<T>.Count; i += Vector<T>.Count)
             {
-                Vector256<T> step = Vector256.LoadUnsafe(ref value, (nuint)(i + 1)) - Vector256.LoadUnsafe(ref value, (nuint)i);
+                Vector<T> step = Vector.LoadUnsafe(ref value, (nuint)(i + 1)) - Vector.LoadUnsafe(ref value, (nuint)i);
                 step.StoreUnsafe(ref delta, (nuint)i);
-                least = Vector256.Min(least, step);
+                least = Vector.Min(least, step);
             }
 
-            for (int lane = 0; lane < Vector256<T>.Count; lane++)
+            for (int lane = 0; lane < Vector<T>.Count; lane++)
             {
-                minimum = T.Min(minimum, least.GetElement(lane));
-            }
-        }
-        else if (Vector128.IsHardwareAccelerated && count >= Vector128<T>.Count)
-        {
-            Vector128<T> least = Vector128.Create(T.MaxValue);
-            for (; i <= count - Vector128<T>.Count; i += Vector128<T>.Count)
-            {
-                Vector128<T> step = Vector128.LoadUnsafe(ref value, (nuint)(i + 1)) - Vector128.LoadUnsafe(ref value, (nuint)i);
-                step.StoreUnsafe(ref delta, (nuint)i);
-                least = Vector128.Min(least, step);
-            }
-
-            for (int lane = 0; lane < Vector128<T>.Count; lane++)
-            {
-                minimum = T.Min(minimum, least.GetElement(lane));
+                minimum = T.Min(minimum, least[lane]);
             }
         }
 
@@ -489,54 +403,29 @@ public static class DeltaBinaryPacked
     /// the bits each miniblock's widest then needs into <paramref name="widths"/>: an OR of its lanes,
     /// then a leading-zero count.
     /// </summary>
-    private static void Widths(Span<uint> deltas, int count, uint minimum, Span<byte> widths) =>
-        WidthsOf(deltas, count, minimum, widths);
-
-    /// <inheritdoc cref="Widths(Span{uint}, int, uint, Span{byte})"/>
-    private static void Widths(Span<ulong> deltas, int count, ulong minimum, Span<byte> widths) =>
-        WidthsOf(deltas, count, minimum, widths);
-
-    /// <summary><see cref="Widths(Span{uint}, int, uint, Span{byte})"/> of either width, in 256-bit vectors, or 128-bit ones where those are the widest.</summary>
-    private static void WidthsOf<T>(Span<T> deltas, int count, T minimum, Span<byte> widths)
-        where T : unmanaged, IBinaryInteger<T>, IUnsignedNumber<T>
+    private static void Widths<T>(Span<T> deltas, int count, T minimum, Span<byte> widths)
+        where T : unmanaged, IBinaryInteger<T>
     {
         ref T delta = ref MemoryMarshal.GetReference(deltas);
-        int bitsOfT = Unsafe.SizeOf<T>() * 8;
         for (int m = 0; m < MiniblocksPerBlock; m++)
         {
             int i = m * MiniblockValues;
             int end = Math.Min(count, i + MiniblockValues);
             T bits = T.Zero;
-            if (Vector256.IsHardwareAccelerated && end - i >= Vector256<T>.Count)
+            if (Vector.IsHardwareAccelerated && end - i >= Vector<T>.Count)
             {
-                Vector256<T> least = Vector256.Create(minimum);
-                Vector256<T> any = Vector256<T>.Zero;
-                for (; i <= end - Vector256<T>.Count; i += Vector256<T>.Count)
+                Vector<T> least = new(minimum);
+                Vector<T> any = Vector<T>.Zero;
+                for (; i <= end - Vector<T>.Count; i += Vector<T>.Count)
                 {
-                    Vector256<T> less = Vector256.LoadUnsafe(ref delta, (nuint)i) - least;
+                    Vector<T> less = Vector.LoadUnsafe(ref delta, (nuint)i) - least;
                     less.StoreUnsafe(ref delta, (nuint)i);
                     any |= less;
                 }
 
-                for (int lane = 0; lane < Vector256<T>.Count; lane++)
+                for (int lane = 0; lane < Vector<T>.Count; lane++)
                 {
-                    bits |= any.GetElement(lane);
-                }
-            }
-            else if (Vector128.IsHardwareAccelerated && end - i >= Vector128<T>.Count)
-            {
-                Vector128<T> least = Vector128.Create(minimum);
-                Vector128<T> any = Vector128<T>.Zero;
-                for (; i <= end - Vector128<T>.Count; i += Vector128<T>.Count)
-                {
-                    Vector128<T> less = Vector128.LoadUnsafe(ref delta, (nuint)i) - least;
-                    less.StoreUnsafe(ref delta, (nuint)i);
-                    any |= less;
-                }
-
-                for (int lane = 0; lane < Vector128<T>.Count; lane++)
-                {
-                    bits |= any.GetElement(lane);
+                    bits |= any[lane];
                 }
             }
 
@@ -546,7 +435,7 @@ public static class DeltaBinaryPacked
                 bits |= deltas[i];
             }
 
-            widths[m] = (byte)(bitsOfT - int.CreateTruncating(T.LeadingZeroCount(bits)));
+            widths[m] = (byte)((Unsafe.SizeOf<T>() * 8) - int.CreateTruncating(T.LeadingZeroCount(bits)));
         }
     }
 
@@ -570,51 +459,50 @@ public static class DeltaBinaryPacked
         return taken;
     }
 
-    /// <summary>Where an encoding goes: written into a span, or only counted, so that a price and a write walk the same blocks.</summary>
-    private ref struct Output(Span<byte> destination, bool measure)
+    /// <summary>What an encoding is told to, so that a price and a write walk the same blocks.</summary>
+    private interface IBlockSink
+    {
+        /// <summary>A varint: a count, a first value or a minimum.</summary>
+        void Number(ulong value);
+
+        /// <summary>The widths of a block's miniblocks, a byte each.</summary>
+        void Widths(scoped ReadOnlySpan<byte> widths);
+
+        /// <summary>A miniblock of <paramref name="values"/>, each of <paramref name="width"/> bits.</summary>
+        void Miniblock<T>(scoped ReadOnlySpan<T> values, int width)
+            where T : unmanaged;
+    }
+
+    private struct Sizer : IBlockSink
+    {
+        internal int Bytes;
+
+        public void Number(ulong value) => Bytes += Varint.Size(value);
+
+        public void Widths(scoped ReadOnlySpan<byte> widths) => Bytes += widths.Length;
+
+        public void Miniblock<T>(scoped ReadOnlySpan<T> values, int width)
+            where T : unmanaged => Bytes += values.Length / 8 * width;
+    }
+
+    private ref struct Writer(Span<byte> destination) : IBlockSink
     {
         private readonly Span<byte> _destination = destination;
-        private readonly bool _measure = measure;
+        internal int Written;
 
-        internal int Position { get; private set; }
+        public void Number(ulong value) => Written += Varint.Write(_destination[Written..], value);
 
-        internal void Varint(ulong value)
+        public void Widths(scoped ReadOnlySpan<byte> widths)
         {
-            Position += _measure
-                ? Shared.Varint.Size(value)
-                : Shared.Varint.Write(_destination[Position..], value);
+            widths.CopyTo(_destination[Written..]);
+            Written += widths.Length;
         }
 
-        internal void Bytes(scoped ReadOnlySpan<byte> bytes)
+        public void Miniblock<T>(scoped ReadOnlySpan<T> values, int width)
+            where T : unmanaged
         {
-            if (!_measure)
-            {
-                bytes.CopyTo(_destination[Position..]);
-            }
-
-            Position += bytes.Length;
-        }
-
-        internal void Pack32(scoped ReadOnlySpan<uint> values, int width)
-        {
-            int bytes = values.Length / 8 * width;
-            if (!_measure)
-            {
-                BitPacking.Pack32(values, width, _destination[Position..]);
-            }
-
-            Position += bytes;
-        }
-
-        internal void Pack64(scoped ReadOnlySpan<ulong> values, int width)
-        {
-            int bytes = values.Length / 8 * width;
-            if (!_measure)
-            {
-                BitPacking.Pack64(values, width, _destination[Position..]);
-            }
-
-            Position += bytes;
+            BitPacking.Pack(values, width, _destination[Written..]);
+            Written += values.Length / 8 * width;
         }
     }
 

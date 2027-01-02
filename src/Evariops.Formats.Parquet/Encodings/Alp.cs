@@ -1,7 +1,8 @@
 using System;
 using System.Buffers.Binary;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
 using Evariops.Formats.Shared;
 
 namespace Evariops.Formats.Parquet.Encodings;
@@ -70,29 +71,8 @@ public static class Alp
     /// <param name="destination">Where the vector goes.</param>
     /// <returns>The bytes written.</returns>
     public static int WriteVector(
-        Span<int> encoded, int least, int most, int exponent, int factor, ReadOnlySpan<int> positions, ReadOnlySpan<float> exceptions, Span<byte> destination)
-    {
-        uint span = unchecked((uint)most - (uint)least);
-        int width = 32 - System.Numerics.BitOperations.LeadingZeroCount(span);
-        destination[0] = (byte)exponent;
-        destination[1] = (byte)factor;
-        BinaryPrimitives.WriteUInt16LittleEndian(destination[2..], (ushort)exceptions.Length);
-        BinaryPrimitives.WriteInt32LittleEndian(destination[4..], least);
-        destination[8] = (byte)width;
-        Span<uint> deltas = MemoryMarshal.Cast<int, uint>(encoded);
-        AddReference(deltas, unchecked(0u - (uint)least));
-        int packed = (int)BitPacking.PackedBytes(encoded.Length, width);
-        BitPacking.Pack32(deltas, width, destination[9..]);
-        Span<byte> places = destination.Slice(9 + packed, exceptions.Length * sizeof(ushort));
-        Span<byte> patches = destination.Slice(9 + packed + places.Length, exceptions.Length * sizeof(float));
-        for (int j = 0; j < exceptions.Length; j++)
-        {
-            BinaryPrimitives.WriteUInt16LittleEndian(places[(j * sizeof(ushort))..], (ushort)positions[j]);
-            BinaryPrimitives.WriteInt32LittleEndian(patches[(j * sizeof(float))..], BitConverter.SingleToInt32Bits(exceptions[j]));
-        }
-
-        return 9 + packed + places.Length + patches.Length;
-    }
+        Span<int> encoded, int least, int most, int exponent, int factor, ReadOnlySpan<int> positions, ReadOnlySpan<float> exceptions, Span<byte> destination) =>
+        WriteVector(MemoryMarshal.Cast<int, uint>(encoded), unchecked((uint)least), unchecked((uint)most), exponent, factor, positions, MemoryMarshal.Cast<float, uint>(exceptions), destination);
 
     /// <summary>
     /// Writes a vector of DOUBLE values already encoded as integers: its exponents, its exceptions' count, its frame of
@@ -109,28 +89,36 @@ public static class Alp
     /// <param name="destination">Where the vector goes.</param>
     /// <returns>The bytes written.</returns>
     public static int WriteVector(
-        Span<long> encoded, long least, long most, int exponent, int factor, ReadOnlySpan<int> positions, ReadOnlySpan<double> exceptions, Span<byte> destination)
+        Span<long> encoded, long least, long most, int exponent, int factor, ReadOnlySpan<int> positions, ReadOnlySpan<double> exceptions, Span<byte> destination) =>
+        WriteVector(MemoryMarshal.Cast<long, ulong>(encoded), unchecked((ulong)least), unchecked((ulong)most), exponent, factor, positions, MemoryMarshal.Cast<double, ulong>(exceptions), destination);
+
+    /// <summary>A vector's header: its exponent and its factor, its exceptions' count, its frame of reference and its bit width.</summary>
+    private static int VectorHeader<T>()
+        where T : unmanaged => 5 + Unsafe.SizeOf<T>();
+
+    /// <summary>A vector of either type: its integers and its exceptions as the bits they are stored in.</summary>
+    private static int WriteVector<T>(
+        Span<T> deltas, T least, T most, int exponent, int factor, ReadOnlySpan<int> positions, ReadOnlySpan<T> exceptions, Span<byte> destination)
+        where T : unmanaged, IBinaryInteger<T>, IUnsignedNumber<T>
     {
-        ulong span = unchecked((ulong)most - (ulong)least);
-        int width = 64 - System.Numerics.BitOperations.LeadingZeroCount(span);
+        int width = (Unsafe.SizeOf<T>() * 8) - int.CreateTruncating(T.LeadingZeroCount(unchecked(most - least)));
         destination[0] = (byte)exponent;
         destination[1] = (byte)factor;
         BinaryPrimitives.WriteUInt16LittleEndian(destination[2..], (ushort)exceptions.Length);
-        BinaryPrimitives.WriteInt64LittleEndian(destination[4..], least);
-        destination[12] = (byte)width;
-        Span<ulong> deltas = MemoryMarshal.Cast<long, ulong>(encoded);
-        AddReference(deltas, unchecked(0UL - (ulong)least));
-        int packed = (int)BitPacking.PackedBytes(encoded.Length, width);
-        BitPacking.Pack64(deltas, width, destination[13..]);
-        Span<byte> places = destination.Slice(13 + packed, exceptions.Length * sizeof(ushort));
-        Span<byte> patches = destination.Slice(13 + packed + places.Length, exceptions.Length * sizeof(double));
+        WriteBits(destination[4..], least);
+        destination[VectorHeader<T>() - 1] = (byte)width;
+        AddReference(deltas, unchecked(T.Zero - least));
+        int packed = (int)BitPacking.PackedBytes(deltas.Length, width);
+        BitPacking.Pack<T>(deltas, width, destination[VectorHeader<T>()..]);
+        Span<byte> places = destination.Slice(VectorHeader<T>() + packed, exceptions.Length * sizeof(ushort));
+        Span<byte> patches = destination.Slice(VectorHeader<T>() + packed + places.Length, exceptions.Length * Unsafe.SizeOf<T>());
         for (int j = 0; j < exceptions.Length; j++)
         {
             BinaryPrimitives.WriteUInt16LittleEndian(places[(j * sizeof(ushort))..], (ushort)positions[j]);
-            BinaryPrimitives.WriteInt64LittleEndian(patches[(j * sizeof(double))..], BitConverter.DoubleToInt64Bits(exceptions[j]));
+            WriteBits(patches[(j * Unsafe.SizeOf<T>())..], exceptions[j]);
         }
 
-        return 13 + packed + places.Length + patches.Length;
+        return VectorHeader<T>() + packed + places.Length + patches.Length;
     }
 
     /// <summary>The values each vector of <paramref name="page"/> holds but the last: what a decode's scratch holds.</summary>
@@ -153,7 +141,17 @@ public static class Alp
 
     /// <summary>Decodes an ALP page of FLOAT values, as many as <paramref name="destination"/> holds, through <paramref name="scratch"/>, a vector's worth.</summary>
     /// <exception cref="ParquetFormatException">The page is not a well-formed ALP page of that many values.</exception>
-    public static void Decode(ReadOnlySpan<byte> page, Span<float> destination, Span<uint> scratch)
+    public static void Decode(ReadOnlySpan<byte> page, Span<float> destination, Span<uint> scratch) =>
+        Decode(page, MemoryMarshal.Cast<float, uint>(destination), scratch, MaxExponent32);
+
+    /// <summary>Decodes an ALP page of DOUBLE values, as many as <paramref name="destination"/> holds, through <paramref name="scratch"/>, a vector's worth.</summary>
+    /// <exception cref="ParquetFormatException">The page is not a well-formed ALP page of that many values.</exception>
+    public static void Decode(ReadOnlySpan<byte> page, Span<double> destination, Span<ulong> scratch) =>
+        Decode(page, MemoryMarshal.Cast<double, ulong>(destination), scratch, MaxExponent64);
+
+    /// <summary>A page of either type into the bits of its values.</summary>
+    private static void Decode<T>(ReadOnlySpan<byte> page, Span<T> destination, Span<T> scratch, int maxExponent)
+        where T : unmanaged, IBinaryInteger<T>, IUnsignedNumber<T>
     {
         int count = destination.Length;
         int size = VectorSize(page);
@@ -163,31 +161,31 @@ public static class Alp
         for (int v = 0; v < vectors; v++)
         {
             int values = Math.Min(size, count - (v * size));
-            ReadOnlySpan<byte> vector = Vector(body, v, at, 9);
+            ReadOnlySpan<byte> vector = VectorAt(body, v, at, VectorHeader<T>());
             int exponent = vector[0];
             int factor = vector[1];
             int exceptions = BinaryPrimitives.ReadUInt16LittleEndian(vector[2..]);
-            uint reference = BinaryPrimitives.ReadUInt32LittleEndian(vector[4..]);
-            int width = vector[8];
-            Check(exponent, factor, MaxExponent32, width, 32, exceptions, values);
+            T reference = ReadBits<T>(vector[4..]);
+            int width = vector[VectorHeader<T>() - 1];
+            Check(exponent, factor, maxExponent, width, Unsafe.SizeOf<T>() * 8, exceptions, values);
             int packed = (int)BitPacking.PackedBytes(values, width);
-            int length = 9 + packed + (exceptions * (sizeof(ushort) + sizeof(float)));
+            int length = VectorHeader<T>() + packed + (exceptions * (sizeof(ushort) + Unsafe.SizeOf<T>()));
             if (length > vector.Length)
             {
                 ParquetThrow.Truncated("ALP vector");
             }
 
-            Span<uint> deltas = scratch[..values];
-            BitPacking.Unpack32(vector.Slice(9, packed), width, deltas);
+            Span<T> deltas = scratch[..values];
+            BitPacking.Unpack(vector.Slice(VectorHeader<T>(), packed), width, deltas);
             AddReference(deltas, reference);
-            Span<float> output = destination.Slice(v * size, values);
-            AlpTables.DecodeSingle(MemoryMarshal.Cast<uint, int>(deltas), output, exponent, factor);
+            Span<T> output = destination.Slice(v * size, values);
+            Floats(deltas, output, exponent, factor);
 
-            ReadOnlySpan<byte> positions = vector.Slice(9 + packed, exceptions * sizeof(ushort));
-            ReadOnlySpan<byte> patches = vector.Slice(9 + packed + (exceptions * sizeof(ushort)), exceptions * sizeof(float));
+            ReadOnlySpan<byte> positions = vector.Slice(VectorHeader<T>() + packed, exceptions * sizeof(ushort));
+            ReadOnlySpan<byte> patches = vector.Slice(VectorHeader<T>() + packed + positions.Length, exceptions * Unsafe.SizeOf<T>());
             for (int j = 0; j < exceptions; j++)
             {
-                output[Position(positions, j, values)] = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(patches[(j * sizeof(float))..]));
+                output[Position(positions, j, values)] = ReadBits<T>(patches[(j * Unsafe.SizeOf<T>())..]);
             }
 
             at += length;
@@ -196,49 +194,37 @@ public static class Alp
         End(body, at);
     }
 
-    /// <summary>Decodes an ALP page of DOUBLE values, as many as <paramref name="destination"/> holds, through <paramref name="scratch"/>, a vector's worth.</summary>
-    /// <exception cref="ParquetFormatException">The page is not a well-formed ALP page of that many values.</exception>
-    public static void Decode(ReadOnlySpan<byte> page, Span<double> destination, Span<ulong> scratch)
+    /// <summary>The floats the integers encode, as bits, by the kernel of their width.</summary>
+    private static void Floats<T>(ReadOnlySpan<T> integers, Span<T> output, int exponent, int factor)
+        where T : unmanaged
     {
-        int count = destination.Length;
-        int size = VectorSize(page);
-        int vectors = Vectors(page, count, size);
-        ReadOnlySpan<byte> body = page[HeaderBytes..];
-        int at = OffsetsEnd(body, vectors);
-        for (int v = 0; v < vectors; v++)
+        if (Unsafe.SizeOf<T>() == sizeof(float))
         {
-            int values = Math.Min(size, count - (v * size));
-            ReadOnlySpan<byte> vector = Vector(body, v, at, 13);
-            int exponent = vector[0];
-            int factor = vector[1];
-            int exceptions = BinaryPrimitives.ReadUInt16LittleEndian(vector[2..]);
-            ulong reference = BinaryPrimitives.ReadUInt64LittleEndian(vector[4..]);
-            int width = vector[12];
-            Check(exponent, factor, MaxExponent64, width, 64, exceptions, values);
-            int packed = (int)BitPacking.PackedBytes(values, width);
-            int length = 13 + packed + (exceptions * (sizeof(ushort) + sizeof(double)));
-            if (length > vector.Length)
-            {
-                ParquetThrow.Truncated("ALP vector");
-            }
-
-            Span<ulong> deltas = scratch[..values];
-            BitPacking.Unpack64(vector.Slice(13, packed), width, deltas);
-            AddReference(deltas, reference);
-            Span<double> output = destination.Slice(v * size, values);
-            AlpTables.DecodeDouble(MemoryMarshal.Cast<ulong, long>(deltas), output, exponent, factor);
-
-            ReadOnlySpan<byte> positions = vector.Slice(13 + packed, exceptions * sizeof(ushort));
-            ReadOnlySpan<byte> patches = vector.Slice(13 + packed + (exceptions * sizeof(ushort)), exceptions * sizeof(double));
-            for (int j = 0; j < exceptions; j++)
-            {
-                output[Position(positions, j, values)] = BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(patches[(j * sizeof(double))..]));
-            }
-
-            at += length;
+            AlpTables.DecodeSingle(MemoryMarshal.Cast<T, int>(integers), MemoryMarshal.Cast<T, float>(output), exponent, factor);
         }
+        else
+        {
+            AlpTables.DecodeDouble(MemoryMarshal.Cast<T, long>(integers), MemoryMarshal.Cast<T, double>(output), exponent, factor);
+        }
+    }
 
-        End(body, at);
+    private static T ReadBits<T>(ReadOnlySpan<byte> bytes)
+        where T : unmanaged, IBinaryInteger<T> =>
+        Unsafe.SizeOf<T>() == sizeof(uint)
+            ? T.CreateTruncating(BinaryPrimitives.ReadUInt32LittleEndian(bytes))
+            : T.CreateTruncating(BinaryPrimitives.ReadUInt64LittleEndian(bytes));
+
+    private static void WriteBits<T>(Span<byte> bytes, T value)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Unsafe.SizeOf<T>() == sizeof(uint))
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes, uint.CreateTruncating(value));
+        }
+        else
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes, ulong.CreateTruncating(value));
+        }
     }
 
     /// <summary>The vectors of a page of <paramref name="count"/> values, its header checked: ALP's mode and FOR's integers, and that count.</summary>
@@ -278,7 +264,7 @@ public static class Alp
     }
 
     /// <summary>Vector <paramref name="v"/>, which starts at <paramref name="at"/>, where its offset must place it, and holds its header.</summary>
-    private static ReadOnlySpan<byte> Vector(ReadOnlySpan<byte> body, int v, int at, int header)
+    private static ReadOnlySpan<byte> VectorAt(ReadOnlySpan<byte> body, int v, int at, int header)
     {
         if (BinaryPrimitives.ReadUInt32LittleEndian(body[(v * sizeof(uint))..]) != (uint)at)
         {
@@ -333,24 +319,16 @@ public static class Alp
 
     /// <summary>Adds <paramref name="reference"/> to every delta, wrapping, as the standard computes them.</summary>
     private static void AddReference<T>(Span<T> deltas, T reference)
-        where T : unmanaged, System.Numerics.IBinaryInteger<T>
+        where T : unmanaged, IBinaryInteger<T>
     {
         int i = 0;
         ref T delta = ref MemoryMarshal.GetReference(deltas);
-        if (Vector256.IsHardwareAccelerated)
+        if (Vector.IsHardwareAccelerated)
         {
-            Vector256<T> add = Vector256.Create(reference);
-            for (; i <= deltas.Length - Vector256<T>.Count; i += Vector256<T>.Count)
+            Vector<T> add = new(reference);
+            for (; i <= deltas.Length - Vector<T>.Count; i += Vector<T>.Count)
             {
-                (Vector256.LoadUnsafe(ref delta, (nuint)i) + add).StoreUnsafe(ref delta, (nuint)i);
-            }
-        }
-        else if (Vector128.IsHardwareAccelerated)
-        {
-            Vector128<T> add = Vector128.Create(reference);
-            for (; i <= deltas.Length - Vector128<T>.Count; i += Vector128<T>.Count)
-            {
-                (Vector128.LoadUnsafe(ref delta, (nuint)i) + add).StoreUnsafe(ref delta, (nuint)i);
+                (Vector.LoadUnsafe(ref delta, (nuint)i) + add).StoreUnsafe(ref delta, (nuint)i);
             }
         }
 

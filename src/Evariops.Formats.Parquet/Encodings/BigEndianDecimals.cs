@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
+using Evariops.Formats.Shared;
 
 namespace Evariops.Formats.Parquet.Encodings;
 
@@ -132,7 +133,7 @@ public static class BigEndianDecimals
         ref byte from = ref MemoryMarshal.GetReference(source);
         ref byte to = ref MemoryMarshal.GetReference(into);
         int i = 0;
-        if (Avx512Vbmi.IsSupported)
+        if (BytePermutes.IsSupported)
         {
             // A byte permute reaches all 64 bytes of a load, the whole step's values.
             Vector512<byte> permute = Vector512.Create<byte>(order);
